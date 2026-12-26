@@ -120,8 +120,15 @@ function createFileRules(o) {
 }
 
 /** o：{ post, cpu:()=>cpu, store, fp, pack, program:{name,args}, rules, beforeSave?()→額外資料, afterLoad?(額外資料), now? } */
+/* 哪些不同就不能讀（回原因或 null）。純 JavaScript 的更新不影響；內建 DLL 不同可以讀，但遊戲裡仍是存檔當時那份。
+ * host＝Unix 端與伺服端 wasm 的指紋，abi＝轉接 DLL 與宿主的協定版本。早期存檔沒有這兩欄：執行包完全相同才算相同，協定視為 1 */
+function refuse(p, o) {
+  if ((p.host || (p.pack === o.pack ? o.host : null)) !== o.host) return 'Wine 核心更新過，這份舊存檔不能讀';
+  if ((p.abi || 1) !== SS.SHIM_ABI) return 'Wine 的顯示或影音元件換了做法，這份舊存檔不能讀';
+  return null;
+}
 function createStateSlots(o) {
-  const now = o.now || (() => performance.now()), jobs = []; let running = false;
+  const now = o.now || (() => performance.now()), jobs = []; let running = false, pack = o.pack;   // pack＝遊戲裡現在那份 DLL 的指紋：讀了舊元件的存檔之後就是舊的，再存出去要照實記
   const say = (j, phase, x) => o.post(Object.assign({ type: 'state', op: j.op, id: j.id, phase }, x));
   const words = (e) => String((e && e.message) || e).replace(/^Error: /, '');
   /* 等到可存檔點後同步執行 fn(eip)→接著跑的 eip。等太久或模組說不能存就回絕 */
@@ -142,11 +149,11 @@ function createStateSlots(o) {
       say(j, 'busy'); const t = now(), unix = cpu.wineHost(); o.rules.settle();
       const extra = o.beforeSave ? o.beforeSave(cpu) : null, opened = o.rules.opened([unix.srv, unix.ctx]);
       // normalize: false＝翻譯好的程式碼留著，存完接著跑不變慢；讀檔那端一定會清
-      snap = SS.save(cpu, eip, { fs: o.rules.pack, normalize: false }); snap.meta.product = { fp: o.fp, pack: o.pack, host: o.host, program: o.program, opened, extra };
+      snap = SS.save(cpu, eip, { fs: o.rules.pack, normalize: false }); snap.meta.product = { fp: o.fp, pack, host: o.host, abi: SS.SHIM_ABI, program: o.program, opened, extra };
       took = now() - t; return eip;
     });
     const chunks = SS.toChunks(snap), bytes = chunks.reduce((n, c) => n + c.byteLength, 0); snap = null;
-    await o.store.write(o.fp, name, chunks, { name, time: new Date(performance.timeOrigin + o.realNow()).toISOString(), program: o.program.name, args: o.program.args, version: SS.VERSION, pack: o.pack, fp: o.fp, bytes });
+    await o.store.write(o.fp, name, chunks, { name, time: new Date(performance.timeOrigin + o.realNow()).toISOString(), program: o.program.name, args: o.program.args, version: SS.VERSION, pack, host: o.host, abi: SS.SHIM_ABI, fp: o.fp, bytes });
     say(j, 'done', { ms: Math.round(took), totalMs: Math.round(now() - t0), bytes });
   };
   const load = async (j) => {
@@ -154,17 +161,17 @@ function createStateSlots(o) {
     const m = SS.peek(b), p = m.product || {};
     if (m.version !== SS.VERSION) throw new Error('這份存檔是別的版本做的，這一版不能讀');
     if (p.fp !== o.fp) throw new Error('這份存檔屬於另一個程式');
-    // 產品一律拒絕；開發工具（wsnap）帶 dev:true，允許並警告
-    let warn = null; if (p.pack !== o.pack) { if (!j.dev) throw new Error('Wine 執行包更新過，這份舊存檔不能讀'); warn = p.host !== o.host ? '警告：Unix 端或伺服端 wasm 和存檔時不同，資料位置可能對不上，結果不可信' : '警告：內建 DLL 和存檔時不同；已載入的 DLL 仍是存檔當時那份'; }
-    let snap = SS.fromBytes(b), took = 0, note = null;
+    const no = refuse(p, o), warn = []; if (no) { if (!j.dev) throw new Error(no); warn.push('警告：' + no + '。結果不可信'); }   // 開發工具（wsnap）帶 dev:true，允許並警告
+    if (p.pack !== o.pack) warn.push('沿用存檔當時的元件，新修正要重開遊戲才生效');
+    let snap = SS.fromBytes(b), took = 0; const opt = { fs: (s) => o.rules.merge(s), keepOverlays: true, dev: j.dev, notes: warn };
     await atStop(j, (eip, cpu) => {
       const bad = o.rules.check(p.opened); if (bad) throw new Error(bad);
-      say(j, 'busy'); const t = now(), changed = o.rules.changed(p.opened).filter((f) => !/(\.log|log\.txt)$/i.test(f)); if (changed.length) note = '存檔之後改過的檔案：' + changed.join('、') + '。遊戲再寫入時會以存檔當時的內容為準。';
-      const real = o.realNow(), next = SS.load(cpu, snap, { fs: (s) => o.rules.merge(s), keepOverlays: true });
+      say(j, 'busy'); const t = now(), changed = o.rules.changed(p.opened).filter((f) => !/(\.log|log\.txt)$/i.test(f)); if (changed.length) warn.push('存檔之後改過的檔案：' + changed.join('、') + '。遊戲再寫入時會以存檔當時的內容為準');
+      const real = o.realNow(), next = SS.load(cpu, snap, opt); pack = p.pack;
       if (o.rules.after) { o.rules.after(); o.rules.after = null; } if (o.afterLoad) o.afterLoad(p.extra, cpu);
       took = o.realNow() - real; return next;
     });
-    snap = null; say(j, 'done', Object.assign({ ms: Math.round(took), bytes: b.length }, note || warn ? { note: [warn, note].filter(Boolean).join('；') } : null));
+    snap = null; say(j, 'done', Object.assign({ ms: Math.round(took), bytes: b.length }, warn.length ? { note: warn.join('。') + '。' } : null));
   };
   const pump = async () => {
     if (running) return; running = true;

@@ -56,9 +56,21 @@ const WSRV = ['heapTop', 'blocks', 'freeList', 'fds', 'nextFd', 'vcwd', 'errnoPt
   '__syncSkipped', '__syncLast', '__syncLastFull', '__syncSinceFull', '__cmpLastPtr', '__coopPthreadSeq', '__fakePthreadSeq', 'coopPending', 'guiScreen', 'yieldCount'];
 const UNIX = ['reqChunks', 'reqLen', 'pending', 'replyQ', 'handshook', 'serverStarted', 'srvFd', 'mainWaitQ', 'coopWaitQs', 'coopSrvThreads', 'mainSrvThread', 'coopSeen', 'coopKilled', 'coopExitCode', 'threadHandles', 'exitedTids', 'mainWait', 'winClass', 'lastDialog', 'dialogCount', 'dialogOrder', 'tickN'];
 const pick = (o, names) => { const r = {}; for (const k of names) if (o[k] !== undefined) r[k] = o[k]; return r; };
-// known＝存檔那一版會存的欄位：之後才新增的欄位留著啟動時的值，舊書籤才能給改過的程式讀
-const put = (o, names, s, known) => { for (const k of names) { if (k in s) o[k] = s[k]; else if (o[k] !== undefined && !(known && !known.includes(k))) o[k] = undefined; } };
-const over = (st, s) => st.set(Object.assign(st.get(), s));   // 同樣道理：存檔裡沒有的變數維持現值
+const put = (o, names, s) => { for (const k of names) { if (k in s) o[k] = s[k]; else if (o[k] !== undefined) o[k] = undefined; } };
+/* 相容規則（state_compat.test.js 會在相關程式或轉接 DLL 改變時失敗，提醒照這裡做）：
+ *   新增要存的欄位 → 在 LATE 登記讀舊存檔時的預設值，例如 'run.tick2': () => 0。不能用「現在的值」：同一視窗讀檔時那是玩了一陣子的值。
+ *   改名、改意義，或給不出安全的預設值 → VERSION 加一，舊存檔就不能讀。
+ *   轉接 DLL（host_shims.js）與宿主之間的指令協定改了 → SHIM_ABI 加一：讀檔後遊戲裡還是舊 DLL，只有 DLL 自己改、協定沒變才可以不加。 */
+const SHIM_ABI = 1, LATE = {};
+/** 存檔缺的欄位補上登記的預設值；沒登記就丟例外。opts.dev（開發工具）改用現在的值並記進 opts.notes。要在改動任何東西之前呼叫 */
+function fillMissing(groups, late = LATE, opts = {}) {
+  for (const [name, saved, known, names, cur] of groups) for (const k of names) {
+    if (known ? known.includes(k) : k in saved) continue;
+    const id = name + '.' + k; if (late[id]) { saved[k] = late[id](); continue; }
+    if (!opts.dev) throw new Error('這份存檔是舊版做的，缺少 ' + id + '，這一版不能讀');
+    const v = cur[k]; saved[k] = v instanceof Map ? new Map(v) : v instanceof Set ? new Set(v) : v; (opts.notes || (opts.notes = [])).push('警告：存檔缺少 ' + id + '，沿用現在的值');
+  }
+}
 
 // 用到的範圍：低位址區、Unix 端堆積、目前所有映射（排除頂端的狀態區、權限表、返回快取，另外整段存）
 function ranges(cpu, unix) {
@@ -139,6 +151,9 @@ function load(cpu, snap, opts = {}) {
   const why = cpu.saveReady(); if (why) throw new Error('現在不能讀檔：' + why);
   const ext = new Map([...externalsOf(unix)].map(([o, n]) => [n, o]));
   const s = decode({ root: snap.graph.root, nodes: snap.graph.nodes, blobs: snap.blobs }, (v) => (v.x ? ext.get(v.x) : /^captureOut:/.test(v.f) ? unix.captureOut(+v.f.slice(11)) : undefined));   // 先解完，格式有誤就在改動任何東西之前停
+  const kn = m.fields || { unix: UNIX, wsrv: WSRV }, st = (name, saved, cur) => [name, saved, null, Object.keys(cur), cur], run = cpu.runState.get();
+  fillMissing([['unix', s.unix, kn.unix, UNIX, unix], ['wsrv', s.srv, kn.wsrv, WSRV, unix.srv], ['wsrv', s.ctx, kn.wsrv, WSRV, unix.ctx], st('gui', s.gui, unix.guiState.get()), st('libc', s.libcSrv, unix.srv.libcState.get()), st('libc', s.libcCtx, unix.ctx.libcState.get()),
+    st('host', s.host, hostState.get()), st('fs', s.fs, fs.__state.get()), st('run', s.run, run), ...(run.coop && s.run.coop ? [st('coop', s.run.coop, run.coop)] : [])], LATE, opts);
   for (const o of s.overlays) if (!ext.has('ov:' + o.mount)) throw new Error('存檔需要的資料夾沒有掛上：' + o.mount);
   const parts = cpu.saveParts || []; for (const k of Object.keys(s.parts)) if (!parts.some((p) => p.name === k)) throw new Error('存檔需要的模組沒有掛上：' + k);
   for (const p of parts) if (p.ready) p.ready(s.parts[p.name]);
@@ -147,8 +162,8 @@ function load(cpu, snap, opts = {}) {
   const sm = unix.srv.mem; if (sm.buffer.byteLength < m.srvBytes) sm.grow((m.srvBytes - sm.buffer.byteLength) / 65536);
   new Uint8Array(sm.buffer).fill(0); drop(sm.buffer, snap.srv);
   if (unix.u.__stack_pointer && m.unixSP !== null) unix.u.__stack_pointer.value = m.unixSP;
-  const known = m.fields || {}; put(unix, UNIX, s.unix, known.unix); put(unix.srv, WSRV, s.srv, known.wsrv); put(unix.ctx, WSRV, s.ctx, known.wsrv); over(unix.guiState, s.gui); over(unix.srv.libcState, s.libcSrv); over(unix.ctx.libcState, s.libcCtx);
-  hostState.set(s.host); fs.__state.set(opts.fs ? opts.fs(s.fs) : s.fs); over(cpu.runState, s.run);
+  put(unix, UNIX, s.unix); put(unix.srv, WSRV, s.srv); put(unix.ctx, WSRV, s.ctx); unix.guiState.set(s.gui); unix.srv.libcState.set(s.libcSrv); unix.ctx.libcState.set(s.libcCtx);
+  hostState.set(s.host); fs.__state.set(opts.fs ? opts.fs(s.fs) : s.fs); cpu.runState.set(s.run);
   if (!opts.keepOverlays) for (const o of s.overlays) { const t = ext.get('ov:' + o.mount); t.whiteouts = o.whiteouts; t.patches = o.patches; }
   cpu.smcPages = s.smcPages; if (cpu.smcProt && s.smcRo) { cpu.smcProt.ro.set(s.smcRo); cpu.smcProt.epoch++; }
   for (const p of parts) p.load(s.parts[p.name]);
@@ -178,4 +193,4 @@ function fromBytes(b) {
   const secs = h.lens.map((l) => { const x = b.slice(at, at + l); at += l; return x; }), u32 = (x) => new Uint32Array(Uint8Array.from(x).buffer);
   return { meta: h.meta, graph: h.graph, guest: { pages: u32(secs[0]), data: secs[1] }, srv: { pages: u32(secs[2]), data: secs[3] }, top: secs[4], blobs: secs.slice(5) };
 }
-module.exports = { VERSION, blocked, save, load, toBytes, toChunks, fromBytes, peek, encode, decode, ranges, accelList, accelRestore };
+module.exports = { VERSION, SHIM_ABI, LATE, fillMissing, blocked, save, load, toBytes, toChunks, fromBytes, peek, encode, decode, ranges, accelList, accelRestore };
