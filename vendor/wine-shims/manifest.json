@@ -122,11 +122,11 @@
       "sha256": "0f7d63db97175f37cb7a4686ba56b61b76f81d82df212f49ed29e4dc0a2b139b"
     },
     "glide3x.dll": {
-      "path": "glide3x-b2ee8b5ef486.dll",
-      "size": 26624,
-      "md5": "b2ee8b5ef486ff791c2b67591e9363df",
-      "sha256": "4d1f5559d21188de71f4deb4ecbd8dba80efd7dbe926f5131dccec9e5d4fb71f",
-      "rev": 1
+      "path": "glide3x-b630224e2ec4.dll",
+      "size": 29696,
+      "md5": "b630224e2ec45546412fd549bcf0158d",
+      "sha256": "0686586098dd0719a0c98c1e5e6a5ee0e1f8be5dc4117eb29863d0e52a4c720d",
+      "rev": 3
     }
   }
 }
