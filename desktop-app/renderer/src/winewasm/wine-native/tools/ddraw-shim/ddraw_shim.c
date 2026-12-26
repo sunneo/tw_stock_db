@@ -219,14 +219,16 @@ static int gpu_blit(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD sw,DWORD sh,
   return HOST_CALL(BLIT_MAGIC,g_gp)==1; }
 
 /* ---- 16 位元表面的像素記憶體改用 565 點陣區：GetDC 直接交出裝置內容，不必整張轉換 ---- */
-#define SURF_GUARD 262144
+/* 畫面類表面像素後面多留 256 KB（有些程式會寫過頭）；貼圖不留：Diablo II 的 Direct3D 模式建上千張
+ * 32x32 貼圖，每張都留的話光緩衝就把 250 MB 位址空間塞滿 */
+static DWORD surf_guard(const Surface*s){ return s->caps&0x1000/*DDSCAPS_TEXTURE*/?0:262144; }
 static Surface *g_lazy;
 static void surf_drop_dib(Surface*s,int keep){
   if(!s->cdc)return;
   if(g_lazy==s)g_lazy=NULL;
   if(keep)gpu_sync(s);
   gpu_discard(s->pixels,s->pitch*s->h);
-  if(keep){ BYTE*p=alloc(s->pitch*s->h+SURF_GUARD); memcpy_(p,s->pixels,s->pitch*s->h+SURF_GUARD); s->pixels=p; }
+  if(keep){ BYTE*p=alloc(s->pitch*s->h+surf_guard(s)); memcpy_(p,s->pixels,s->pitch*s->h+surf_guard(s)); s->pixels=p; }
   else s->pixels=NULL;
   RestoreDC(s->cdc,-1); SelectObject(s->cdc,s->cold); DeleteDC(s->cdc); DeleteObject(s->cdib);
   s->cdc=NULL; s->cdib=NULL; }
@@ -234,13 +236,13 @@ static int surf_to_dib(Surface*s){
   static BYTE bmi[40+12]; DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi; void*bits=NULL; HDC dc; HANDLE dib;
   if(s->bpp!=16||s->extmem||s->lockn||!s->w||!s->h)return 0;
   memset_(bmi,0,sizeof(bmi));
-  d[0]=40; d[1]=s->w; d[2]=(DWORD)(-(LONG)(s->h+(SURF_GUARD+s->pitch-1)/s->pitch)); w[6]=1; w[7]=16;
+  d[0]=40; d[1]=s->w; d[2]=(DWORD)(-(LONG)(s->h+(surf_guard(s)+s->pitch-1)/s->pitch)); w[6]=1; w[7]=16;
   d[4]=3 /* BI_BITFIELDS */; d[10]=0xF800; d[11]=0x07E0; d[12]=0x001F;
   dc=CreateCompatibleDC(NULL); if(!dc)return 0;
   dib=CreateDIBSection(dc,bmi,0,&bits,NULL,0);
   if(!dib||!bits){ if(dib)DeleteObject(dib); DeleteDC(dc); return 0; }
   gpu_sync(s); gpu_discard(s->pixels,s->pitch*s->h);
-  memcpy_(bits,s->pixels,s->pitch*s->h+SURF_GUARD); free_(s->pixels); s->pixels=bits;
+  memcpy_(bits,s->pixels,s->pitch*s->h+surf_guard(s)); free_(s->pixels); s->pixels=bits;
   s->cdc=dc; s->cdib=dib; s->cold=SelectObject(dc,dib);
   IntersectClipRect(dc,0,0,(int)s->w,(int)s->h); SaveDC(dc);
   return 1; }
@@ -1245,8 +1247,8 @@ static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   s->pitch=((w*(bpp/8))+3)&~3;
   /* DIAG13: 256KB zeroed guard after pixels; present() histograms it
    * to detect writes past pitch*h (assumed-pitch overflow). */
-  s->pixels=alloc(s->pitch*h+262144);
-  memset_(s->pixels,0,s->pitch*h+262144);
+  s->pixels=alloc(s->pitch*h+surf_guard(s));
+  memset_(s->pixels,0,s->pitch*h+surf_guard(s));
   if(caps&(DDSCAPS_BACKBUFFER|DDSCAPS_PRIMARYSURFACE))surf_to_dib(s); /* 一開始就換好，指標終身不變 */
   return s;
 }

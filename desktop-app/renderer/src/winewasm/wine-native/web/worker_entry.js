@@ -23,6 +23,7 @@ const { ChannelBackend } = require('../../../terminal/fapfs_transport.js');
 const { MountProvider, CowSync } = require('../mount_provider.js');
 const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
+const { addGameDefaults } = require('../game_defaults.js');
 const { createPcmStreams } = require('../pcm_streams.js');
 const { exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { importOverlayToCow, collectOverlayFromCow } = require('../overlay_bundle.js');   // §2.347 overlay 跨 session 持久化
@@ -394,7 +395,7 @@ async function runConsole(msg, post) {
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
     let bytes = (hostOn && k === 'system.reg') ? Buffer.from(patchFontSubstitutes(Buffer.from(v).toString('utf8'), msg.hostFonts), 'utf8') : v;
-    if (k === 'user.reg') bytes = Buffer.from(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK, 'utf8');
+    if (k === 'user.reg') bytes = Buffer.from(addGameDefaults(Buffer.from(bytes).toString('utf8') + UNISCRIBE_CJK), 'utf8');
     if (k === 'user.reg' && process.env.WINE_SYSTEM_LOCALE) bytes = Buffer.from(patchCodepages(Buffer.from(bytes).toString('utf8'), process.env.WINE_SYSTEM_LOCALE), 'utf8');
     if (k === 'system.reg') bytes = Buffer.from(addVideoDrivers(linkCjkFont(addOpenSubstitutes(Buffer.from(bytes).toString('utf8'), fontOff ? null : fontTree))), 'utf8');
     if (k === 'system.reg' && globalThis.__faVirtualCdrom) {
