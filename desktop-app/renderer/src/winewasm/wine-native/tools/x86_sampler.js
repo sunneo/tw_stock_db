@@ -184,7 +184,7 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   const recTick = (cpu) => {
     if (recInfo || recState || !cpu.wineHost || at() < (REC.from || 0) || cpu.saveReady()) return;
     const CR = require('../call_rec.js');
-    if (!recState) { recT0 = performance.now(); recState = CR.start(cpu, { mem: REC.mem, guestMem: REC.guestMem, maxTraps: REC.traps || 2000, yieldMs: REC.yieldMs, names: (n) => cpu.sysName(n), tick: recStop }); }
+    if (!recState) { recT0 = performance.now(); if (REC.nosnap) cpu.mirrorSnap = false; if (REC.clean) { cpu.flushCache('rec'); for (const k of ['dcache', 'scanCache', 'badEips', 'deferUntil', 'compileCount', 'branchProfile', 'indirectProfile']) if (cpu[k]) cpu[k].clear(); if (REC.clean === 'fpu') { cpu.fpuMirrorOut(); cpu.fpu = null; cpu._mirrorSnap = null; } } recState = CR.start(cpu, { mem: REC.mem, guestMem: REC.guestMem, maxTraps: REC.traps || 2000, yieldMs: REC.yieldMs, names: (n) => cpu.sysName(n), tick: recStop }); }
   };
   const recStop = () => {
     const CR = require('../call_rec.js');
