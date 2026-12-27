@@ -17,7 +17,11 @@ assert.ok(L.avatarSvg('serious', 0).includes('ellipse'));
 console.log('deck_live.test OK');
 // 角色與等待動作樣板
 assert.strictEqual(L.parseRequest('眼鏡老師播週報').character, 'teacher');
-assert.strictEqual(L.parseRequest('帥哥講財經').waitTemplate, 'clock-countdown');
+assert.strictEqual(L.parseRequest('帥哥講財經').waitTemplate, null); // 不綁角色,每次等待亂數選
+assert.strictEqual(L.parseRequest('用沙漏等待').waitTemplate, 'hourglass'); // 明確指定才固定
+assert.strictEqual(L.pickWaitTemplate(() => 0).id, 'hourglass');
+assert.strictEqual(L.pickWaitTemplate(() => 0.99, 'hourglass').id, 'gendo-pose'); // 避開上一個
+for (let i = 0; i < 50; i++) assert.notStrictEqual(L.pickWaitTemplate(Math.random, 'clock-countdown').id, 'clock-countdown');
 assert.ok(L.avatarSvg('thinking', 0, false, 'gendo', 'teacher').includes('rotate(-24')); // 雙手交握
 assert.ok(L.avatarSvg('rate-limited', 0, false, 'gendo-slap', 'teacher').includes('再等一下')); // 拍按鈕
 assert.ok(L.avatarSvg('thinking', 0, false, 'clock', 'handsome').includes('animateTransform'));

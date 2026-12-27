@@ -13,7 +13,18 @@
   var CHARACTERS = ['anchor', 'handsome', 'teacher'];
   // 等待動作樣板:hourglass 沙漏尷尬等待 / clock-countdown 丟倒數小時鐘+背景雜訊 / gendo-pose EVA 碇源堂雙手頂著看你
   // phase: 開始等待 -> (逾時) flip/slap 再拍一下按鈕 -> hide 收回桌下/結束等待
-  var WAIT_TEMPLATES = { anchor: 'hourglass', handsome: 'clock-countdown', teacher: 'gendo-pose' };
+  // 事件/動作樣板與角色解耦:任何角色可套任何等待動作。rate limit 當下只能純程式,
+  // 以亂數替換動作,不依賴模型。start=開始等待 phase,timeout=逾時尷尬 phase,結束一律 hide 收回。
+  var WAIT_TEMPLATES = [
+    { id: 'hourglass', start: 'hourglass', timeout: 'flip' },
+    { id: 'clock-countdown', start: 'clock', timeout: 'clock-slap' },
+    { id: 'gendo-pose', start: 'gendo', timeout: 'gendo-slap' }];
+  function pickWaitTemplate(rand, lastId) {
+    var pool = WAIT_TEMPLATES.filter(function (t) { return t.id !== lastId; });
+    if (!pool.length) pool = WAIT_TEMPLATES;
+    var r = typeof rand === 'function' ? rand() : Math.random();
+    return pool[Math.min(pool.length - 1, Math.floor(Math.abs(r) * pool.length))];
+  }
   function clean(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
   function parseRequest(text) {
     var t = clean(text).replace(/^\/media-presentation-live\s*/, '');
@@ -21,7 +32,7 @@
       : /週報|周報|weekly|測試狀況|組員/i.test(t) ? 'weekly' : /聖誕|christmas|new year|新年/i.test(t) ? 'festival' : 'talk';
     var character = /老師|眼鏡|禿頭|碇源堂|gendo/i.test(t) ? 'teacher' : /帥哥|handsome/i.test(t) ? 'handsome' : 'anchor';
     return { topic: t || '今日主題', kind: kind, avatar: !/不要\s*avatar|無主播|不要主播/i.test(t), character: character,
-      waitTemplate: WAIT_TEMPLATES[character],
+      waitTemplate: /沙漏/.test(t) ? 'hourglass' : /倒數|小時鐘/.test(t) ? 'clock-countdown' : /碇源堂|gendo/i.test(t) ? 'gendo-pose' : null, // null=每次等待亂數選樣板
       layout: kind === 'weather' ? 'stage' : kind === 'weekly' ? 'screen' : 'desk' };
   }
   function createSession(req) {
@@ -197,7 +208,7 @@
       cap = rootEl.querySelector('.cap'), ticker = rootEl.querySelector('.ticker'),
       canvas = rootEl.querySelector('.hl'), input = rootEl.querySelector('input');
     var cur = null, pen = false, drawing = false;
-    var waitPhase = null;
+    var waitPhase = null, lastWaitId = null;
     function drawAvatar(mouth, blink) { avatar.innerHTML = session.req.avatar ? avatarSvg(cur ? cur.expression : 'neutral', mouth, blink, waitPhase, session.req.character) : ''; }
     function speak(text) {
       cap.textContent = text;
@@ -217,12 +228,15 @@
     async function next() {
       ticker.textContent = '🔴 LIVE · 正在想下一張…';
       cur = { expression: 'thinking' };
-      waitPhase = session.req.waitTemplate === 'gendo-pose' ? 'gendo' : session.req.waitTemplate === 'clock-countdown' ? 'clock' : 'hourglass';
+      var tpl = session.req.waitTemplate
+        ? WAIT_TEMPLATES.filter(function (t) { return t.id === session.req.waitTemplate; })[0] || pickWaitTemplate()
+        : pickWaitTemplate(Math.random, lastWaitId); // 純程式亂數,不綁角色、不靠模型
+      lastWaitId = tpl.id; waitPhase = tpl.start;
       drawAvatar(0); // 尷尬等待開始:沙漏/丟倒數時鐘/碇源堂姿勢
       var slide = null;
       if (opt.generate) {
         var slow = setTimeout(function () { cur = { expression: 'rate-limited' };
-          waitPhase = waitPhase === 'gendo' ? 'gendo-slap' : waitPhase === 'clock' ? 'clock-slap' : 'flip'; drawAvatar(0); // 時間到還沒好:拍按鈕/倒沙漏
+          waitPhase = tpl.timeout; drawAvatar(0); // 時間到還沒好:拍按鈕/倒沙漏
           ticker.textContent = '🔴 LIVE · 線上 AI 忙碌中(rate limit),主播先等一下…'; }, 8000);
         try { slide = await opt.generate(session); } catch (e) {
           cur = { expression: /rate|429|limit/i.test(String(e && e.message || e)) ? 'rate-limited' : 'error' }; drawAvatar(0);
@@ -272,6 +286,6 @@
     return { session: session, next: next, stop: function () { session.phase = 'closing'; return next(); },
       insertFact: function (f) { return insertFact(session, f); }, pasteMaterial: function (m) { return pasteMaterial(session, m); } };
   }
-  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, CHARACTERS: CHARACTERS, WAIT_TEMPLATES: WAIT_TEMPLATES, parseRequest: parseRequest, createSession: createSession,
+  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, CHARACTERS: CHARACTERS, WAIT_TEMPLATES: WAIT_TEMPLATES, pickWaitTemplate: pickWaitTemplate, parseRequest: parseRequest, createSession: createSession,
     planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount };
 });
