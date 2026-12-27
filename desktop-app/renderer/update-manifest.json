@@ -124,7 +124,7 @@
     "training-service.js": "423be4723db872966191f1fa95b20f91",
     "video-report-core.js": "077cb8cc508472e1cbad5d81cf0d76d8",
     "video-report-pipeline.js": "374099c721d5d5a23611d947eef1edae",
-    "video-report-py.js": "4540a39d882bcd6a7502d26724895ab6",
+    "video-report-py.js": "bf8ebf0c8ab5d7bc6cc0013ec9401c89",
     "preload.js": "42eaa3849c56cdb43062f8c6b4e0ba7a"
   },
   "sizes": {
@@ -249,7 +249,7 @@
     "training-service.js": 25521,
     "video-report-core.js": 17391,
     "video-report-pipeline.js": 13175,
-    "video-report-py.js": 35500,
+    "video-report-py.js": 36900,
     "preload.js": 19000
   }
 }
