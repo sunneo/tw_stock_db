@@ -1,0 +1,220 @@
+/* /media-presentation-live:直播講解(新聞播報員)核心+畫面。設計見 DESIGN.media-presentation-live.md。
+ * 純函式部分(node 可測):parseRequest / createSession / planNext / insertFact / pasteMaterial / avatarSvg。
+ * 畫面部分 mount(container,opt):SVG avatar(表情+嘴型)、三種 layout、TTS 嘴型同步、highlight/投影筆標註層、
+ * 即時查證插入與動態素材貼上;opt.generate(state)->Promise<slide> 可接模型/搜尋,沒接時用本機樣板臨陣磨槍。 */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FaDeckLive = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var LAYOUTS = ['desk', 'stage', 'screen']; // 主播桌+子母畫面 / 氣象伸展台 / 主播與虛擬螢幕互動
+  var EXPRESSIONS = ['neutral', 'smile', 'serious', 'surprise', 'think', 'thinking', 'rate-limited', 'error'];
+  function clean(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+  function parseRequest(text) {
+    var t = clean(text).replace(/^\/media-presentation-live\s*/, '');
+    var kind = /氣象|天氣|weather/i.test(t) ? 'weather' : /財經|股票|股市|finance/i.test(t) ? 'finance'
+      : /週報|周報|weekly|測試狀況|組員/i.test(t) ? 'weekly' : /聖誕|christmas|new year|新年/i.test(t) ? 'festival' : 'talk';
+    return { topic: t || '今日主題', kind: kind, avatar: !/不要\s*avatar|無主播|不要主播/i.test(t),
+      layout: kind === 'weather' ? 'stage' : kind === 'weekly' ? 'screen' : 'desk' };
+  }
+  function createSession(req) {
+    return { req: req, slides: [], facts: [], pasted: [], annotations: [], phase: 'live', // live -> closing -> done
+      startedAt: Date.now(), prevTitle: '' };
+  }
+  // 即時查證插入:查到的事實(附來源)進 facts,下一張自動引用並標出處;週報場景的「當下調查最新消息」
+  function insertFact(session, fact) {
+    if (!fact || !clean(fact.text)) return null;
+    var f = { text: clean(fact.text).slice(0, 300), source: clean(fact.source || ''), at: Date.now(), used: false };
+    session.facts.push(f); return f;
+  }
+  // 動態素材貼上:文字/連結/圖片 url 貼進來,下一張貼上分享
+  function pasteMaterial(session, mat) {
+    if (!mat || !clean(mat.text || mat.url)) return null;
+    var m = { text: clean(mat.text || '').slice(0, 500), url: clean(mat.url || ''), image: clean(mat.image || ''), used: false };
+    session.pasted.push(m); return m;
+  }
+  var OPENERS = { weather: '各位觀眾好,先看今天的天氣重點。', finance: '歡迎收看財經快報,先看盤面重點。',
+    weekly: '這週的進度不照稿念,我們邊看邊查、邊標重點。', festival: '節日快樂!今天用直播的方式一起聊聊。', talk: '歡迎來到直播講解,我們一張一張往下講。' };
+  function planNext(session) {
+    var n = session.slides.length, req = session.req;
+    var fact = session.facts.filter(function (f) { return !f.used; })[0];
+    var mat = session.pasted.filter(function (m) { return !m.used; })[0];
+    var slide;
+    if (session.phase === 'closing') {
+      slide = { title: '結尾', bullets: ['重點回顧:' + (session.prevTitle || req.topic), '謝謝收看,下次直播見'],
+        narration: '時間差不多了,我們做個結尾。剛才談的重點都留在畫面上,謝謝大家收看。', expression: 'smile' };
+      session.phase = 'done';
+    } else if (fact) {
+      fact.used = true;
+      slide = { title: '即時查證', bullets: [fact.text, fact.source ? '來源:' + fact.source : '來源:即時查詢'],
+        narration: '等一下,這裡我剛查到最新消息:' + fact.text + '。這跟剛才講的' + (session.prevTitle || req.topic) + '直接相關,先標起來。',
+        expression: 'surprise', fact: fact };
+    } else if (mat) {
+      mat.used = true;
+      slide = { title: '剛貼上的素材', bullets: [mat.text || mat.url], narration: '這是剛剛貼上來的素材,我們直接看:' + (mat.text || mat.url),
+        expression: 'think', material: mat };
+    } else if (n === 0) {
+      slide = { title: req.topic.slice(0, 40), bullets: ['直播開始', '邊講邊查、邊生成下一張'],
+        narration: (OPENERS[req.kind] || OPENERS.talk) + '今天的主題是:' + req.topic + '。', expression: 'smile' };
+    } else {
+      var angles = ['先看背景', '再看關鍵數字', '換個角度想', '跟上一張的關聯', '實例說明', '風險與下一步'];
+      var a = angles[(n - 1) % angles.length];
+      slide = { title: a, bullets: [req.topic.slice(0, 30) + ' — ' + a, '上一張「' + session.prevTitle + '」的延伸'],
+        narration: '接著' + a + '。承接上一張的「' + session.prevTitle + '」,這一張把重點講清楚,下一張我正在準備更好的表達方式。',
+        expression: n % 3 === 0 ? 'serious' : 'neutral' };
+    }
+    slide.layout = req.layout; slide.index = n;
+    slide.visual = visualSvg(slide, req);
+    session.slides.push(slide); session.prevTitle = slide.title;
+    return slide;
+  }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function visualSvg(slide, req) {
+    var hue = { weather: 200, finance: 150, weekly: 260, festival: 350, talk: 220 }[req.kind] || 220;
+    return '<svg viewBox="0 0 640 360" xmlns="http://www.w3.org/2000/svg"><rect width="640" height="360" fill="hsl(' + hue + ',60%,18%)"/>'
+      + '<circle cx="520" cy="80" r="46" fill="hsl(' + hue + ',80%,65%)" opacity="0.8"/>'
+      + '<text x="36" y="90" font-size="34" fill="#fff" font-family="sans-serif">' + esc(slide.title) + '</text>'
+      + slide.bullets.map(function (b, i) { return '<text x="36" y="' + (150 + i * 44) + '" font-size="21" fill="#e8eefc" font-family="sans-serif">• ' + esc(String(b).slice(0, 34)) + '</text>'; }).join('')
+      + '</svg>';
+  }
+  // 沙漏等待動作:掏出來等漏完(hourglass,沙 animate 下落) -> 漏完還沒好尷尬倒過來(flip,旋轉) -> 好了趕緊收回桌下(hide,往下縮)
+  function hourglassSvg(phase) {
+    var anim = phase === 'flip' ? '<animateTransform attributeName="transform" type="rotate" from="0 196 210" to="180 196 210" dur="0.6s" fill="freeze"/>'
+      : phase === 'hide' ? '<animateTransform attributeName="transform" type="translate" from="0 0" to="0 90" dur="0.25s" fill="freeze"/>'
+      : '<animateTransform attributeName="transform" type="translate" from="0 90" to="0 0" dur="0.35s" fill="freeze"/>';
+    var sand = phase === 'hourglass'
+      ? '<path d="M184 196 L208 196 L196 210 Z" fill="#e8b93e"><animate attributeName="opacity" values="1;0.15" dur="8s" fill="freeze"/></path>'
+        + '<line x1="196" y1="210" x2="196" y2="226" stroke="#e8b93e" stroke-width="2.5"/>'
+        + '<path d="M186 232 L206 232 L196 218 Z" fill="#e8b93e"><animate attributeName="opacity" values="0.15;1" dur="8s" fill="freeze"/></path>'
+      : '<path d="M184 196 L208 196 L196 210 Z" fill="#e8b93e"/><path d="M186 232 L206 232 L196 218 Z" fill="#e8b93e" opacity="0.4"/>';
+    return '<g>' + anim + '<rect x="178" y="188" width="36" height="6" rx="3" fill="#8a5a2b"/><rect x="178" y="234" width="36" height="6" rx="3" fill="#8a5a2b"/>'
+      + '<path d="M182 194 L210 194 L198 214 L210 234 L182 234 L194 214 Z" fill="#cfe8ff" opacity="0.75" stroke="#7aa7c7"/>' + sand + '</g>';
+  }
+  // SVG avatar:一張向量圖組多種表情;mouth 0..1 控制嘴型(TTS 同步),blink 眨眼
+  function avatarSvg(expression, mouth, blink, waitPhase) { // waitPhase: 'hourglass' 漏沙中 / 'flip' 尷尬倒過來 / 'hide' 收回桌下
+    var awkward = expression === 'rate-limited' || expression === 'error';
+    var brow = expression === 'serious' ? 'M70 78 L105 88 M175 78 L140 88' : expression === 'surprise' || awkward ? 'M70 68 Q88 58 106 68 M139 68 Q157 58 175 68' : 'M70 74 Q88 66 106 74 M139 74 Q157 66 175 74';
+    var eye = blink ? 'M74 104 Q88 110 102 104 M143 104 Q157 110 171 104' : '';
+    var mh = 4 + Math.max(0, Math.min(1, mouth || 0)) * 26;
+    var mouthPath = expression === 'smile' && !mouth ? 'M98 152 Q122 172 147 152' : '';
+    return '<svg viewBox="0 0 245 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="主播">'
+      + '<path d="M35 300 Q45 215 122 208 Q200 215 210 300 Z" fill="#2b4c8c"/>' // 西裝
+      + '<path d="M105 212 L122 252 L140 212 L132 208 L122 224 L113 208 Z" fill="#fff"/><path d="M118 224 h9 l-2 34 h-5 Z" fill="#c0392b"/>' // 襯衫領帶
+      + '<ellipse cx="122" cy="118" rx="72" ry="82" fill="#f2c9a0"/>'
+      + '<path d="M50 105 Q48 30 122 28 Q197 30 195 105 Q180 58 122 56 Q65 58 50 105Z" fill="#333"/>'
+      + '<path d="' + brow + '" stroke="#333" stroke-width="5" fill="none" stroke-linecap="round"/>'
+      + (blink ? '<path d="' + eye + '" stroke="#222" stroke-width="4" fill="none" stroke-linecap="round"/>'
+        : awkward ? '<circle cx="96" cy="100" r="7" fill="#222"/><circle cx="165" cy="100" r="7" fill="#222"/>' // 不知所措:眼神往旁邊飄
+        : '<circle cx="88" cy="104" r="7" fill="#222"/><circle cx="157" cy="104" r="7" fill="#222"/>')
+      + '<path d="M122 112 Q116 132 124 138" stroke="#d99e6a" stroke-width="4" fill="none" stroke-linecap="round"/>'
+      + (mouthPath ? '<path d="' + mouthPath + '" stroke="#a34" stroke-width="5" fill="none" stroke-linecap="round"/>'
+        : '<ellipse cx="122" cy="158" rx="17" ry="' + mh.toFixed(1) + '" fill="#7c2d3e"/>')
+      + '<circle cx="70" cy="140" r="11" fill="#f0a" opacity="0.18"/><circle cx="175" cy="140" r="11" fill="#f0a" opacity="0.18"/>'
+      + (awkward ? '<path d="M186 62 q10 16 0 24 q-10 -8 0 -24" fill="#6ec6ff"/><path d="M58 78 q8 13 0 19 q-8 -6 0 -19" fill="#6ec6ff"/>' : '') // 冒汗
+      + (expression === 'thinking' ? '<circle cx="196" cy="46" r="6" fill="#fff" opacity="0.85"/><circle cx="212" cy="30" r="9" fill="#fff" opacity="0.85"/><text x="206" y="38" font-size="16" fill="#345" font-family="sans-serif">…</text>' : '')
+      + (waitPhase ? hourglassSvg(waitPhase) : '')
+      + '</svg>';
+  }
+  // ---- 畫面 ----
+  function mount(container, opt) {
+    opt = opt || {}; var doc = container.ownerDocument;
+    var session = createSession(parseRequest(opt.topic || ''));
+    var layout = session.req.layout, speaking = false, mouthTimer = null;
+    container.innerHTML = '';
+    var style = doc.createElement('style');
+    style.textContent = '.falive{position:relative;background:#0b1020;color:#fff;font-family:sans-serif;border-radius:12px;overflow:hidden}'
+      + '.falive .stage{position:relative;aspect-ratio:16/9}.falive .visual{position:absolute;inset:0}.falive .visual svg{width:100%;height:100%}'
+      + '.falive .avatar{position:absolute;transition:all .5s}.falive .avatar svg{width:100%;height:100%}'
+      + '.falive[data-layout=desk] .avatar{left:2%;bottom:0;width:30%;height:78%}.falive[data-layout=desk] .visual{left:34%}'
+      + '.falive[data-layout=stage] .avatar{right:3%;bottom:0;width:20%;height:62%}'
+      + '.falive[data-layout=screen] .avatar{left:1%;bottom:0;width:22%;height:58%}.falive[data-layout=screen] .visual{left:24%;right:2%;top:4%;bottom:16%;border:3px solid #6ea8ff;border-radius:10px;overflow:hidden}'
+      + '.falive .desk{position:absolute;left:0;bottom:0;width:36%;height:14%;background:linear-gradient(#3a5a94,#22365e);display:none}'
+      + '.falive[data-layout=desk] .desk{display:block}'
+      + '.falive .ticker{position:absolute;left:0;right:0;bottom:0;background:#c0392b;padding:4px 10px;font-size:14px}'
+      + '.falive .cap{position:absolute;left:4%;right:4%;bottom:8%;text-align:center;font-size:19px;text-shadow:0 1px 4px #000}'
+      + '.falive .hl{position:absolute;inset:0;pointer-events:none}.falive .bar{display:flex;gap:6px;flex-wrap:wrap;padding:8px;background:#141b31}'
+      + '.falive button{background:#2b4c8c;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}'
+      + '.falive input{flex:1;min-width:140px;border-radius:6px;border:1px solid #445;padding:6px}';
+    container.appendChild(style);
+    var rootEl = doc.createElement('div'); rootEl.className = 'falive'; rootEl.dataset.layout = layout;
+    rootEl.innerHTML = '<div class="stage"><div class="visual"></div><canvas class="hl"></canvas><div class="avatar"></div><div class="desk"></div>'
+      + '<div class="cap"></div><div class="ticker">🔴 LIVE</div></div>'
+      + '<div class="bar"><button data-a="next">▶ 下一張(即時生成)</button><button data-a="stop">⏹ 停止(進結尾)</button>'
+      + '<button data-a="layout">版面:' + layout + '</button><button data-a="avatar">主播開/關</button>'
+      + '<button data-a="pen">🖊 投影筆</button><button data-a="clear">清除標註</button>'
+      + '<input placeholder="即時查證/貼上素材:輸入查到的消息或貼上文字,按 Enter 插入下一張"></div>';
+    container.appendChild(rootEl);
+    var visual = rootEl.querySelector('.visual'), avatar = rootEl.querySelector('.avatar'),
+      cap = rootEl.querySelector('.cap'), ticker = rootEl.querySelector('.ticker'),
+      canvas = rootEl.querySelector('.hl'), input = rootEl.querySelector('input');
+    var cur = null, pen = false, drawing = false;
+    var waitPhase = null;
+    function drawAvatar(mouth, blink) { avatar.innerHTML = session.req.avatar ? avatarSvg(cur ? cur.expression : 'neutral', mouth, blink, waitPhase) : ''; }
+    function speak(text) {
+      cap.textContent = text;
+      if (!window.speechSynthesis) return;
+      speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(text); u.lang = 'zh-TW'; speaking = true;
+      var t0 = Date.now();
+      clearInterval(mouthTimer);
+      mouthTimer = setInterval(function () { // 無 boundary 事件時的嘴型:依時間開合;有 boundary 則重置相位
+        if (!speaking) { clearInterval(mouthTimer); drawAvatar(0); return; }
+        drawAvatar(Math.abs(Math.sin((Date.now() - t0) / 110)) * 0.9, Math.random() < 0.02);
+      }, 90);
+      u.onboundary = function () { t0 = Date.now(); };
+      u.onend = u.onerror = function () { speaking = false; };
+      speechSynthesis.speak(u);
+    }
+    async function next() {
+      ticker.textContent = '🔴 LIVE · 正在想下一張…';
+      cur = { expression: 'thinking' }; waitPhase = 'hourglass'; drawAvatar(0); // 掏出沙漏等漏完
+      var slide = null;
+      if (opt.generate) {
+        var slow = setTimeout(function () { cur = { expression: 'rate-limited' }; waitPhase = 'flip'; drawAvatar(0); // 漏完還沒好,尷尬倒過來
+          ticker.textContent = '🔴 LIVE · 線上 AI 忙碌中(rate limit),主播先等一下…'; }, 8000);
+        try { slide = await opt.generate(session); } catch (e) {
+          cur = { expression: /rate|429|limit/i.test(String(e && e.message || e)) ? 'rate-limited' : 'error' }; drawAvatar(0);
+          cap.textContent = '不好意思,線上 AI 暫時忙碌,我先用手邊資料繼續講。'; slide = null;
+        } finally { clearTimeout(slow); }
+      }
+      if (!slide) slide = planNext(session); else { session.slides.push(slide); session.prevTitle = slide.title; }
+      if (waitPhase) { waitPhase = 'hide'; drawAvatar(0); setTimeout(function () { waitPhase = null; drawAvatar(0); }, 260); } // 好了趕緊收回桌下
+      cur = slide; visual.innerHTML = slide.visual || visualSvg(slide, session.req);
+      ticker.textContent = '🔴 LIVE · 第 ' + (slide.index + 1) + ' 張 · ' + slide.title;
+      drawAvatar(0); speak(slide.narration);
+      return slide;
+    }
+    rootEl.querySelector('[data-a=next]').onclick = next;
+    rootEl.querySelector('[data-a=stop]').onclick = function () { session.phase = 'closing'; next(); };
+    rootEl.querySelector('[data-a=layout]').onclick = function (e) {
+      layout = LAYOUTS[(LAYOUTS.indexOf(layout) + 1) % LAYOUTS.length];
+      rootEl.dataset.layout = layout; session.req.layout = layout; e.target.textContent = '版面:' + layout;
+    };
+    rootEl.querySelector('[data-a=avatar]').onclick = function () { session.req.avatar = !session.req.avatar; drawAvatar(0); };
+    rootEl.querySelector('[data-a=pen]').onclick = function () { pen = !pen; canvas.style.pointerEvents = pen ? 'auto' : 'none'; };
+    rootEl.querySelector('[data-a=clear]').onclick = function () { var c = canvas.getContext('2d'); c && c.clearRect(0, 0, canvas.width, canvas.height); session.annotations = []; };
+    function pos(e) { var r = canvas.getBoundingClientRect(); canvas.width = r.width; canvas.height = r.height; return [e.clientX - r.left, e.clientY - r.top]; }
+    canvas.addEventListener('pointerdown', function (e) { drawing = true; var p = pos(e); session.annotations.push({ points: [p] }); });
+    canvas.addEventListener('pointermove', function (e) {
+      if (!drawing) return; var p = pos(e), c = canvas.getContext('2d'), pts = session.annotations[session.annotations.length - 1].points;
+      pts.push(p); c.strokeStyle = 'rgba(255,220,0,0.85)'; c.lineWidth = 5; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(pts[pts.length - 2][0], pts[pts.length - 2][1]); c.lineTo(p[0], p[1]); c.stroke();
+    });
+    canvas.addEventListener('pointerup', function () { drawing = false; });
+    input.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || !input.value.trim()) return;
+      // 查證插入與貼上素材共用入口:有「來源:」視為查證,否則素材貼上
+      if (/來源[:：]/.test(input.value)) { var parts = input.value.split(/來源[:：]/); insertFact(session, { text: parts[0], source: parts[1] }); }
+      else pasteMaterial(session, { text: input.value });
+      input.value = ''; next();
+    });
+    container.addEventListener('paste', function (e) {
+      var t = e.clipboardData && e.clipboardData.getData('text'); if (t) { pasteMaterial(session, { text: t }); }
+    });
+    drawAvatar(0);
+    return { session: session, next: next, stop: function () { session.phase = 'closing'; return next(); },
+      insertFact: function (f) { return insertFact(session, f); }, pasteMaterial: function (m) { return pasteMaterial(session, m); } };
+  }
+  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, parseRequest: parseRequest, createSession: createSession,
+    planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount };
+});

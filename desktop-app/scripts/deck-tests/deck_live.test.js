@@ -1,0 +1,17 @@
+'use strict';
+const assert = require('assert');
+const L = require('../../renderer/src/deck/deck_live.js');
+assert.strictEqual(L.parseRequest('氣象新聞').layout, 'stage');
+assert.strictEqual(L.parseRequest('本週週報測試狀況').kind, 'weekly');
+assert.strictEqual(L.parseRequest('財經新聞').kind, 'finance');
+const s = L.createSession(L.parseRequest('本週週報測試狀況'));
+const a = L.planNext(s); assert.ok(a.narration.includes('週報') || a.title.length);
+L.insertFact(s, { text: '測試通過率升到 98%', source: 'CI' });
+const b = L.planNext(s); assert.strictEqual(b.title, '即時查證'); assert.ok(b.bullets.join().includes('CI'));
+L.pasteMaterial(s, { text: '組員貼的截圖說明' });
+assert.strictEqual(L.planNext(s).title, '剛貼上的素材');
+s.phase = 'closing'; const end = L.planNext(s);
+assert.strictEqual(end.title, '結尾'); assert.strictEqual(s.phase, 'done');
+assert.ok(L.avatarSvg('smile', 0.5).includes('<svg'));
+assert.ok(L.avatarSvg('serious', 0).includes('ellipse'));
+console.log('deck_live.test OK');
