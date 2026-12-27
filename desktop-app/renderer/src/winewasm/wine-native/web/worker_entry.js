@@ -69,6 +69,16 @@ const liveQueue = [];
 function pushLiveInput(ev) { liveQueue.push(ev); }
 /* 狀態存檔（state_slots.js）：頁面送 {type:'state', op:'save'|'load', id, name}。程式停在等訊息時這裡收不到，頁面要送一筆 WM_NULL 把它叫醒 */
 let stateSlots = null; const realNow = performance.now.bind(performance);   // 讀檔後 performance.now 會接續客體的時間，量長度與日期要用原來的
+let recInfo = null;   // 執行紀錄（run_log.js）要的：{ program, frames, io() }
+/** 頁面的 { type:'record', op:'start'|'stop' }：開始／停止記錄呼叫與執行位置；停止時送回一份文字 */
+function pushRecord(m) {
+  const cpu = globalThis.__wineCpu, say = (x) => self.postMessage(Object.assign({ type: 'record', op: m.op }, x));
+  try {
+    if (!cpu || !recInfo) throw new Error('程式還沒開始執行');
+    if (m.op === 'start') { require('../run_log.js').start(cpu, { now: realNow, program: recInfo.program, frames: () => recInfo.frames, io: recInfo.io }); say({ ok: true }); return; }
+    if (!cpu.runLog) throw new Error('沒有在錄'); const bytes = new TextEncoder().encode(cpu.runLog.stop()); self.postMessage({ type: 'record', op: 'stop', ok: true, bytes }, [bytes.buffer]);
+  } catch (e) { say({ ok: false, reason: String((e && e.message) || e) }); }
+}
 function pushState(m) { if (stateSlots) stateSlots.request(m); else self.postMessage({ type: 'state', op: m.op, id: m.id, phase: 'error', reason: '這個程式現在不能存檔或讀檔' }); }
 /* 目前按著的鍵與滑鼠鍵：讀檔後補放開存檔當時按著、現在沒按的，免得卡住 */
 const heldKeys = new Set(), MOUSE_UP = { ldown: 'lup', rdown: 'rup' };
@@ -230,7 +240,9 @@ async function runConsole(msg, post) {
     const p = appMount && appMount.provider; if (p && p.stats) { o.ovl += p.stats.ms; o.ovlBytes += p.stats.bytes; }
     return o;
   };
+  recInfo = { program: msg.exeName || '', frames: 0, io: () => { const s = stallSnap(); return s.wait + s.ovl; } };
   const stallMark = () => {
+    recInfo.frames++;
     if (!stallOn) return;
     if (stallPrev && performance.now() - stallPrev.t < stallOn) { stallPrev = stallSnap(); return; }
     const n = stallSnap(), a = stallPrev; stallPrev = n;
@@ -726,4 +738,4 @@ function reportMounts(mounts, syncers, post, msg) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider, pushLiveInput, pushState, pushGuiFrameReturn, pushFlowAck };
+module.exports = { runConsole, MemProvider, pushLiveInput, pushRecord, pushState, pushGuiFrameReturn, pushFlowAck };

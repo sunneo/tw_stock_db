@@ -31,7 +31,7 @@
   function create(opts) {
     opts = opts || {};
     var Ctor = opts.AudioContext || (typeof AudioContext !== 'undefined' ? AudioContext : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null));
-    var ctx = null, master = null, sounds = {}, total = 0, nch = 8, channels = [], music = null, masterVol = 1;
+    var ctx = null, master = null, sounds = {}, total = 0, nch = 8, channels = [], music = null, masterVol = 1, taps = [];
 
     function ensure() {
       if (!Ctor) { throw new Error('這個環境沒有 Web Audio（AudioContext）'); }
@@ -93,7 +93,7 @@
       if (Object.keys(streams).length >= 16) { Object.keys(streams).forEach(function (k) { var s = streams[k]; if (s.key && (s.nextTime <= c.currentTime || c.state === 'suspended')) { dropStream(k); } }); }   // 尾音早該播完、或音訊還沒啟動（聽不到）的先讓位
       if (Object.keys(streams).length >= 16) { throw new Error('最多同時開 16 個串流'); }
       var rate = Number(a.rate) || 44100; if (rate < 3000 || rate > 192000) { throw new Error('取樣率要在 3000~192000'); }
-      var gain = c.createGain(); gain.gain.value = a.volume === undefined ? 1 : Math.max(0, Math.min(1, Number(a.volume))); gain.connect(master);
+      var gain = c.createGain(); gain.gain.value = a.volume === undefined ? 1 : Math.max(0, Math.min(1, Number(a.volume))); gain.connect(master); taps.forEach(function (t) { if (id.indexOf(t.prefix) === 0) { gain.connect(t.dest); } });
       streams[id] = { rate: rate, channels: Number(a.channels) === 2 ? 2 : 1, gain: gain, nextTime: 0, paused: false, pending: [], sources: [], owner: owner || '', vol: gain.gain.value };
       return { ok: true, suspended: resume() };
     }
@@ -210,9 +210,15 @@
         default: throw new Error('不認得的 audio 指令：' + a.cmd);
       }
     }
+    // 錄影用：把名稱以 prefix 開頭的串流另外接一份出來（照樣從喇叭播）；close 後就不再多做任何事
+    function tap(prefix) {
+      var c = ensure(), t = { prefix: String(prefix || ''), dest: c.createMediaStreamDestination() }, hush = c.createConstantSource(), mute = c.createGain(); mute.gain.value = 0; hush.connect(mute); mute.connect(t.dest); hush.start(); resume(); taps.push(t);   // 沒有聲音時也要持續送無聲的資料：錄影器會等音軌的第一筆，等不到連畫面都不寫
+      Object.keys(streams).forEach(function (id) { if (id.indexOf(t.prefix) === 0) { streams[id].gain.connect(t.dest); } });
+      return { track: t.dest.stream.getAudioTracks()[0], running: function () { return c.state === 'running'; }, close: function () { var k = taps.indexOf(t); if (k < 0) { return; } taps.splice(k, 1); try { hush.stop(); mute.disconnect(); } catch (e) { /* 已經停了 */ } Object.keys(streams).forEach(function (id) { if (id.indexOf(t.prefix) === 0) { try { streams[id].gain.disconnect(t.dest); } catch (e) { /* 沒接上 */ } } }); } };
+    }
     // 程式結束：收掉這個 owner 的聲音（沒有 owner 就全部）
     function stopOwner(owner) { stop({ all: true }, owner); Object.keys(streams).forEach(function (id) { if (!owner || streams[id].owner === owner) { streamClose({ id: id }); } }); }
-    return { handle: handle, stopOwner: stopOwner, stats: function () { return { sounds: Object.keys(sounds).length, bytes: total, channels: nch, streams: Object.keys(streams).length, state: ctx ? ctx.state : 'none' }; }, close: function () { stop({ all: true }); Object.keys(streams).forEach(function (id) { streamClose({ id: id }); }); sounds = {}; total = 0; if (ctx && ctx.close) { try { ctx.close(); } catch (e) { /* */ } } ctx = null; } };
+    return { handle: handle, tap: tap, stopOwner: stopOwner, stats: function () { return { sounds: Object.keys(sounds).length, bytes: total, channels: nch, streams: Object.keys(streams).length, state: ctx ? ctx.state : 'none' }; }, close: function () { stop({ all: true }); Object.keys(streams).forEach(function (id) { streamClose({ id: id }); }); sounds = {}; total = 0; if (ctx && ctx.close) { try { ctx.close(); } catch (e) { /* */ } } ctx = null; } };
   }
   return { create: create, LIMITS: { MAX_PCM: MAX_PCM, MAX_ENC: MAX_ENC, MAX_SOUNDS: MAX_SOUNDS, MAX_TOTAL: MAX_TOTAL, MAX_CH: MAX_CH } };
 }));
