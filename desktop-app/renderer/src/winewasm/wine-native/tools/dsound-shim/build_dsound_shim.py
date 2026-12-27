@@ -10,7 +10,8 @@ import os, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMPORTS = {
     "kernel32": ["GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12",
-                 "GetTickCount@0"],
+                 "GetTickCount@0", "InitializeCriticalSection@4",
+                 "EnterCriticalSection@4", "LeaveCriticalSection@4"],
     "ntdll": ["NtCreateFile@44", "NtWriteFile@36", "NtClose@4"],
 }
 # 序號照微軟原版 dsound.dll：早期遊戲用序號匯入（1＝建立、2＝列舉），順序錯會呼叫到別的函式。

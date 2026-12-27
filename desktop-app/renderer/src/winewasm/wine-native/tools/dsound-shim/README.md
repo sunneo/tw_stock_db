@@ -32,6 +32,17 @@ Diablo: `ddraw=native;dsound=native`).
   else (e.g. IDirectSoundNotify) gets E_NOINTERFACE so games poll
   instead of calling through the wrong vtable. Mixing/volume/pan
   are stored, not applied — that is a later step.
+- Streams (cursor mode): the sound after the last guest write is the
+  previous lap and is never sent. When a stalled guest lets the cursor
+  run past it, the clock waits (up to 2 s) until the guest refills.
+  A guest that paints ahead first and refills behind later (Diablo II)
+  goes on from the end of what was already sent, not from the cursor.
+- All calls that move the send position hold one lock: Elemental Arts
+  plays and polls from two threads, and a switch in the middle of a
+  send repeated 0.4 s and then skipped 0.4 s.
+- `dsound_shim.test.js` (`dsound_shim.test.c`, needs gcc) checks all of
+  this with a fake clock; guest sound is a running frame number, so
+  every replay or hole is counted.
 - `build_dsound_shim.py` — builds PE32 with the x86_64 MinGW
   toolchain (`gcc -m32 -c` + `dlltool -m i386 -f --32` +
   `ld -mi386pe`), same as `tools/ddraw-shim/`. Output `out/dsound.dll`
