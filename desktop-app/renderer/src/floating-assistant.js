@@ -77573,12 +77573,34 @@ const holder = {};
   'use strict';
   var LAYOUTS = ['desk', 'stage', 'screen']; // 主播桌+子母畫面 / 氣象伸展台 / 主播與虛擬螢幕互動
   var EXPRESSIONS = ['neutral', 'smile', 'serious', 'surprise', 'think', 'thinking', 'rate-limited', 'error'];
+  // 角色樣板:anchor 一般主播 / handsome 帥哥 / teacher 死板眼鏡老師(禿頭)
+  var CHARACTERS = ['anchor', 'muse', 'fresh', 'trinity', 'teacher', 'hotblood', 'english', 'kororo', 'handsome'];
+  var CHARACTER_LABELS = { anchor:'一般主播', muse:'Muse小精靈', fresh:'清新主播', trinity:'Trinity', teacher:'碇源堂老師', hotblood:'熱血少年', english:'英語老師', kororo:'Kororo聲音', handsome:'帥哥' };
+  // 等待動作樣板:hourglass 沙漏尷尬等待 / clock-countdown 丟倒數小時鐘+背景雜訊 / gendo-pose EVA 碇源堂雙手頂著看你
+  // phase: 開始等待 -> (逾時) flip/slap 再拍一下按鈕 -> hide 收回桌下/結束等待
+  // 事件/動作樣板與角色解耦:任何角色可套任何等待動作。rate limit 當下只能純程式,
+  // 以亂數替換動作,不依賴模型。start=開始等待 phase,timeout=逾時尷尬 phase,結束一律 hide 收回。
+  var WAIT_TEMPLATES = [
+    { id: 'hourglass', start: 'hourglass', timeout: 'flip' },
+    { id: 'clock-countdown', start: 'clock', timeout: 'clock-slap' },
+    { id: 'gendo-pose', start: 'gendo', timeout: 'gendo-slap' }];
+  function pickWaitTemplate(rand, lastId) {
+    var pool = WAIT_TEMPLATES.filter(function (t) { return t.id !== lastId; });
+    if (!pool.length) pool = WAIT_TEMPLATES;
+    var r = typeof rand === 'function' ? rand() : Math.random();
+    return pool[Math.min(pool.length - 1, Math.floor(Math.abs(r) * pool.length))];
+  }
   function clean(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
   function parseRequest(text) {
     var t = clean(text).replace(/^\/media-presentation-live\s*/, '');
     var kind = /氣象|天氣|weather/i.test(t) ? 'weather' : /財經|股票|股市|finance/i.test(t) ? 'finance'
       : /週報|周報|weekly|測試狀況|組員/i.test(t) ? 'weekly' : /聖誕|christmas|new year|新年/i.test(t) ? 'festival' : 'talk';
-    return { topic: t || '今日主題', kind: kind, avatar: !/不要\s*avatar|無主播|不要主播/i.test(t),
+    var character = /muse|小精靈/i.test(t) ? 'muse' : /trinity|駭客任務|matrix/i.test(t) ? 'trinity'
+      : /kororo/i.test(t) ? 'kororo' : /英語老師|英文老師|english teacher/i.test(t) ? 'english'
+      : /熱血|少年|shonen/i.test(t) ? 'hotblood' : /清新|女主播|播報員/i.test(t) ? 'fresh'
+      : /老師|眼鏡|禿頭|碇源堂|gendo/i.test(t) ? 'teacher' : /帥哥|handsome/i.test(t) ? 'handsome' : 'anchor';
+    return { topic: t || '今日主題', kind: kind, avatar: !/不要\s*avatar|無主播|不要主播/i.test(t), character: character,
+      waitTemplate: /沙漏/.test(t) ? 'hourglass' : /倒數|小時鐘/.test(t) ? 'clock-countdown' : /碇源堂|gendo/i.test(t) ? 'gendo-pose' : null, // null=每次等待亂數選樣板
       layout: kind === 'weather' ? 'stage' : kind === 'weekly' ? 'screen' : 'desk' };
   }
   function createSession(req) {
@@ -77641,29 +77663,164 @@ const holder = {};
       + slide.bullets.map(function (b, i) { return '<text x="36" y="' + (150 + i * 44) + '" font-size="21" fill="#e8eefc" font-family="sans-serif">• ' + esc(String(b).slice(0, 34)) + '</text>'; }).join('')
       + '</svg>';
   }
+  // 沙漏等待動作:掏出來等漏完(hourglass,沙 animate 下落) -> 漏完還沒好尷尬倒過來(flip,旋轉) -> 好了趕緊收回桌下(hide,往下縮)
+  function hourglassSvg(phase) {
+    var anim = phase === 'flip' ? '<animateTransform attributeName="transform" type="rotate" from="0 196 210" to="180 196 210" dur="0.6s" fill="freeze"/>'
+      : phase === 'hide' ? '<animateTransform attributeName="transform" type="translate" from="0 0" to="0 90" dur="0.25s" fill="freeze"/>'
+      : '<animateTransform attributeName="transform" type="translate" from="0 90" to="0 0" dur="0.35s" fill="freeze"/>';
+    var sand = phase === 'hourglass'
+      ? '<path d="M184 196 L208 196 L196 210 Z" fill="#e8b93e"><animate attributeName="opacity" values="1;0.15" dur="8s" fill="freeze"/></path>'
+        + '<line x1="196" y1="210" x2="196" y2="226" stroke="#e8b93e" stroke-width="2.5"/>'
+        + '<path d="M186 232 L206 232 L196 218 Z" fill="#e8b93e"><animate attributeName="opacity" values="0.15;1" dur="8s" fill="freeze"/></path>'
+      : '<path d="M184 196 L208 196 L196 210 Z" fill="#e8b93e"/><path d="M186 232 L206 232 L196 218 Z" fill="#e8b93e" opacity="0.4"/>';
+    return '<g>' + anim + '<rect x="178" y="188" width="36" height="6" rx="3" fill="#8a5a2b"/><rect x="178" y="234" width="36" height="6" rx="3" fill="#8a5a2b"/>'
+      + '<path d="M182 194 L210 194 L198 214 L210 234 L182 234 L194 214 Z" fill="#cfe8ff" opacity="0.75" stroke="#7aa7c7"/>' + sand + '</g>';
+  }
+
+  // 倒數小時鐘:丟出來倒數(指針 animate 旋轉),背景雜訊冒出時鐘;逾時 slap=再拍一下按鈕重啟倒數
+  function clockSvg(phase) {
+    var slap = phase === 'clock-slap';
+    var noise = '';
+    for (var i = 0; i < 26; i++) { // 背景雜訊點
+      noise += '<rect x="' + ((i * 37) % 240) + '" y="' + ((i * 53) % 280) + '" width="7" height="3" fill="#fff" opacity="' + (0.12 + (i % 4) * 0.1) + '"><animate attributeName="opacity" values="0.05;0.5;0.05" dur="' + (0.4 + (i % 5) * 0.17) + 's" repeatCount="indefinite"/></rect>';
+    }
+    return noise + '<g><animateTransform attributeName="transform" type="translate" from="0 90" to="0 0" dur="0.3s" fill="freeze"/>'
+      + '<circle cx="196" cy="214" r="27" fill="#fff" stroke="#345" stroke-width="5"/>'
+      + '<g stroke="#c0392b" stroke-width="4" stroke-linecap="round"><line x1="196" y1="214" x2="196" y2="196">'
+      + '<animateTransform attributeName="transform" type="rotate" from="0 196 214" to="360 196 214" dur="8s" fill="freeze"/></line></g>'
+      + '<circle cx="196" cy="214" r="4" fill="#345"/>'
+      + '<rect x="186" y="178" width="20" height="9" rx="4" fill="' + (slap ? '#e74c3c' : '#789') + '"/>' // 頂部按鈕
+      + (slap ? '<path d="M168 168 q28 -20 56 0" stroke="#f2c9a0" stroke-width="11" fill="none" stroke-linecap="round"><animate attributeName="opacity" values="0;1;1;0" dur="0.7s" fill="freeze"/></path>' // 手拍下來
+        + '<text x="150" y="262" font-size="15" fill="#ffd54f" font-family="sans-serif">再等一下…</text>' : '')
+      + '</g>';
+  }
+  // EVA 碇源堂姿勢:雙手交握頂在臉前、眼鏡發光遮眼、眉毛抽動;逾時 slap=拍按鈕+雜訊時鐘冒出
+  function gendoSvg(phase) {
+    var slap = phase === 'gendo-slap';
+    return (slap ? clockSvg('clock-slap') : '')
+      + '<g><path d="M58 300 Q66 238 96 224 L122 252 L148 224 Q178 238 186 300 Z" fill="#1c2733"/>' // 深色西裝壓暗
+      + '<ellipse cx="96" cy="196" rx="27" ry="17" fill="#f2c9a0" transform="rotate(-24 96 196)"/>' // 左手
+      + '<ellipse cx="148" cy="196" rx="27" ry="17" fill="#eebd92" transform="rotate(24 148 196)"/>' // 右手交握頂著
+      + '<path d="M84 188 q38 -14 76 0" stroke="#d99e6a" stroke-width="4" fill="none"/></g>';
+  }
   // SVG avatar:一張向量圖組多種表情;mouth 0..1 控制嘴型(TTS 同步),blink 眨眼
-  function avatarSvg(expression, mouth, blink) {
+  function avatarSvg(expression, mouth, blink, waitPhase, character) { // waitPhase: hourglass/flip/hide、clock/clock-slap、gendo/gendo-slap;character: anchor/handsome/teacher
     var awkward = expression === 'rate-limited' || expression === 'error';
     var brow = expression === 'serious' ? 'M70 78 L105 88 M175 78 L140 88' : expression === 'surprise' || awkward ? 'M70 68 Q88 58 106 68 M139 68 Q157 58 175 68' : 'M70 74 Q88 66 106 74 M139 74 Q157 66 175 74';
     var eye = blink ? 'M74 104 Q88 110 102 104 M143 104 Q157 110 171 104' : '';
     var mh = 4 + Math.max(0, Math.min(1, mouth || 0)) * 26;
     var mouthPath = expression === 'smile' && !mouth ? 'M98 152 Q122 172 147 152' : '';
+    var teacher = character === 'teacher', handsome = character === 'handsome';
+    var museC = character === 'muse', fresh = character === 'fresh', trinity = character === 'trinity',
+      hotblood = character === 'hotblood', english = character === 'english', kororo = character === 'kororo';
+    var gendo = waitPhase === 'gendo' || waitPhase === 'gendo-slap';
+    var glow = teacher && (awkward || expression === 'thinking' || gendo); // 眼鏡發光
+    var hair = museC ? '<path d="M122 18 q4 -14 16 -16" stroke="#2aa198" stroke-width="5" fill="none"/><text x="136" y="16" font-size="24" fill="#ffd54f">★</text><path d="M52 100 Q50 34 122 32 Q194 34 192 100 Q172 52 122 52 Q72 52 52 100Z" fill="#7c5cff"/>' // Muse:紫髮+星星觸角
+      : fresh ? '<path d="M46 210 Q36 40 122 30 Q208 40 198 210 L172 210 Q184 90 122 58 Q60 90 72 210Z" fill="#5b3a29"/>' // 清新主播:長髮
+      : trinity ? '<path d="M52 96 Q54 28 122 26 Q190 28 192 96 Q170 46 122 46 Q74 46 52 96Z" fill="#111"/>' // Trinity:油頭貼髮
+      : hotblood ? '<path d="M52 92 L62 30 L92 62 L112 14 L132 58 L162 20 L172 66 L196 44 L192 96 Q150 52 122 54 Q80 52 52 92Z" fill="#e65100"/>' // 熱血:尖髮
+      : english ? '<circle cx="122" cy="26" r="20" fill="#333"/><path d="M54 98 Q56 36 122 34 Q188 36 190 98 Q168 54 122 54 Q76 54 54 98Z" fill="#333"/>' // 英語老師:髮髻
+      : kororo ? '<path d="M48 150 Q40 34 122 30 Q204 34 196 150 L168 150 Q178 70 122 56 Q66 70 76 150Z" fill="#f48fb1"/>' // Kororo:粉色鮑伯
+      : teacher ? '<path d="M52 96 Q56 44 92 34 M192 96 Q188 44 152 34" stroke="#888" stroke-width="7" fill="none" stroke-linecap="round"/>' // 禿頭:兩側稀疏
+      : handsome ? '<path d="M48 112 Q40 22 128 20 Q202 24 196 104 Q188 48 140 52 Q74 44 60 92 Q52 116 48 112Z" fill="#1a1a22"/>' // 帥哥:俐落側分
+      : '<path d="M50 105 Q48 30 122 28 Q197 30 195 105 Q180 58 122 56 Q65 58 50 105Z" fill="#333"/>';
+    var suit = museC ? '#2aa198' : fresh ? '#f3e5f5' : trinity ? '#111' : hotblood ? '#1565c0' : english ? '#6a4c93' : kororo ? '#fce4ec' : teacher ? '#3a3f44' : handsome ? '#14213d' : '#2b4c8c';
+    var glasses = teacher ? '<g fill="' + (glow ? '#cfe8ff' : 'none') + '" stroke="#222" stroke-width="4">'
+      + '<rect x="62" y="86" width="52" height="36" rx="7"/><rect x="131" y="86" width="52" height="36" rx="7"/><line x1="114" y1="98" x2="131" y2="98"/></g>'
+      + (glow ? '<path d="M66 118 L112 90 M135 118 L181 90" stroke="#fff" stroke-width="5" opacity="0.9"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.2s" repeatCount="indefinite"/></path>' : '') : '';
+    var browTwitch = teacher && (awkward || gendo) ? '<animateTransform attributeName="transform" type="translate" values="0 0;0 -3;0 0;0 -2;0 0" dur="0.55s" repeatCount="indefinite"/>' : '';
     return '<svg viewBox="0 0 245 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="主播">'
-      + '<path d="M35 300 Q45 215 122 208 Q200 215 210 300 Z" fill="#2b4c8c"/>' // 西裝
+      + '<path d="M35 300 Q45 215 122 208 Q200 215 210 300 Z" fill="' + suit + '"/>' // 西裝
       + '<path d="M105 212 L122 252 L140 212 L132 208 L122 224 L113 208 Z" fill="#fff"/><path d="M118 224 h9 l-2 34 h-5 Z" fill="#c0392b"/>' // 襯衫領帶
       + '<ellipse cx="122" cy="118" rx="72" ry="82" fill="#f2c9a0"/>'
-      + '<path d="M50 105 Q48 30 122 28 Q197 30 195 105 Q180 58 122 56 Q65 58 50 105Z" fill="#333"/>'
-      + '<path d="' + brow + '" stroke="#333" stroke-width="5" fill="none" stroke-linecap="round"/>'
+      + hair
+      + '<g>' + browTwitch + '<path d="' + brow + '" stroke="#333" stroke-width="5" fill="none" stroke-linecap="round"/></g>'
       + (blink ? '<path d="' + eye + '" stroke="#222" stroke-width="4" fill="none" stroke-linecap="round"/>'
         : awkward ? '<circle cx="96" cy="100" r="7" fill="#222"/><circle cx="165" cy="100" r="7" fill="#222"/>' // 不知所措:眼神往旁邊飄
         : '<circle cx="88" cy="104" r="7" fill="#222"/><circle cx="157" cy="104" r="7" fill="#222"/>')
+      + glasses
       + '<path d="M122 112 Q116 132 124 138" stroke="#d99e6a" stroke-width="4" fill="none" stroke-linecap="round"/>'
       + (mouthPath ? '<path d="' + mouthPath + '" stroke="#a34" stroke-width="5" fill="none" stroke-linecap="round"/>'
         : '<ellipse cx="122" cy="158" rx="17" ry="' + mh.toFixed(1) + '" fill="#7c2d3e"/>')
       + '<circle cx="70" cy="140" r="11" fill="#f0a" opacity="0.18"/><circle cx="175" cy="140" r="11" fill="#f0a" opacity="0.18"/>'
-      + (awkward ? '<path d="M186 62 q10 16 0 24 q-10 -8 0 -24" fill="#6ec6ff"/><path d="M58 78 q8 13 0 19 q-8 -6 0 -19" fill="#6ec6ff"/>' : '') // 冒汗
+      + ((awkward || (teacher && gendo)) ? '<path d="M186 62 q10 16 0 24 q-10 -8 0 -24" fill="#6ec6ff"/><path d="M58 78 q8 13 0 19 q-8 -6 0 -19" fill="#6ec6ff"/>' : '') // 冒汗
       + (expression === 'thinking' ? '<circle cx="196" cy="46" r="6" fill="#fff" opacity="0.85"/><circle cx="212" cy="30" r="9" fill="#fff" opacity="0.85"/><text x="206" y="38" font-size="16" fill="#345" font-family="sans-serif">…</text>' : '')
+      + (waitPhase === 'clock' || waitPhase === 'clock-slap' ? clockSvg(waitPhase)
+        : gendo ? gendoSvg(waitPhase)
+        : waitPhase ? hourglassSvg(waitPhase) : '')
+      + (handsome && expression === 'smile' ? '<text x="196" y="70" font-size="22" fill="#ffd54f">✦</text>' : '')
+      + (trinity ? '<g fill="#000"><rect x="58" y="88" width="56" height="26" rx="12"/><rect x="131" y="88" width="56" height="26" rx="12"/><rect x="110" y="96" width="25" height="6"/></g><text x="188" y="60" font-size="15" fill="#39ff6a" font-family="monospace">101</text>' : '') // Trinity墨鏡+matrix數字
+      + (hotblood ? '<path d="M54 66 Q122 44 190 66 L190 84 Q122 62 54 84Z" fill="#d32f2f"/><circle cx="122" cy="66" r="9" fill="#ffd54f"/>' : '') // 熱血頭帶
+      + (english ? '<g fill="none" stroke="#6a4c93" stroke-width="4"><circle cx="88" cy="104" r="24"/><circle cx="157" cy="104" r="24"/><line x1="112" y1="104" x2="133" y2="104"/></g><text x="186" y="66" font-size="17" fill="#6a4c93" font-family="sans-serif">ABC</text>' : '') // 英語老師圓眼鏡
+      + (kororo ? '<path d="M52 118 Q46 40 122 38 Q198 40 192 118" stroke="#333" stroke-width="9" fill="none"/><rect x="38" y="104" width="22" height="38" rx="10" fill="#333"/><rect x="185" y="104" width="22" height="38" rx="10" fill="#333"/><path d="M196 142 Q196 168 160 166" stroke="#333" stroke-width="5" fill="none"/><circle cx="156" cy="166" r="6" fill="#333"/><text x="196" y="66" font-size="20" fill="#ec407a">♪</text>' : '') // Kororo耳機麥克風
+      + (fresh ? '<circle cx="56" cy="132" r="5" fill="#fff" stroke="#ccc"/><circle cx="189" cy="132" r="5" fill="#fff" stroke="#ccc"/><text x="192" y="64" font-size="18" fill="#f8bbd0">✿</text>' : '') // 清新珍珠耳環
+      + (museC ? '<text x="34" y="66" font-size="18" fill="#ffd54f">✦</text><text x="198" y="92" font-size="14" fill="#2aa198">✦</text>' : '')
       + '</svg>';
+  }
+
+  // ---- 3D avatar:可載入人型模組(glTF/VRM)或人臉轉貼圖套上去,共用 expression/mouth 介面 ----
+  // VRM blendshape preset 對應:表情->preset,mouth 0..1->母音 aa(可依 TTS 音素切 ih/ou/ee/oh)
+  var EXPRESSION_BLEND = { neutral:{}, smile:{happy:1}, serious:{angry:0.6}, surprise:{surprised:1},
+    think:{}, thinking:{}, 'rate-limited':{sad:0.7}, error:{sad:1} };
+  function parseAvatarModel(url) { // 依副檔名判型:.vrm(VRM 人型)/.glb/.gltf
+    var u = clean(url); var m = /\.(vrm|glb|gltf)(\?|#|$)/i.exec(u);
+    return m ? { url: u, format: m[1].toLowerCase(), humanoid: m[1].toLowerCase() === 'vrm' } : null;
+  }
+  // 人臉照片 -> 貼圖:裁橢圓臉區、羽化邊緣,回傳 canvas(可當 texture);無 DOM 時回 null
+  function faceToTexture(img, size) {
+    if (typeof document === 'undefined' || !img) return null;
+    size = size || 512; var c = document.createElement('canvas'); c.width = c.height = size;
+    var x = c.getContext('2d'); x.fillStyle = '#f2c9a0'; x.fillRect(0, 0, size, size);
+    x.save(); x.beginPath(); x.ellipse(size/2, size/2, size*0.36, size*0.46, 0, 0, Math.PI*2); x.clip();
+    x.drawImage(img, size*0.14, size*0.04, size*0.72, size*0.92); x.restore(); return c;
+  }
+  // 把人臉貼圖套到模組臉部材質(名稱含 face/head/skin 者);model 為 three Object3D
+  function applyFaceTexture(model, texture) {
+    var applied = 0; if (!model || !texture) return 0;
+    model.traverse(function (o) { var mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+      mats.forEach(function (mt) { if (/face|head|skin/i.test(mt.name || o.name || '')) { mt.map = texture; mt.needsUpdate = true; applied++; } }); });
+    return applied;
+  }
+  // 建立 3D avatar:opt={modelUrl, faceImage, three}(three 可注入;未注入且無全域 THREE 時回 fallback 用 SVG)
+  // 回傳 {setExpression,setMouth,setBlink,wait,dispose,ready:Promise,fallback}
+  function createAvatar3D(container, opt) {
+    opt = opt || {}; var info = parseAvatarModel(opt.modelUrl || '');
+    var state = { expression: 'neutral', mouth: 0, blink: false };
+    var api = { fallback: true, info: info, state: state,
+      setExpression: function (e) { state.expression = e; apply(); },
+      setMouth: function (m) { state.mouth = Math.max(0, Math.min(1, m || 0)); apply(); },
+      setBlink: function (b) { state.blink = !!b; apply(); },
+      wait: function (phase) { state.waitPhase = phase; if (phase) api.setExpression('rate-limited'); },
+      dispose: function () { if (api._renderer) api._renderer.dispose && api._renderer.dispose(); },
+      ready: Promise.resolve(false) };
+    var vrm = null;
+    function apply() { // 共用介面:expression/mouth/blink -> VRM blendshape(無 vrm 時只記 state)
+      if (!vrm || !vrm.expressionManager) return;
+      var blend = EXPRESSION_BLEND[state.expression] || {};
+      ['happy','angry','sad','surprised'].forEach(function (k) { vrm.expressionManager.setValue(k, blend[k] || 0); });
+      vrm.expressionManager.setValue('aa', state.mouth);
+      vrm.expressionManager.setValue('blink', state.blink ? 1 : 0);
+    }
+    var THREE = opt.three || (typeof window !== 'undefined' && window.THREE);
+    if (!info || !THREE || !container) return api; // 無模組/無 three:呼叫端 fallback SVG avatarSvg
+    api.ready = (async function () {
+      var GLTFLoader = THREE.GLTFLoader || (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader;
+      var loader = new GLTFLoader();
+      if (info.format === 'vrm' && THREE.VRMLoaderPlugin) loader.register(function (p) { return new THREE.VRMLoaderPlugin(p); });
+      var gltf = await loader.loadAsync(info.url);
+      vrm = gltf.userData && gltf.userData.vrm; var model = vrm ? vrm.scene : gltf.scene;
+      if (opt.faceImage) { var tex = new THREE.CanvasTexture(faceToTexture(opt.faceImage)); applyFaceTexture(model, tex); }
+      var renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true }); api._renderer = renderer;
+      renderer.setSize(container.clientWidth || 300, container.clientHeight || 360);
+      container.innerHTML = ''; container.appendChild(renderer.domElement);
+      var scene = new THREE.Scene(); scene.add(model);
+      var camera = new THREE.PerspectiveCamera(30, 0.83, 0.1, 20); camera.position.set(0, 1.45, 1.6); camera.lookAt(0, 1.35, 0);
+      scene.add(new THREE.DirectionalLight(0xffffff, 1.2));
+      (function loop() { if (api._disposed) return; requestAnimationFrame(loop); apply(); renderer.render(scene, camera); })();
+      api.fallback = false; return true;
+    })().catch(function () { api.fallback = true; return false; });
+    var origDispose = api.dispose; api.dispose = function () { api._disposed = true; origDispose(); };
+    return api;
   }
   // ---- 畫面 ----
   function mount(container, opt) {
@@ -77698,7 +77855,8 @@ const holder = {};
       cap = rootEl.querySelector('.cap'), ticker = rootEl.querySelector('.ticker'),
       canvas = rootEl.querySelector('.hl'), input = rootEl.querySelector('input');
     var cur = null, pen = false, drawing = false;
-    function drawAvatar(mouth, blink) { avatar.innerHTML = session.req.avatar ? avatarSvg(cur ? cur.expression : 'neutral', mouth, blink) : ''; }
+    var waitPhase = null, lastWaitId = null;
+    function drawAvatar(mouth, blink) { avatar.innerHTML = session.req.avatar ? avatarSvg(cur ? cur.expression : 'neutral', mouth, blink, waitPhase, session.req.character) : ''; }
     function speak(text) {
       cap.textContent = text;
       if (!window.speechSynthesis) return;
@@ -77716,10 +77874,16 @@ const holder = {};
     }
     async function next() {
       ticker.textContent = '🔴 LIVE · 正在想下一張…';
-      cur = { expression: 'thinking' }; drawAvatar(0); // 等待動畫:思考泡泡
+      cur = { expression: 'thinking' };
+      var tpl = session.req.waitTemplate
+        ? WAIT_TEMPLATES.filter(function (t) { return t.id === session.req.waitTemplate; })[0] || pickWaitTemplate()
+        : pickWaitTemplate(Math.random, lastWaitId); // 純程式亂數,不綁角色、不靠模型
+      lastWaitId = tpl.id; waitPhase = tpl.start;
+      drawAvatar(0); // 尷尬等待開始:沙漏/丟倒數時鐘/碇源堂姿勢
       var slide = null;
       if (opt.generate) {
-        var slow = setTimeout(function () { cur = { expression: 'rate-limited' }; drawAvatar(0);
+        var slow = setTimeout(function () { cur = { expression: 'rate-limited' };
+          waitPhase = tpl.timeout; drawAvatar(0); // 時間到還沒好:拍按鈕/倒沙漏
           ticker.textContent = '🔴 LIVE · 線上 AI 忙碌中(rate limit),主播先等一下…'; }, 8000);
         try { slide = await opt.generate(session); } catch (e) {
           cur = { expression: /rate|429|limit/i.test(String(e && e.message || e)) ? 'rate-limited' : 'error' }; drawAvatar(0);
@@ -77727,6 +77891,7 @@ const holder = {};
         } finally { clearTimeout(slow); }
       }
       if (!slide) slide = planNext(session); else { session.slides.push(slide); session.prevTitle = slide.title; }
+      if (waitPhase) { waitPhase = 'hide'; drawAvatar(0); setTimeout(function () { waitPhase = null; drawAvatar(0); }, 260); } // 好了趕緊收回桌下
       cur = slide; visual.innerHTML = slide.visual || visualSvg(slide, session.req);
       ticker.textContent = '🔴 LIVE · 第 ' + (slide.index + 1) + ' 張 · ' + slide.title;
       drawAvatar(0); speak(slide.narration);
@@ -77739,6 +77904,10 @@ const holder = {};
       rootEl.dataset.layout = layout; session.req.layout = layout; e.target.textContent = '版面:' + layout;
     };
     rootEl.querySelector('[data-a=avatar]').onclick = function () { session.req.avatar = !session.req.avatar; drawAvatar(0); };
+    rootEl.querySelector('[data-a=character]').onclick = function (e) {
+      session.req.character = CHARACTERS[(CHARACTERS.indexOf(session.req.character) + 1) % CHARACTERS.length];
+      e.target.textContent = '角色:' + (CHARACTER_LABELS[session.req.character] || session.req.character); drawAvatar(0);
+    };
     rootEl.querySelector('[data-a=pen]').onclick = function () { pen = !pen; canvas.style.pointerEvents = pen ? 'auto' : 'none'; };
     rootEl.querySelector('[data-a=clear]').onclick = function () { var c = canvas.getContext('2d'); c && c.clearRect(0, 0, canvas.width, canvas.height); session.annotations = []; };
     function pos(e) { var r = canvas.getBoundingClientRect(); canvas.width = r.width; canvas.height = r.height; return [e.clientX - r.left, e.clientY - r.top]; }
@@ -77763,8 +77932,9 @@ const holder = {};
     return { session: session, next: next, stop: function () { session.phase = 'closing'; return next(); },
       insertFact: function (f) { return insertFact(session, f); }, pasteMaterial: function (m) { return pasteMaterial(session, m); } };
   }
-  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, parseRequest: parseRequest, createSession: createSession,
-    planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount };
+  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, CHARACTERS: CHARACTERS, CHARACTER_LABELS: CHARACTER_LABELS, WAIT_TEMPLATES: WAIT_TEMPLATES, pickWaitTemplate: pickWaitTemplate, parseRequest: parseRequest, createSession: createSession,
+    planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount,
+    EXPRESSION_BLEND: EXPRESSION_BLEND, parseAvatarModel: parseAvatarModel, faceToTexture: faceToTexture, applyFaceTexture: applyFaceTexture, createAvatar3D: createAvatar3D };
 });
 
 }).call(null, undefined, holder);
