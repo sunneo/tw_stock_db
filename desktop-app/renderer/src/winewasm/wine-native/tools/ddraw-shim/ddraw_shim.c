@@ -2332,7 +2332,34 @@ static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
         next[m++]=rvtx_lerp(cur,nxt,t); } }
     n=m; for(j=0;j<n;j++)poly[j]=next[j]; }
   for(j=1;j+1<n;j++)dev_tri_raw(d,s,poly[0],poly[j],poly[j+1]); }
+/* 把一像素寬的線（或一點）當成兩個三角形，走快速路徑交給顯示卡，免得每次畫線都把整張畫面讀回來。
+ * 涵蓋的像素同逐點畫：主軸方向每一行一點，另一軸取整數部分；1/32 的偏移避開剛好落在像素邊界時畫成兩點粗。回 0＝快速路徑不支援 */
+static int dev_quad_fast(Dev*d,Surface*s,const RVtx*q){
+  float x0=q[0].x,x1=x0,y0=q[0].y,y1=y0; int i,k,ix0,ix1,iy0,iy1;
+  for(i=1;i<4;i++){ if(q[i].x<x0)x0=q[i].x; if(q[i].x>x1)x1=q[i].x; if(q[i].y<y0)y0=q[i].y; if(q[i].y>y1)y1=q[i].y; }
+  if(!(x0>-16000.f&&x1<16000.f&&y0>-16000.f&&y1<16000.f))return 0;
+  ix0=x0<0?0:(int)x0; iy0=y0<0?0:(int)y0; ix1=(int)x1+1; iy1=(int)y1+1;
+  if(ix1>(int)s->w)ix1=(int)s->w; if(iy1>(int)s->h)iy1=(int)s->h;
+  if(x1<0||y1<0||ix0>=ix1||iy0>=iy1)return 1;
+  for(k=0;k<2;k++){ const RVtx*b=&q[1+k],*c=&q[2+k];
+    float area=(b->x-q[0].x)*(c->y-q[0].y)-(b->y-q[0].y)*(c->x-q[0].x);
+    if(area!=0&&!dev_tri_fast(d,s,&q[0],b,c,area,ix0,ix1,iy0,iy1))return 0; }
+  return 1; }
+static float line_cell(float v){ int i=(int)v; return (float)(v<(float)i?i-1:i)+0.5f; } /* 所在像素的中心 */
+static int dev_line_quad(Dev*d,Surface*s,const RVtx*a,const RVtx*b){
+  RVtx q[4]; float dx=b->x-a->x,dy=b->y-a->y,adx=dx<0?-dx:dx,ady=dy<0?-dy:dy,m,h,e=1.0f/32,p0,p1; int i;
+  q[0]=q[1]=*a; q[2]=q[3]=*b;
+  if(!(a->x>-16000.f&&a->x<16000.f&&a->y>-16000.f&&a->y<16000.f&&b->x>-16000.f&&b->x<16000.f&&b->y>-16000.f&&b->y<16000.f))return 0;
+  if(adx<1&&ady<1){ p0=line_cell(a->x); p1=line_cell(a->y); q[0].x=q[1].x=p0-0.5f; q[2].x=q[3].x=p0+0.5f; q[0].y=q[3].y=p1-0.5f; q[1].y=q[2].y=p1+0.5f; return dev_quad_fast(d,s,q); }
+  /* 主軸兩端落在各自的像素中心，再往外延伸半格 */
+  if(adx>=ady){ p0=line_cell(a->x); p1=line_cell(b->x); h=p1>p0?0.5f:-0.5f; m=dy/(p1-p0)*h;
+    for(i=0;i<4;i++){ q[i].x=i>1?p1+h:p0-h; q[i].y+=(i>1?m:-m)+(i==1||i==2?0.5f:-0.5f)+e; } }
+  else { p0=line_cell(a->y); p1=line_cell(b->y); h=p1>p0?0.5f:-0.5f; m=dx/(p1-p0)*h;
+    for(i=0;i<4;i++){ q[i].y=i>1?p1+h:p0-h; q[i].x+=(i>1?m:-m)+(i==1||i==2?0.5f:-0.5f)+e; } }
+  return dev_quad_fast(d,s,q); }
 static void dev_line_raw(Dev*d,Surface*s,RVtx a,RVtx b){
+  if(!a.ok||!b.ok)return;
+  if(gpu_on()&&dev_line_quad(d,s,&a,&b))return;
   gpu_sync_all();
   float dx=b.x-a.x,dy=b.y-a.y; int steps,i;
   if(!a.ok||!b.ok)return;
@@ -2602,9 +2629,9 @@ static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
   if(dev_batch(d,s,t,tl,v,stride,coff,toff,soff,noff,count,idx,n))return;
   if(t>=4&&t<=6&&n>=3)why_report(1,t==4?n/3:n-2);
   if(t==1){ /* POINTLIST */
-    gpu_sync_all();
     for(i=0;i<n;i++){ RVtx a=rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i);
-      if(a.ok&&!dev_clip_out(d,a))dev_put(d,s,(int)a.x,(int)a.y,a.z,dev_shade(d,a.c,a.tu,a.tv),a.ff); } }
+      if(!a.ok||dev_clip_out(d,a)||(gpu_on()&&dev_line_quad(d,s,&a,&a)))continue;
+      gpu_sync_all(); dev_put(d,s,(int)a.x,(int)a.y,a.z,dev_shade(d,a.c,a.tu,a.tv),a.ff); } }
   else if(t==2){ /* LINELIST */
     for(i=0;i+1<n;i+=2)dev_line(d,s,rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
       rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1)); }
