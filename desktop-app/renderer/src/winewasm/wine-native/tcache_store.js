@@ -32,7 +32,7 @@ function createTcache(opts = {}) {
   const globalMaxEntries = opts.maxEntries || 32768;           // §2.300
   // 程式總量預算：宿主傳入時，記憶體/preload/預編都不得超過它（分母）。
   const programBytes = opts.programBytes > 0 ? Math.floor(opts.programBytes) : 0;
-  const budgetBytes = programBytes ? Math.min(globalMaxBytes, programBytes) : globalMaxBytes;
+  const budgetBytes = programBytes ? Math.min(globalMaxBytes, programBytes * 2) : globalMaxBytes;   // wasm bytes 膨脹約 2x guest code；編譯量界以 scanBytes 計，bytes 預算給膨脹空間避免淘汰抖動
   const maxBytes = budgetBytes;   // 記憶體 Map 上限（stats.maxBytes＝有效預算）
   // 條數預算：每 2KB 程式碼一條已很寬鬆（複合區塊平均遠大於此），下限 1024 條。
   const maxEntries = programBytes
@@ -181,11 +181,12 @@ function createTcache(opts = {}) {
     if (!key.startsWith(prefix) || !ent || !ent.bytes || !ent.bytes.length) return false;
     const bytes = ent.bytes instanceof Uint8Array ? ent.bytes : new Uint8Array(ent.bytes);
     if (bytes.length > maxBytes) return false;   // 單條大於預算永遠放不下，不淘汰全表陪葬
+    if (ent.entry != null) { for (const [k, v] of [...map]) if (k !== key && v.entry === ent.entry && v.app === (normApp(ent.app) || (tagCurrent ? appId : null))) { aggRemove(v); totalBytes -= v.bytes.length; map.delete(k); stats.evicted++; if (writeBackend) backendDel(k); } }   // 同 entry 只留一份（baseline/optimizing 去重）
     const old = map.get(key);
     if (old) { aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
     otherRemove(key);   // 這條現在載入記憶體了，不再算未載入的其他 app
     coldRemove(key);
-    const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, lastUsed: ent.lastUsed || now(),
+    const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, entry: ent.entry != null ? ent.entry >>> 0 : null, lastUsed: ent.lastUsed || now(),
       mod: (typeof WebAssembly !== 'undefined' && ent.mod instanceof WebAssembly.Module) ? ent.mod : null,   // §2.460 預編 Module 只留記憶體，不入後端/bundle
       app: normApp(ent.app) || (tagCurrent ? appId : null) };   // §2.300 put/import 標目前 app；preload 保留後端標籤（legacy 無標籤＝null）
     map.set(key, rec);

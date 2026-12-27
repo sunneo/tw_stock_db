@@ -6639,7 +6639,7 @@
                 accel: cpu.accel ? cpu.accel.map : null, smc: cpu.smcPages || null } : null,
           sbCondMin: cpu.sbCondMin, sbCondSkew: cpu.sbCondSkew, indGuard: cpu.indGuard, indRootMax: cpu.indRootMax, chainStats: !!cpu.chainStats, chainMask: (cpu.cacheEntries || 256) - 1 });   // §2.418
         if (cpu.jitRec) bytes = cpu.jitRec.instrument(bytes);
-        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt);
+        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec, entry: eip >>> 0 }; tc.put(tcKey, tcPutEnt);
           // §2.737 tcache_store.put 把欄位複製進內部 rec，之後 tcPutEnt.mod=mod
           // 只寫到副本、rec.mod 永遠 null，下次命中（flush/淘汰後重編）必同步
           // new WebAssembly.Module。取回 rec 本體再掛 mod（get 順帶 touch LRU）。

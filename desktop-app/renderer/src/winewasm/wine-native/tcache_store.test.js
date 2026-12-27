@@ -31,7 +31,7 @@ test('LRU：maxBytes 淘汰最舊、get touch 保命', async () => {
   let t = 0;
   const be = fakeBackend();
   const tc = createTcache({ version: 1, maxBytes: 100, backend: be, now: () => ++t });
-  tc.put('tc1-a', ent(40)); tc.put('tc1-b', ent(40)); tc.put('tc1-c', ent(40));   // 120>100 淘汰 a
+  tc.put('tc1-a', ent(80)); tc.put('tc1-b', ent(80)); tc.put('tc1-c', ent(80));   // 120>100 淘汰 a
   await tc.flush();
   assert.strictEqual(tc.get('tc1-a'), null);
   assert.ok(tc.get('tc1-b'));   // touch b
@@ -292,13 +292,13 @@ test('總量有界：programBytes 約束記憶體/條數/預編，512MB 只剩�
   let t = 0;
   const tc = createTcache({ version: 1, appId: 'game.exe', programBytes: 100, modPrecompile: true, now: () => ++t });
   const s0 = tc.stats();
-  assert.strictEqual(s0.maxBytes, 100, '記憶體預算＝程式總量');
+  assert.strictEqual(s0.maxBytes, 200, '記憶體預算＝程式總量');
   assert.strictEqual(s0.globalMaxBytes, 512 * 1024 * 1024, '跨 app 後端上限不變');
   assert.strictEqual(s0.maxEntries, 1024, '條數預算下限');
-  assert.strictEqual(s0.modPrecompileMaxBytes, 100, '預編預算不超程式總量');
-  assert.strictEqual(tc.busyStats().preTotalBytes, 100, '進度分母＝程式總量');
+  assert.strictEqual(s0.modPrecompileMaxBytes, 200, '預編預算不超程式總量');
+  assert.strictEqual(tc.busyStats().preTotalBytes, 200, '進度分母＝程式總量');
   tc.put('tc1-a', ent(40)); tc.put('tc1-b', ent(40)); tc.put('tc1-c', ent(40));   // 120 > 100
-  assert.ok(tc.stats().bytes <= 100, 'Map bytes 不超程式總量');
+  assert.ok(tc.stats().bytes <= 200, 'Map bytes 不超程式總量');
   assert.strictEqual(tc.get('tc1-a'), null, '超預算逐條 LRU 淘汰');
   assert.ok(tc.busyStats().preLoadedBytes <= tc.busyStats().preTotalBytes, '已載不超分母');
 });
