@@ -158048,6 +158048,7 @@ ${sourceTool.handlerScript}
             lastActiveAt: Date.now(),
             msg: msg || null,
         };
+        { const ts = displayTerminal.termState; if (ts) { if (ts.cwd) session.cwd = ts.cwd; if (Array.isArray(ts.history)) { session.history = ts.history; session.historyIndex = ts.history.length; } session.line = ts.line || ''; session.cursorPos = ts.cursorPos || 0; if (ts.pending != null) session.pending = ts.pending; if (ts.lastExitCode !== undefined) session.lastExitCode = ts.lastExitCode; if (Array.isArray(ts.userExportedEnv)) session.userExportedEnv = new Map(ts.userExportedEnv); if (Array.isArray(ts.userFunctionDefs)) session.userFunctionDefs = new Map(ts.userFunctionDefs); session._restoredState = true; } }
         session.container = container; // GUI 視窗主機要畫進這裡（見_terminalGuiHost）
         container._terminalSession = session; // 純debug/檢查用，邏輯上不依賴這個附加屬性
         { // tw_stock_db客製: 2026-11-20 記錄最後一次輸出的時間與內容（看門狗與 diag 用）
@@ -158077,7 +158078,7 @@ ${sourceTool.handlerScript}
         }
 
         term.write('WASM沙盒終端機（busybox ash）。輸入 help 看內建指令，exit 結束這個session。\r\n');
-        const savedScreen = msg && msg._displayTerminal && msg._displayTerminal.savedScreen;
+        const savedScreen = msg && msg._displayTerminal && (msg._displayTerminal.savedScreenAnsi || msg._displayTerminal.savedScreen);
         if (savedScreen) {
             term.write(savedScreen.replace(/\n/g, '\r\n'));
             term.write('\r\n\x1b[90m[以上是重新整理前保留的畫面內容——這是全新的session，不是恢復原本執行到一半的程式，需要的指令請重新輸入]\x1b[0m');
@@ -158092,10 +158093,11 @@ ${sourceTool.handlerScript}
         }
         term.write(`\r\n終端機已就緒 ${this._terminalBuildTag()}　${term.cols}×${term.rows}\r\n`);
 
-        if (initialCommand) {
+        if (initialCommand && !session._restoredState) {
             await this._runTerminalInitialCommand(session, initialCommand);
         } else {
             this._writeTerminalPrompt(session);
+            if (session.line) this._redrawTerminalLine(session);
         }
     }
 
@@ -158165,6 +158167,39 @@ ${sourceTool.handlerScript}
     // 重新序列化整個對話含所有訊息，成本不小），指令執行完這個「自然的
     // 完成點」頻率剛好，使用者原話也只要求「refresh的時候要恢復畫面」，
     // 不是逐字元即時同步。
+    _captureTerminalScreenAnsi(session) {
+        try {
+            const buf = session.term.buffer.active, total = buf.length, start = Math.max(0, total - 500), out = [];
+            for (let i = start; i < total; i++) {
+                const line = buf.getLine(i); if (!line) continue;
+                let cur = '', text = '';
+                for (let x = 0; x < line.length; x++) {
+                    const cell = line.getCell(x); if (!cell) continue;
+                    const ch = cell.getChars() || ' ';
+                    const fgM = cell.getFgColorMode ? cell.getFgColorMode() : 0, bgM = cell.getBgColorMode ? cell.getBgColorMode() : 0;
+                    const codes = [];
+                    if (cell.isBold && cell.isBold()) codes.push(1);
+                    if (cell.isDim && cell.isDim()) codes.push(2);
+                    if (cell.isItalic && cell.isItalic()) codes.push(3);
+                    if (cell.isUnderline && cell.isUnderline()) codes.push(4);
+                    if (cell.isInverse && cell.isInverse()) codes.push(7);
+                    if (fgM === 1) codes.push(38, 5, cell.getFgColor() & 255);
+                    else if (fgM === 2) { const c = cell.getFgColor(); codes.push(38, 2, (c >> 16) & 255, (c >> 8) & 255, c & 255); }
+                    if (bgM === 1) codes.push(48, 5, cell.getBgColor() & 255);
+                    else if (bgM === 2) { const c = cell.getBgColor(); codes.push(48, 2, (c >> 16) & 255, (c >> 8) & 255, c & 255); }
+                    const key = codes.join(';');
+                    if (key !== cur) { text += '\x1b[0m' + (key ? '\x1b[' + key + 'm' : ''); cur = key; }
+                    text += ch;
+                    if ((cell.getWidth ? cell.getWidth() : 1) === 2) x++;
+                }
+                out.push(text.replace(/ +$/, '') + '\x1b[0m');
+            }
+            while (out.length && !out[out.length - 1].replace(/\x1b\[[0-9;]*m/g, '').trim()) out.pop();
+            let joined = out.join('\n');
+            while (joined.length > 262144 && out.length) { out.shift(); joined = out.join('\n'); }
+            return joined;
+        } catch (_) { return ''; }
+    }
     async _persistTerminalSnapshot(session) {
         if (!session.msg) return;
         // tw_stock_db客製: 2026-09-18實測發現——xterm.js的term.write()是
@@ -158178,8 +158213,10 @@ ${sourceTool.handlerScript}
         // buffer.active才是可靠的。
         await new Promise((resolve) => session.term.write('', resolve));
         const savedScreen = this._captureTerminalScreenText(session);
+        const savedScreenAnsi = this._captureTerminalScreenAnsi(session);
+        const termState = { cwd: session.cwd, history: (session.history || []).slice(-200), line: session.line || '', cursorPos: session.cursorPos || 0, pending: session.pending != null ? session.pending : null, lastExitCode: session.lastExitCode, userExportedEnv: session.userExportedEnv ? [...session.userExportedEnv] : undefined, userFunctionDefs: session.userFunctionDefs ? [...session.userFunctionDefs] : undefined, savedAt: Date.now() };
         Object.defineProperty(session.msg, '_displayTerminal', {
-            value: { ...(session.msg._displayTerminal || {}), savedScreen },
+            value: { ...(session.msg._displayTerminal || {}), savedScreen, savedScreenAnsi, termState },
             enumerable: false, configurable: true,
         });
         this._persistChatHistory();
@@ -163822,9 +163859,10 @@ ${sourceTool.handlerScript}
                         let mem = null;
                         if (api && typeof api.rendererMemory === 'function') { try { mem = await api.rendererMemory(); } catch (_) { mem = null; } }
                         const d = faWineRecycleDecision({ wsMB: mem && mem.workingSetMB, privMB: mem && mem.privateMB, heapMB: heapMB(), wineRunsActive: this._wineRuns });
-                        if (d.recycle && session) { w('[wine] 程式已結束，介面仍占約 ' + Math.round(d.mb) + ' MB；為保留 terminal 狀態（scrollback/cwd/history/色彩）不自動回收 renderer，關閉 terminal 後重啟可釋放。\n', true); return; }
                         if (d.recycle && api && typeof api.recycleRenderer === 'function') {
-                            w('[wine] 程式已結束，桌面版介面仍占約 ' + Math.round(d.mb) + ' MB，自動重新載入介面釋放記憶體（設定與已儲存內容不受影響）。\n');
+                            w('[wine] 程式已結束，桌面版介面仍占約 ' + Math.round(d.mb) + ' MB，自動重新載入介面釋放記憶體（terminal 狀態與色彩已保存並還原）。\n');
+                            for (const s2 of this._getMountedTerminalSessions()) { try { await this._persistTerminalSnapshot(s2); } catch (_) { /* 保存失敗不擋回收 */ } }
+                            try { await this._flushChatWrite(); } catch (_) { /* 同上 */ }
                             await api.recycleRenderer();
                             return;
                         }
