@@ -572,7 +572,7 @@ function createRenderer(opts) {
     const len = pitch * h;
     for (const s of colors.values()) if (s.gpu && overlaps(s, addr, len)) { clipGpu(s, addr, len); readColor(s, buffer, base); }   // 拿畫過的畫面當貼圖
     const key = addr + '/' + pitch + '/' + kind + '/' + w + '/' + h;
-    let t = textures.get(key);
+    let t = textures.get(key); if (t) { textures.delete(key); textures.set(key, t); }   // LRU 刷新
     const cur = new Uint32Array(mem.buffer, mem.byteOffset + addr, len >>> 2);
     const sc = host.scan && host.scan() || null, ga = cur.byteOffset, bytes = cur.length * 4;   // 比對與副本優先放 wasm（mem_scan.js）
     let rows = null;
@@ -580,7 +580,7 @@ function createRenderer(opts) {
       if (t.at ? sc !== null && sc.same(ga, t.at, bytes) : jsSame(cur, t.shadow)) return t.tex;
       rows = texDiffRows(t, cur, ga, pitch, h, sc) || [0, h];
     } else {
-      if (textures.size >= 512) { const [k, v] = textures.entries().next().value; invalidateGlState(); gl.deleteTexture(v.tex); textures.delete(k); if (v.at) v.sc.free(v.at, v.bytes); }
+      if (textures.size >= 2048) { const [k, v] = textures.entries().next().value; invalidateGlState(); gl.deleteTexture(v.tex); textures.delete(k); if (v.at) v.sc.free(v.at, v.bytes); }
       const at = sc && sc.memory.buffer === mem.buffer ? sc.alloc(bytes) : 0;
       t = { tex: makeTex(texFormat, w, h), sc, at, bytes, shadow: at ? null : new Uint32Array(cur.length) }; textures.set(key, t);
       rows = [0, h];
@@ -634,7 +634,7 @@ function createRenderer(opts) {
       p[14], p[14] ? p[15] : 0, p[16] > 255 ? 4 : p[16], p[17] ? 1 : 0, p[17] ? p[19] : 0, bpp];
     if (!fast.spec) { st[0] = kind; st[1] = p[11]; st[2] = p[12]; st[3] = p[13]; st[5] = p[15]; st[7] = p[17]; st[8] = p[19]; }
     const prog = drawProgram(zpos, st);
-    const want = { fbo, prog, st, w: c.w, h: c.h, tw: tw || 1, th: th || 1, aref: p[18], tex: tex || dummy, sampler: hw && tex ? samplers[p[13] ? 1 : 0] : null, blend: p[16], opaque: bpp === 16, z, zfn, zwr };
+    const want = { fbo, prog, st, w: c.w, h: c.h, tw: tex ? (tw || 1) : 1, th: tex ? (th || 1) : 1, aref: p[17] ? p[18] : 0, tex: tex || dummy, sampler: hw && tex ? samplers[p[13] ? 1 : 0] : null, blend: p[16], opaque: bpp === 16, z, zfn, zwr };
     if (pend && (pv + d.nv > MAX_PEND_VERTS || opts.noMerge || !same(pend, want))) submit();
     pend = want;
     reserve(d.nv, d.nt * 3);

@@ -15,7 +15,7 @@ const tag = (v) => { const s = String.fromCharCode(v & 255, (v >>> 8) & 255, (v 
 function start(cpu, o = {}) {
   if (cpu.runLog) throw new Error('已經在錄了');
   const now = o.now || (() => performance.now()), max = o.maxCalls || 60000, S = cpu.S, t0 = now(), T = new Float64Array(max * 2), A = new Uint32Array(max * W);
-  const frames = o.frames || (() => 0), io = o.io || (() => 0), st = cpu.stats || {};
+  const frames = o.frames || (() => 0), io = o.io || (() => 0), queue = o.queue || (() => ({})), st = cpu.stats || {};
   const kinds = new Map(), names = [], sums = [], secs = [], hot = new Map(), page = new Map(); let n = 0, calls = 0, samples = 0, lastS = 0, cut = false;
   const kindOf = (vec, op) => {
     const k = vec * 4294967296 + op; let i = kinds.get(k); if (i !== undefined) return i;
@@ -25,8 +25,8 @@ function start(cpu, o = {}) {
   // 時間分帳：inside＝目前最內層是客體還是宿主。切換時把經過的時間記到前一邊；編譯發生在客體那一邊，另外扣
   let mark = t0, guestMs = 0, hostMs = 0, guest = false, nest = 0, childMs = 0;
   const turn = (g) => { const t = now(); if (guest) guestMs += t - mark; else hostMs += t - mark; mark = t; guest = g; return t; };
-  let base = null; const snap = () => ({ t: now(), f: frames(), c: calls, g: guestMs, h: hostMs, cm: st.compileMs || 0, bl: st.compiled || 0, io: io(), it: st.interp || 0 });
-  const second = (t) => { if (t - base.t < 1000) return; const s = snap(), b = base; base = s; secs.push([b.t - t0, s.t - b.t, s.f - b.f, s.g - b.g, s.h - b.h, s.cm - b.cm, s.bl - b.bl, s.io - b.io, s.it - b.it, s.c - b.c]); };
+  let base = null; const snap = () => { let q = {}; try { q = queue() || {}; } catch (_) {} return { t: now(), f: frames(), c: calls, g: guestMs, h: hostMs, cm: st.compileMs || 0, bl: st.compiled || 0, io: io(), it: st.interp || 0, q }; };
+  const second = (t) => { if (t - base.t < 1000) return; const s = snap(), b = base; base = s; secs.push([b.t - t0, s.t - b.t, s.f - b.f, s.g - b.g, s.h - b.h, s.cm - b.cm, s.bl - b.bl, s.io - b.io, s.it - b.it, s.c - b.c, s.q.preRemain||0, (s.q.preQueue||0)+(s.q.preActive||0), s.q.tcEntries||0, (s.q.tcPuts||0)-(b.q.tcPuts||0), (s.q.tcPreloaded||0)-(b.q.tcPreloaded||0), (s.q.tcEvicted||0)-(b.q.tcEvicted||0), s.q.jitQueue||0, s.q.preSelected||0, s.q.preDropped||0]); };
   base = snap();
   const ownRun = Object.prototype.hasOwnProperty.call(cpu, 'runSlice'), prevRun = cpu.runSlice, prevInt = cpu.onInt; let on = true;
   const run = (eip, budget) => {
@@ -60,8 +60,8 @@ function start(cpu, o = {}) {
     out.push('# Wine 執行紀錄', '程式：' + (o.program || '?'), '長度：' + f1(ms / 1000) + ' 秒　畫面：' + (all[2] || 0) + ' 張（平均每秒 ' + f1((all[2] || 0) / T1) + '）　呼叫：' + calls + ' 次（平均每秒 ' + Math.round(calls / (ms / 1000)) + '）',
       '錄製本身會讓程式慢一點；要看真正的速度，請看標題列的每秒張數。', '', '## 時間花在哪裡',
       '程式自己的程式碼（模擬的 x86）：' + pct((all[3] || 0) - (all[5] || 0)), '翻譯與編譯程式碼：' + pct(all[5] || 0) + '（' + (all[6] || 0) + ' 段）', 'Windows 呼叫、繪圖、等待：' + pct(all[4] || 0) + '（其中讀檔 ' + pct(all[7] || 0) + '）', '', '## 每秒',
-      '秒\t畫面\t程式碼毫秒\t編譯毫秒\t編譯段數\t呼叫毫秒\t讀檔毫秒\t逐條解讀的指令（千）\t呼叫次數');
-    for (const x of secs) { const k = 1000 / x[1]; out.push([f1(x[0] / 1000), f1(x[2] * k), Math.round(Math.max(0, x[3] - x[5]) * k), Math.round(x[5] * k), x[6], Math.round(x[4] * k), Math.round(x[7] * k), Math.round(x[8] * k / 1000), x[9]].join('\t')); }
+      '秒\t畫面\t程式碼毫秒\t編譯毫秒\t編譯段數\t呼叫毫秒\t讀檔毫秒\t逐條解讀的指令（千）\t呼叫次數\t快取剩餘\t預編佇列\t快取條目\t新增put\t載入preload\t淘汰evict\tjit佇列\t快取選入總量\t快取放棄');
+    for (const x of secs) { const k = 1000 / x[1]; out.push([f1(x[0] / 1000), f1(x[2] * k), Math.round(Math.max(0, x[3] - x[5]) * k), Math.round(x[5] * k), x[6], Math.round(x[4] * k), Math.round(x[7] * k), Math.round(x[8] * k / 1000), x[9], x[10]||0, x[11]||0, x[12]||0, x[13]||0, x[14]||0, x[15]||0, x[16]||0, x[17]||0, x[18]||0].join('\t')); }
     out.push('', '## 呼叫排行（依花的時間；等待也算在內）', '名稱\t次數\t總毫秒\t平均微秒\t最長毫秒');
     names.map((nm, i) => [nm, sums[i]]).sort((a, b) => b[1].ms - a[1].ms).slice(0, 60).forEach(([nm, s]) => out.push([nm, s.n, f1(s.ms), Math.round(s.ms * 1000 / (s.n || 1)), f1(s.max)].join('\t')));
     // 相鄰的位址（同一個 256 位元組）合在一起，才看得出是哪個函式

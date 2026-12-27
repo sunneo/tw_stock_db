@@ -75,7 +75,7 @@ function pushRecord(m) {
   const cpu = globalThis.__wineCpu, say = (x) => self.postMessage(Object.assign({ type: 'record', op: m.op }, x));
   try {
     if (!cpu || !recInfo) throw new Error('程式還沒開始執行');
-    if (m.op === 'start') { require('../run_log.js').start(cpu, { now: realNow, program: recInfo.program, frames: () => recInfo.frames, io: recInfo.io }); say({ ok: true }); return; }
+    if (m.op === 'start') { require('../run_log.js').start(cpu, { now: realNow, program: recInfo.program, frames: () => recInfo.frames, io: recInfo.io, queue: recInfo.queue }); say({ ok: true }); return; }
     if (!cpu.runLog) throw new Error('沒有在錄'); const bytes = new TextEncoder().encode(cpu.runLog.stop()); self.postMessage({ type: 'record', op: 'stop', ok: true, bytes }, [bytes.buffer]);
   } catch (e) { say({ ok: false, reason: String((e && e.message) || e) }); }
 }
@@ -559,6 +559,7 @@ async function runConsole(msg, post) {
       // §2.277 preload 背景化：先跑 guest，IndexedDB 全量讀（實測約 1.5-3.3 秒、利用率約 48%）
       // 不再擋啟動；preload 完成前 miss 先編譯 put，preload 不覆蓋同 key（tcache_store）。
       // msg.tcachePreloadBg=false 回舊 await 行為（A/B）。
+      if (recInfo) recInfo.queue = () => ({ ...tcache.busyStats(), jitQueue: globalThis.__wineCpu && globalThis.__wineCpu._batchQ ? globalThis.__wineCpu._batchQ.size : 0 });
       const reportPre = (pre) => { const s = tcache.stats(); post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' candidate=' + s.preloadCandidateEntries + '/' + s.preloadCandidateBytes + ' selected=' + s.preloadSelectedEntries + '/' + s.preloadSelectedBytes + ' materialized=' + s.preloadMaterializedBytes + ' scanned=' + s.preloadScannedEntries + '/' + s.preloadScannedBytes + ' stale=' + s.preloadStaleEntries + ' other=' + s.preloadOtherEntries + '/' + s.preloadOtherBytes + ' skipped=' + s.preloadSkippedEntries + '/' + s.preloadSkippedBytes + ' preloadMs=' + s.preloadMs + '\n' });
         if (tcache.preloadBackground) tcache.preloadBackground.then(() => { const b = tcache.stats(); post({ type: 'stderr', text: 'TCACHE preload-bg done preloaded=' + b.preloaded + ' entries=' + b.entries + ' bytes=' + b.bytes + '/' + b.budgetBytes + ' backgroundMs=' + b.preloadBackgroundMs + '\n' }); }); };
       if (msg.tcachePreloadBg === false) reportPre(await tcache.preload());
@@ -614,7 +615,7 @@ async function runConsole(msg, post) {
           tcHits: st.tcacheHits || 0, tcMiss: st.tcacheMisses || 0, smcCompiles: st.smcJitCompiles || 0,
           tcEntries: ts.entries || 0, tcBytes: ts.bytes || 0, tcMaxEntries: ts.maxEntries || 0, tcMaxBytes: ts.maxBytes || 0,
           preBytes: ts.modPrecompileBytes || 0, tcPuts: ts.puts || 0, tcEvicted: ts.evicted || 0,
-          preQueue: tc.preQueue || 0, preActive: tc.preActive || 0, preDone: tc.preDone || 0, preTotal: tc.preTotal || 0, preloading: !!tc.preloading,
+          preQueue: tc.preQueue || 0, preActive: tc.preActive || 0, preDone: tc.preDone || 0, preTotal: tc.preTotal || 0, preloading: !!tc.preloading, preRemain: tc.preRemain || 0, preRemainBytes: tc.preRemainBytes || 0, preSelected: tc.preSelected || 0,
           preLoadedBytes: tc.preLoadedBytes || 0, preTotalBytes: tc.preTotalBytes || 0, preCandidateBytes: tc.preCandidateBytes || 0,
           warmPending: modWarm && modWarm.pending ? modWarm.pending() : 0 };
         const busyNow = m.jitQueue + m.preQueue + m.preActive + m.warmPending > 0 || m.preloading || m.compileMs - lastCompileMs >= 25;

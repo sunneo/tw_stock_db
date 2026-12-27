@@ -38,7 +38,7 @@ function createTcache(opts = {}) {
   const maxEntries = programBytes
     ? Math.min(globalMaxEntries, Math.max(1024, Math.ceil(programBytes / 2048)))
     : globalMaxEntries;
-  const preloadMaxBytes = Math.min(budgetBytes, opts.preloadMaxBytes || budgetBytes);
+  const preloadMaxBytes = Math.min(budgetBytes, opts.preloadMaxBytes || 64 * 1024 * 1024);
   const preloadHotBytes = Math.min(preloadMaxBytes, opts.preloadHotBytes || 16 * 1024 * 1024);
   const normApp = (a) => (typeof a === 'string' && a ? a.toLowerCase().slice(0, 128) : null);
   const appId = normApp(opts.appId);   // 目前遊戲/應用（worker_entry 以 exeName 傳入）；null＝未知，退回逐條 LRU
@@ -74,7 +74,7 @@ function createTcache(opts = {}) {
     programBytes, budgetBytes, preloadScannedEntries: 0, preloadScannedBytes: 0, preloadMaterializedBytes: 0,
     preloadStaleEntries: 0, preloadStaleBytes: 0, preloadOtherEntries: 0, preloadOtherBytes: 0,
     preloadCandidateEntries: 0, preloadCandidateBytes: 0, preloadSelectedEntries: 0, preloadSelectedBytes: 0,
-    preloadLoadedBytes: 0, preloadSkippedEntries: 0, preloadSkippedBytes: 0, preloadHotMs: 0, preloadBackgroundMs: 0,
+    preloadLoadedBytes: 0, preloadRemainingEntries: 0, preloadRemainingBytes: 0, preloadDroppedEntries: 0, preloadSkippedEntries: 0, preloadSkippedBytes: 0, preloadHotMs: 0, preloadBackgroundMs: 0,
     backendPutBatches: 0, backendDelBatches: 0, backendPutRows: 0, backendDelRows: 0 };
 
   const track = (p) => {
@@ -245,7 +245,7 @@ function createTcache(opts = {}) {
       if (c.bytesLen <= roomBytes && roomEntries > 0) {
         selected.push(c); roomBytes -= c.bytesLen; roomEntries--;
         stats.preloadSelectedEntries++; stats.preloadSelectedBytes += c.bytesLen;
-      } else if (stats.preloadSelectedBytes + c.bytesLen > budgetBytes || selected.length >= maxEntries) {
+      } else if (totalBytes + stats.preloadSelectedBytes + c.bytesLen > budgetBytes || selected.length >= maxEntries) {
         // 超過程式總量預算的冷條目：後端一併淘汰，不留膨脹存量下次再掃。
         stats.preloadSkippedEntries++; stats.preloadSkippedBytes += c.bytesLen;
         stats.evicted++; stats.evictedBytes += c.bytesLen;
@@ -256,17 +256,25 @@ function createTcache(opts = {}) {
       }
     }
     // 熱批切分：累計到 preloadHotBytes 為止（至少一條，避免單條大模組永遠背景化）。
+    stats.preloadRemainingEntries = selected.length; stats.preloadRemainingBytes = selected.reduce((s, c) => s + c.bytesLen, 0);
     let hotEnd = 0, hotBytes = 0;
     while (hotEnd < selected.length && (hotEnd === 0 || hotBytes + selected[hotEnd].bytesLen <= preloadHotBytes)) {
       hotBytes += selected[hotEnd].bytesLen; hotEnd++;
     }
     const loadBatch = async (rows) => {
       let inserted = 0;
-      for (const c of [...rows].reverse()) {   // 批次內舊→新插入，LRU 序正確
-        if (map.has(c.key)) continue;   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新
+      let fetched = null;
+      if (typeof backend.loadMany === 'function') {
+        const need = rows.filter((c) => !c.row && !map.has(c.key));
+        if (need.length) { try { const got = await backend.loadMany(need.map((c) => c.key)); fetched = new Map(need.map((c, i) => [c.key, got && got[i]])); } catch (_) { stats.backendErrors++; } }
+      }
+      for (const c of [...rows].reverse()) {
+        stats.preloadRemainingEntries = Math.max(0, stats.preloadRemainingEntries - 1);
+        stats.preloadRemainingBytes = Math.max(0, stats.preloadRemainingBytes - c.bytesLen);
+        if (map.has(c.key)) continue;   // 批次內舊→新插入，LRU 序正確   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新
         let row = c.row || null;
         if (!row) {
-          try { row = await backend.loadOne(c.key); } catch (_) { stats.backendErrors++; }
+          if (fetched) row = fetched.get(c.key) || null; else try { row = await backend.loadOne(c.key); } catch (_) { stats.backendErrors++; }
           if (!row || !row.bytes) { backendDel(c.key); continue; }   // metadata 指向已消失的 bytes：清掉，下次不再掃
           stats.preloadMaterializedBytes += row.bytes.length;
         }
@@ -281,6 +289,14 @@ function createTcache(opts = {}) {
       // 不再一口氣把上百 MB structured clone 塞進事件迴圈。
       let inserted = 0, i = 0;
       while (i < rows.length) {
+        // 收斂上限：guest 已編到預算/條目上限時，背景 preload 不再灌入（否則永遠載不完、還擠掉熱條目）
+        if (totalBytes >= budgetBytes || map.size >= maxEntries) {
+          const drop = rows.slice(i);
+          stats.preloadDroppedEntries += drop.length;
+          stats.preloadRemainingEntries = Math.max(0, stats.preloadRemainingEntries - drop.length);
+          stats.preloadRemainingBytes = Math.max(0, stats.preloadRemainingBytes - drop.reduce((s, c) => s + c.bytesLen, 0));
+          break;
+        }
         let j = i, batchBytes = 0;
         while (j < rows.length && j - i < 128 && (j === i || batchBytes + rows[j].bytesLen <= 1024 * 1024)) {
           batchBytes += rows[j].bytesLen; j++;
@@ -334,6 +350,8 @@ function createTcache(opts = {}) {
     // 標題列忙碌狀態（worker 每 250ms 讀，須便宜：不建 groups）。
     // preLoadedBytes/preTotalBytes＝已載/程式總量預算（進度分母，分子不超分母）。
     busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading,
+      preRemain: stats.preloadRemainingEntries, preRemainBytes: stats.preloadRemainingBytes, preSelected: stats.preloadSelectedEntries, preDropped: stats.preloadDroppedEntries,
+      tcEntries: map.size, tcBytes: totalBytes, tcPuts: stats.puts, tcPreloaded: stats.preloaded, tcEvicted: stats.evicted,
       preLoadedBytes: Math.min(totalBytes, budgetBytes), preTotalBytes: budgetBytes,
       preCandidateBytes: stats.preloadCandidateBytes, programBytes }; },
     get preloadBackground() { return preloadBackground; },
@@ -627,6 +645,7 @@ function createIndexedDbBackend(opts = {}) {
     },
     loadMetaEach: (fn) => cursorEach(openMeta, 'meta', fn, undefined, false),
     loadOne: async (key) => (await tx(openBytes, 'tcache', 'readonly', (s) => s.get(key))) || null,
+    loadMany: async (keys) => { const reqs = await tx(openBytes, 'tcache', 'readonly', (s) => keys.map((k) => s.get(k))); return (reqs || []).map((r) => (r && r.result) || null); },
     counts: async () => {
       const entries = await tx(openBytes, 'tcache', 'readonly', (s) => s.count());
       const metaEntries = await tx(openMeta, 'meta', 'readonly', (s) => s.count());

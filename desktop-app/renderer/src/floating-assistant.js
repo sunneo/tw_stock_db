@@ -163190,7 +163190,7 @@ ${sourceTool.handlerScript}
             if (phase === 'ready') return overRatio() > 1 ? '就緒（編譯量 ' + Math.round(overRatio() * 100) + '%，超過程式總量）' : '就緒';
             if (phase !== 'busy') return '';
             const parts = [];
-            if (last.preloading) parts.push('載入快取中' + (num(last.tcEntries) ? ' ' + num(last.tcEntries) + ' 條' : ''));
+            if (last.preloading) parts.push('載入快取中' + (num(last.preSelected) ? ' 剩 ' + num(last.preRemain) + '/' + num(last.preSelected) + ' 條' : num(last.preRemain) ? ' 剩 ' + num(last.preRemain) + ' 條' : ''));
             if (num(last.preQueue) + num(last.preActive) > 0) {
                 const skipped = Math.max(0, preEffOf(last) - num(last.preDone));
                 parts.push('預編 ' + preEffOf(last) + '/' + num(last.preTotal) + (skipped ? '（略過 ' + skipped + '）' : ''));

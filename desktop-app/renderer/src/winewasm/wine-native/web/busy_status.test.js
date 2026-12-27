@@ -61,7 +61,7 @@ function rig(o) { let t = 0; const b = make(Object.assign({ now: () => t }, o));
 }
 { // 標籤組合：預編進度 + JIT 佇列 + 轉換中 + 載入快取
   const { b, at } = rig();
-  at(0); let r = b.sample({ preloading: true, tcEntries: 1234, compileMs: 0 }); assert.strictEqual(r.label, '載入快取中 1234 條');
+  at(0); let r = b.sample({ preloading: true, tcEntries: 9112, preRemain: 1234, preSelected: 5000, compileMs: 0 }); assert.strictEqual(r.label, '載入快取中 剩 1234/5000 條');
   at(300); r = b.sample({ preQueue: 680, preActive: 8, preDone: 120, preTotal: 808, jitQueue: 12, warmPending: 3, compileMs: 0 });
   assert.strictEqual(r.label, '預編 120/808 · 編譯中 12 · 轉換中 3'); assert.strictEqual(r.queue, 703);
 }
@@ -137,7 +137,7 @@ function rig(o) { let t = 0; const b = make(Object.assign({ now: () => t }, o));
 { // worker 端計數：tcache 預編佇列/進度、preload 旗標
   const { createTcache } = require('../tcache_store.js');
   const tc = createTcache({ version: 1, appId: 'game.exe', modPrecompile: true, modPrecompileConcurrency: 1 });
-  assert.deepStrictEqual(tc.busyStats(), { preQueue: 0, preActive: 0, preDone: 0, preTotal: 0, preloading: false, preLoadedBytes: 0, preTotalBytes: 512 * 1024 * 1024, preCandidateBytes: 0, programBytes: 0 });   // 已載/總量分母欄位
+  assert.deepStrictEqual(tc.busyStats(), { preQueue: 0, preActive: 0, preDone: 0, preTotal: 0, preloading: false, preRemain: 0, preRemainBytes: 0, preSelected: 0, preDropped: 0, tcEntries: 0, tcBytes: 0, tcPuts: 0, tcPreloaded: 0, tcEvicted: 0, preLoadedBytes: 0, preTotalBytes: 512 * 1024 * 1024, preCandidateBytes: 0, programBytes: 0 });   // 已載/總量分母欄位
   const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);   // 空 wasm 模組
   for (let k = 0; k < 3; k++) tc.put('tc1-k' + k, { bytes, escRecs: [], reexec: false, lastUsed: k, app: 'game.exe' });
   tc.precompileMods();
