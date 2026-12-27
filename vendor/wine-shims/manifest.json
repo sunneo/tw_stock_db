@@ -3,18 +3,18 @@
   "note": "Own-built Wine host shim DLLs (sources: desktop-app/renderer/src/winewasm/wine-native/tools/*-shim, MIT)",
   "files": {
     "ddraw.dll": {
-      "path": "ddraw-382469639bf6.dll",
-      "size": 149157,
-      "md5": "382469639bf6872652bc22638978ffea",
-      "sha256": "dd5af32a4e2aa318559da06e695d3fe71cd1e0406738788b14e5e855d0f3364b",
-      "rev": 22
+      "path": "ddraw-4e62e7c5040e.dll",
+      "size": 159767,
+      "md5": "4e62e7c5040e6caef98234692919c9ac",
+      "sha256": "110712f23bb3ffa23b6641ede7910151e8ee1867ade991da8244996b23b6405b",
+      "rev": 25
     },
     "dsound.dll": {
-      "path": "dsound-079e5bb80903.dll",
-      "size": 23272,
-      "md5": "079e5bb80903e94da5d4adc49d2fa5b8",
-      "sha256": "10147bc48de0868343e2d42dbe648a9b54aee3a707c9fcc736fdb3e65e728143",
-      "rev": 3
+      "path": "dsound-86b7ba444837.dll",
+      "size": 21950,
+      "md5": "86b7ba444837902e83cdc319ccbfc093",
+      "sha256": "a9584f3d1182aa6407310e3da793318331f61affbbf9ad18a553fc4ab433b9ba",
+      "rev": 6
     },
     "d3d8.dll": {
       "path": "d3d8-75f5215ee2c5.dll",
@@ -122,11 +122,18 @@
       "sha256": "0f7d63db97175f37cb7a4686ba56b61b76f81d82df212f49ed29e4dc0a2b139b"
     },
     "glide3x.dll": {
-      "path": "glide3x-b630224e2ec4.dll",
+      "path": "glide3x-09fd3f8abc31.dll",
       "size": 29696,
-      "md5": "b630224e2ec45546412fd549bcf0158d",
-      "sha256": "0686586098dd0719a0c98c1e5e6a5ee0e1f8be5dc4117eb29863d0e52a4c720d",
-      "rev": 3
+      "md5": "09fd3f8abc310593a1f17349749d58e2",
+      "sha256": "0f3465baaf9d2915b0e93a7eddce706dd126d44b62388f4325e1e476d899a15a",
+      "rev": 4
+    },
+    "vidcindeo.dll": {
+      "path": "vidcindeo-c711b8ae3585.dll",
+      "size": 5632,
+      "md5": "c711b8ae35855f850865775db228b25f",
+      "sha256": "58be985c1048d8146e045c2746782179819314fef3db31d145abadec91fabeee",
+      "rev": 1
     }
   }
 }
