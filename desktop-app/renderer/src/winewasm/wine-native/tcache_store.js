@@ -73,7 +73,7 @@ function createTcache(opts = {}) {
     // 總量有界量測：分母 programBytes/budgetBytes，分子為各階段實際量。
     programBytes, budgetBytes, preloadScannedEntries: 0, preloadScannedBytes: 0, preloadMaterializedBytes: 0,
     preloadStaleEntries: 0, preloadStaleBytes: 0, preloadOtherEntries: 0, preloadOtherBytes: 0,
-    preloadCandidateEntries: 0, preloadCandidateBytes: 0, preloadSelectedEntries: 0, preloadSelectedBytes: 0, preloadScanSeenEntries: 0,
+    preloadCandidateEntries: 0, preloadCandidateBytes: 0, preloadSelectedEntries: 0, preloadSelectedBytes: 0, preloadScanSeenEntries: 0, preloadOwnScannedEntries: 0, preloadOwnScanSeenEntries: 0,
     preloadLoadedBytes: 0, preloadRemainingEntries: 0, preloadRemainingBytes: 0, preloadDroppedEntries: 0, preloadSkippedEntries: 0, preloadSkippedBytes: 0, preloadHotMs: 0, preloadBackgroundMs: 0,
     backendPutBatches: 0, backendDelBatches: 0, backendPutRows: 0, backendDelRows: 0 };
 
@@ -352,7 +352,7 @@ function createTcache(opts = {}) {
     // preLoadedBytes/preTotalBytes＝已載/程式總量預算（進度分母，分子不超分母）。
     busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading,
       preRemain: stats.preloadRemainingEntries, preRemainBytes: stats.preloadRemainingBytes, preSelected: stats.preloadSelectedEntries, preDropped: stats.preloadDroppedEntries,
-      preScanned: Math.max(stats.preloadScannedEntries, stats.preloadScanSeenEntries), preCandidate: stats.preloadCandidateEntries,
+      preScanned: Math.max(stats.preloadOwnScannedEntries, stats.preloadOwnScanSeenEntries),   // 標籤只計本程式（appId/無標籤），其他程式條目不串台 preCandidate: stats.preloadCandidateEntries,
       tcEntries: map.size, tcBytes: totalBytes, tcPuts: stats.puts, tcPreloaded: stats.preloaded, tcEvicted: stats.evicted,
       preLoadedBytes: Math.min(totalBytes, budgetBytes), preTotalBytes: budgetBytes,
       preCandidateBytes: stats.preloadCandidateBytes, programBytes }; },
@@ -375,7 +375,7 @@ function createTcache(opts = {}) {
         if (typeof backend.loadMetaEach === 'function' && typeof backend.loadOne === 'function') {
           try {
             const rows = [];
-            await backend.loadMetaEach((m) => { rows.push(m); stats.preloadScanSeenEntries++; }, prefix);   // 掃描期即時計數：分類/選入完成前標籤也要有數量（v860）
+            await backend.loadMetaEach((m) => { rows.push(m); stats.preloadScanSeenEntries++; const a = normApp(m && m.app); if ((!appId || !a || a === appId) && m && typeof m.key === 'string' && m.key.startsWith(prefix)) stats.preloadOwnScanSeenEntries++; }, prefix);   // 掃描期即時計數：分類/選入完成前標籤也要有數量（v860）
             // metadata 與 bytes 存量差太多＝舊版存量未回填：全量掃一次回填，
             // 否則舊條目永遠不可見、後端膨脹也量不到。
             let partial = rows.length === 0;
@@ -402,6 +402,7 @@ function createTcache(opts = {}) {
               otherAdd(m.key, app, len, m.lastUsed);   // 其他 app：bytes 留後端，只記 metadata 供總量淘汰
               continue;
             }
+            stats.preloadOwnScannedEntries++;
             candidates.push({ key: m.key, bytesLen: len, lastUsed: m.lastUsed || 0, app });
           }
           // 舊版存量（含無 metadata 者）以 key cursor 批次清理，不讀 bytes。
@@ -430,6 +431,7 @@ function createTcache(opts = {}) {
               otherAdd(r.key, app, len, r.lastUsed);
               return;
             }
+            stats.preloadOwnScannedEntries++; stats.preloadOwnScanSeenEntries++;
             candidates.push({ key: r.key, bytesLen: len, lastUsed: r.lastUsed || 0, app, row: r });
           };
           try {

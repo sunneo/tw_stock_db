@@ -340,6 +340,7 @@ test('metadata preload：只 fetch 選中熱條目、冷條目淘汰、其他 ap
   assert.strictEqual(s.preloadSelectedBytes, 80);
   assert.strictEqual(s.preloadMaterializedBytes, 80, 'materialize 只有選中 bytes，不是掃描總量');
   assert.strictEqual(s.preloadOtherBytes, 5000);
+  assert.strictEqual(tc.busyStats().preScanned, 3, '標籤已掃只計本程式，不含其他 app/舊版（跨程式不串台）');
   assert.strictEqual(s.preloadStaleEntries, 1);
   assert.ok(s.bytes <= s.budgetBytes, '載入不超分母');
   // miss fallback：未載入條目即時編譯 put 照常可用
