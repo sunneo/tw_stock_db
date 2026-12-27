@@ -250,6 +250,8 @@ function createRenderer(opts) {
     if ((pv + nv) * 28 > vdata.byteLength) { const old = new Uint8Array(vdata, 0, pv * 28); vdata = new ArrayBuffer((pv + nv) * 56); new Uint8Array(vdata).set(old); vf = new Float32Array(vdata); vu = new Uint32Array(vdata); }
     if (pi + ni > idata.length) { const old = idata; idata = new Uint32Array((pi + ni) * 2); idata.set(old.subarray(0, pi)); }
   }
+  const BLENDS = [gl.ONE, gl.ZERO, gl.ONE, gl.SRC_COLOR, gl.ONE_MINUS_SRC_COLOR, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.DST_ALPHA, gl.ONE_MINUS_DST_ALPHA, gl.DST_COLOR, gl.ONE_MINUS_DST_COLOR];   // D3DBLEND 1..10
+  const blendOf = (m, opaque) => (opaque && (m & 15) === 7 ? gl.ONE : opaque && (m & 15) === 8 ? gl.ZERO : BLENDS[m & 15]);   // 565 畫面沒有透明度：一律當 1
   function submit() {
     const d = pend; if (!d || !pi) { pend = null; pv = pi = 0; return; }
     pend = null;
@@ -263,7 +265,7 @@ function createRenderer(opts) {
     gl.bindTexture(gl.TEXTURE_2D, d.tex);
     if (d.sampler) gl.bindSampler(0, d.sampler);
     if (!d.blend) gl.disable(gl.BLEND);
-    else { gl.enable(gl.BLEND); if (d.blend === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE); }
+    else { gl.enable(gl.BLEND); if (d.blend > 255) gl.blendFunc(blendOf(d.blend >> 4, d.opaque), blendOf(d.blend, d.opaque)); else if (d.blend === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE); }
     if (d.z) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(d.zfn === 4 ? gl.LEQUAL : d.zfn === 2 ? gl.LESS : gl.ALWAYS); gl.depthMask(!!d.zwr); }
     else gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(vao);
@@ -564,10 +566,10 @@ function createRenderer(opts) {
     // 特化時把沒作用的狀態歸零，減少變體數
     const textured = p[14] !== 0 && kind !== 0, hw = fast.hwtex;
     const st = [textured ? 1 : 0, textured ? p[11] : 0, textured ? p[12] : 0, textured && !hw ? p[13] : 0,
-      p[14], p[14] ? p[15] : 0, p[16], p[17] ? 1 : 0, p[17] ? p[19] : 0, bpp];
+      p[14], p[14] ? p[15] : 0, p[16] > 255 ? 4 : p[16], p[17] ? 1 : 0, p[17] ? p[19] : 0, bpp];
     if (!fast.spec) { st[0] = kind; st[1] = p[11]; st[2] = p[12]; st[3] = p[13]; st[5] = p[15]; st[7] = p[17]; st[8] = p[19]; }
     const prog = drawProgram(zpos, st);
-    const want = { fbo, prog, st, w: c.w, h: c.h, tw: tw || 1, th: th || 1, aref: p[18], tex: tex || dummy, sampler: hw && tex ? samplers[p[13] ? 1 : 0] : null, blend: p[16], z, zfn, zwr };
+    const want = { fbo, prog, st, w: c.w, h: c.h, tw: tw || 1, th: th || 1, aref: p[18], tex: tex || dummy, sampler: hw && tex ? samplers[p[13] ? 1 : 0] : null, blend: p[16], opaque: bpp === 16, z, zfn, zwr };
     if (pend && (pv + d.nv > MAX_PEND_VERTS || opts.noMerge || !same(pend, want))) submit();
     pend = want;
     reserve(d.nv, d.nt * 3);

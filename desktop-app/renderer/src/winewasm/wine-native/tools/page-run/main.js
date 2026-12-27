@@ -27,8 +27,9 @@ async function page(C) {
   const calls = {}; let ipcMs = 0; const RO = !C.rw;
   window.desktopAPI = { fsx: { call: (q) => { calls[q.op] = (calls[q.op] || 0) + 1; { const B = (ev.callT = ev.callT || {}), k = Math.floor(at() / 10) * 10; B[k] = (B[k] || 0) + 1; } if (RO && !['stat', 'list', 'read'].includes(q.op)) { (ev.blocked = ev.blocked || []).push(q.op + ' ' + q.path); return { error: { code: 'EACCES', message: '量測頁唯讀' } }; } const t = performance.now(); const x = fsx.handle(q); ipcMs += performance.now() - t; return x; } } };
   const FaFapFs = blk('FaFapFs', 'FAPFS-BEGIN', 'FAPFS-END'), FaFapFsTransport = blk('FaFapFsTransport', 'FAPT-BEGIN', 'FAPT-END');
-  const FaWineState = C.scn ? blk('FaWineState', 'WINESTATE-BEGIN', 'WINESTATE-END') : undefined, FaPrivFs = C.scn ? blk('FaPrivFs', 'PRIVFS-BEGIN', 'PRIVFS-END') : undefined;
-  const Cls = new Function('FA_WINE_CONSOLE_SRC', 'FaFapFs', 'FaFapFsTransport', 'FaWineState', 'FaPrivFs', 'FA_WINE_APPS', 'FA_WINE_LINK_DIRS', 'return class {\n' + parts.join('\n') + '}')(CONSOLE2, FaFapFs, FaFapFsTransport, FaWineState, FaPrivFs, {}, {});
+  const UI = C.scn || C.real;   // 真視窗外殼：標題列和產品一樣有狀態存檔、錄製、每秒張數
+  const FaWineState = UI ? blk('FaWineState', 'WINESTATE-BEGIN', 'WINESTATE-END') : undefined, FaPrivFs = UI ? blk('FaPrivFs', 'PRIVFS-BEGIN', 'PRIVFS-END') : undefined, FaWineRecord = C.real && src.includes('/* WINEREC-BEGIN */') ? blk('FaWineRecord', 'WINEREC-BEGIN', 'WINEREC-END') : undefined;
+  const Cls = new Function('FA_WINE_CONSOLE_SRC', 'FaFapFs', 'FaFapFsTransport', 'FaWineState', 'FaPrivFs', 'FaWineRecord', 'FA_WINE_APPS', 'FA_WINE_LINK_DIRS', 'return class {\n' + parts.join('\n') + '}')(CONSOLE2, FaFapFs, FaFapFsTransport, FaWineState, FaPrivFs, FaWineRecord, {}, {});
   const T0 = performance.now(), at = () => +((performance.now() - T0) / 1000).toFixed(2);
   const ev = { term: [], marks: {}, presents: 0, msg: null };
   const mark = (k) => { if (!(k in ev.marks)) ev.marks[k] = at(); };
@@ -49,8 +50,10 @@ async function page(C) {
   const chunks = []; mr.ondataavailable = (e) => chunks.push(e.data);
   const stopRec = () => new Promise((ok) => { if (mr.state === 'inactive') return ok(); mr.onstop = async () => { ipcRenderer.send('video', Buffer.from(await new Blob(chunks).arrayBuffer())); ok(); }; mr.stop(); });
   const o = new Cls();
-  o.advancedSettings = { terminal: { wineAssetsBase: location.origin + '/assets/' } };
+  o.advancedSettings = { terminal: { wineAssetsBase: location.origin + '/assets/', wineShowFps: C.real } }; o._saveAdvancedSettings = () => {}; o._audioHost = audioHost;
+  o._wineRecordDests = async () => [{ id: 'file', label: '這次測試的輸出資料夾', note: '' }]; o._wineRecordDeliver = async (blob, name) => { fs.writeFileSync(C.out + '/' + name, Buffer.from(await blob.arrayBuffer())); return '已存到 ' + C.out + '/' + name; };
   o._resolveFapAccessPoint = async (label) => ({ handle: { rootId: label } });
+  if (C.real && !C.scn) { let pv = null; o._wineStateStore = () => FaWineState.createStore({ open: async (fn) => (pv = pv || await new FaPrivFs.PrivateStore({ T: FaFapFsTransport, Fap: FaFapFs }).open('memory')).part(FaPrivFs.STATES, fn) }); }   // C 槽照舊不保存
   o._privOpen = async () => null; o._privFlush = () => null; o._privMark = () => {};
   o._checkFapPermission = async () => {}; o._terminalFlushLive = () => {}; o._hydrateReferencedFapMounts = async () => {};
   o._terminalRegisterAbort = () => () => {}; o._terminalSetExit = () => {};

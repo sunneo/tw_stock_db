@@ -19,10 +19,14 @@ const CONV_MAGIC = 0x45415253, CONV_FLAG_ADDR = 0x00f011b4;   // 'SRAE'
 const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標，不可共用（曾經蓋掉它，影片就不播）
 
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
+const BLENDX_MAGIC = 0x42415852, BLENDX_FLAG_ADDR = 0x00f011bc;   // 'RXAB'：混合欄位可以是 0x100｜來源係數<<4｜目的係數（D3DBLEND 1..10）
 const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
 
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
 const T6 = new Uint8Array(64); for (let i = 0; i < 64; i++) T6[i] = (i * 255 / 63) | 0;
+/* D3DBLEND 係數（1..10）：s、d＝這個色版的來源與目的，sa、da＝兩邊的透明度；同轉接層 blend_factor() */
+const factor = (m, s, d, sa, da) => { switch (m) { case 1: return 0; case 3: return s; case 4: return 255 - s; case 5: return sa; case 6: return 255 - sa; case 7: return da; case 8: return 255 - da; case 9: return d; case 10: return 255 - d; default: return 255; } };
+const mix = (sm, dm, s, d, sa, da) => Math.min(255, ((s * factor(sm, s, d, sa, da) + d * factor(dm, s, d, sa, da)) / 255) | 0);
 const div255 = (x) => (x + 1 + (x >>> 8)) >>> 8;
 const clamp255 = (v) => { v >>= 16; return v < 0 ? 0 : v > 255 ? 255 : v; };
 
@@ -171,7 +175,8 @@ function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv,
         let r2, g2, b2, a2 = 255;
         if (bpp === 16) { const v = h16[(row >>> 1) + x]; r2 = T5[v >> 11]; g2 = T6[(v >> 5) & 63]; b2 = T5[v & 31]; }
         else { const v = h32[(row >>> 2) + x]; a2 = v >>> 24; r2 = (v >>> 16) & 255; g2 = (v >>> 8) & 255; b2 = v & 255; }
-        if (blend === 1) { const ia = 255 - al; r = div255(r * al + r2 * ia); g = div255(g * al + g2 * ia); b = div255(b * al + b2 * ia); al = div255(al * al + a2 * ia); }
+        if (blend > 255) { const sm = (blend >> 4) & 15, dm = blend & 15, sa = al; r = mix(sm, dm, r, r2, sa, a2); g = mix(sm, dm, g, g2, sa, a2); b = mix(sm, dm, b, b2, sa, a2); al = mix(sm, dm, al, a2, sa, a2); }
+        else if (blend === 1) { const ia = 255 - al; r = div255(r * al + r2 * ia); g = div255(g * al + g2 * ia); b = div255(b * al + b2 * ia); al = div255(al * al + a2 * ia); }
         else { if (blend === 3) { r = div255(r * al); g = div255(g * al); b = div255(b * al); al = div255(al * al); }
           r = Math.min(255, r + r2); g = Math.min(255, g + g2); b = Math.min(255, b + b2); al = Math.min(255, al + a2); }
       }
@@ -255,7 +260,7 @@ function batch(buffer, base, paramPtr) {
   for (let t = 0; t < nt; t++) {
     const a = TI[t * 3], b = TI[t * 3 + 1], c = TI[t * 3 + 2], x0 = TB[t * 4], x1 = TB[t * 4 + 1], y0 = TB[t * 4 + 2], y1 = TB[t * 4 + 3];
     const A = a * 5, B = b * 5, C = c * 5, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
-    if (kernel) { px += kernel(paramPtr, x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
+    if (kernel && g_blend < 256) { px += kernel(paramPtr, x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
       bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]); continue; }
     px += tri(x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
       bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]);
@@ -400,8 +405,8 @@ function present565(cpu, q) {
 }
 function attach(cpu) {
   const flag = () => {
-    if (!cpu.dv || cpu.dv.byteLength <= WHY_FLAG_ADDR + 4) return;
-    cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true);
+    if (!cpu.dv || cpu.dv.byteLength <= BLENDX_FLAG_ADDR + 4) return;
+    cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true); cpu.dv.setUint32(BLENDX_FLAG_ADDR, BLENDX_MAGIC, true);
     cpu.dv.setUint32(FLUSH_FLAG_ADDR, gpu && gpu.mode === 'lazy' ? FLUSH_MAGIC : 0, true);   // 轉接層看到 FLUSH 旗標才敲 SRAY 等指令
     if (conv) cpu.dv.setUint32(CONV_FLAG_ADDR, CONV_MAGIC, true);
     if (gpu) gpu.strict = cpu.dv.getUint32(SYNC_FLAG_ADDR, true) !== SYNC_MAGIC;   // 舊轉接層不會敲門：每次繪圖後讀回

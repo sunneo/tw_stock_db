@@ -2117,6 +2117,16 @@ static DWORD raster_call(DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r)
 #ifndef WHY_HOSTFLAG
 #define WHY_HOSTFLAG (*(volatile DWORD*)0x00f011ac)
 #endif
+/* 任意混合係數：宿主寫了旗標才用（舊宿主只懂 0..3）。混合欄位＝0x100｜來源係數<<4｜目的係數（D3DBLEND 1..10） */
+#define BLENDX_MAGIC 0x42415852u /* 'RXAB' */
+#ifndef BLENDX_HOSTFLAG
+#define BLENDX_HOSTFLAG (*(volatile DWORD*)0x00f011bc)
+#endif
+#ifndef RASTER_NO_HOST
+#define BLENDX_OK() (BLENDX_HOSTFLAG==BLENDX_MAGIC&&RASTER_HOSTFLAG==RASTER_MAGIC)
+#else
+#define BLENDX_OK() 0
+#endif
 static int g_why; static DWORD g_wp[3];
 #define FALL(n) do{ g_why=(n); return 0; }while(0)
 static void why_report(DWORD whole,DWORD tris){ /* whole：1＝整批退回、0＝單一三角形逐點畫 */
@@ -2165,8 +2175,8 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
           if(!(u>-16000.f&&u<16000.f&&v>-16000.f&&v<16000.f))FALL(12); } }
     } }
   if(d->rs[27]){ DWORD sm=d->rs[19],dm=d->rs[20];
-    if(sm==12){sm=5;dm=6;} if(!sm)sm=2; if(!dm)dm=1;
-    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else if(sm==5&&dm==2)blend=3; else FALL(13); } /* 3＝依透明度疊加（光點、火球） */
+    if(sm==12){sm=5;dm=6;} else if(sm==13){sm=6;dm=5;} if(!sm)sm=2; if(!dm)dm=1;
+    if(sm==2&&dm==1)blend=0; else if(sm==5&&dm==6)blend=1; else if(sm==2&&dm==2)blend=2; else if(sm==5&&dm==2)blend=3; else if(sm<=10&&dm<=10&&BLENDX_OK())blend=0x100|(int)(sm<<4)|(int)dm; else FALL(13); } /* 3＝依透明度疊加（光點、火球） */
   if(d->rs[7]){ zfn=d->rs[23]?d->rs[23]:4; if(zfn!=2&&zfn!=4&&zfn!=8)FALL(14);
     zbuf=dev_zbuf(d,s); zon=zbuf!=NULL; zwr=!d->zWriteSet||d->rs[14]; }
   if(!g_t5[31]){ for(i=0;i<32;i++)g_t5[i]=(BYTE)(i*255/31); for(i=0;i<64;i++)g_t6[i]=(BYTE)(i*255/63); }
