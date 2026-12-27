@@ -10,7 +10,8 @@
   var LAYOUTS = ['desk', 'stage', 'screen']; // 主播桌+子母畫面 / 氣象伸展台 / 主播與虛擬螢幕互動
   var EXPRESSIONS = ['neutral', 'smile', 'serious', 'surprise', 'think', 'thinking', 'rate-limited', 'error'];
   // 角色樣板:anchor 一般主播 / handsome 帥哥 / teacher 死板眼鏡老師(禿頭)
-  var CHARACTERS = ['anchor', 'handsome', 'teacher'];
+  var CHARACTERS = ['anchor', 'muse', 'fresh', 'trinity', 'teacher', 'hotblood', 'english', 'kororo', 'handsome'];
+  var CHARACTER_LABELS = { anchor:'一般主播', muse:'Muse小精靈', fresh:'清新主播', trinity:'Trinity', teacher:'碇源堂老師', hotblood:'熱血少年', english:'英語老師', kororo:'Kororo聲音', handsome:'帥哥' };
   // 等待動作樣板:hourglass 沙漏尷尬等待 / clock-countdown 丟倒數小時鐘+背景雜訊 / gendo-pose EVA 碇源堂雙手頂著看你
   // phase: 開始等待 -> (逾時) flip/slap 再拍一下按鈕 -> hide 收回桌下/結束等待
   // 事件/動作樣板與角色解耦:任何角色可套任何等待動作。rate limit 當下只能純程式,
@@ -30,7 +31,10 @@
     var t = clean(text).replace(/^\/media-presentation-live\s*/, '');
     var kind = /氣象|天氣|weather/i.test(t) ? 'weather' : /財經|股票|股市|finance/i.test(t) ? 'finance'
       : /週報|周報|weekly|測試狀況|組員/i.test(t) ? 'weekly' : /聖誕|christmas|new year|新年/i.test(t) ? 'festival' : 'talk';
-    var character = /老師|眼鏡|禿頭|碇源堂|gendo/i.test(t) ? 'teacher' : /帥哥|handsome/i.test(t) ? 'handsome' : 'anchor';
+    var character = /muse|小精靈/i.test(t) ? 'muse' : /trinity|駭客任務|matrix/i.test(t) ? 'trinity'
+      : /kororo/i.test(t) ? 'kororo' : /英語老師|英文老師|english teacher/i.test(t) ? 'english'
+      : /熱血|少年|shonen/i.test(t) ? 'hotblood' : /清新|女主播|播報員/i.test(t) ? 'fresh'
+      : /老師|眼鏡|禿頭|碇源堂|gendo/i.test(t) ? 'teacher' : /帥哥|handsome/i.test(t) ? 'handsome' : 'anchor';
     return { topic: t || '今日主題', kind: kind, avatar: !/不要\s*avatar|無主播|不要主播/i.test(t), character: character,
       waitTemplate: /沙漏/.test(t) ? 'hourglass' : /倒數|小時鐘/.test(t) ? 'clock-countdown' : /碇源堂|gendo/i.test(t) ? 'gendo-pose' : null, // null=每次等待亂數選樣板
       layout: kind === 'weather' ? 'stage' : kind === 'weekly' ? 'screen' : 'desk' };
@@ -143,12 +147,20 @@
     var mh = 4 + Math.max(0, Math.min(1, mouth || 0)) * 26;
     var mouthPath = expression === 'smile' && !mouth ? 'M98 152 Q122 172 147 152' : '';
     var teacher = character === 'teacher', handsome = character === 'handsome';
+    var museC = character === 'muse', fresh = character === 'fresh', trinity = character === 'trinity',
+      hotblood = character === 'hotblood', english = character === 'english', kororo = character === 'kororo';
     var gendo = waitPhase === 'gendo' || waitPhase === 'gendo-slap';
     var glow = teacher && (awkward || expression === 'thinking' || gendo); // 眼鏡發光
-    var hair = teacher ? '<path d="M52 96 Q56 44 92 34 M192 96 Q188 44 152 34" stroke="#888" stroke-width="7" fill="none" stroke-linecap="round"/>' // 禿頭:兩側稀疏
+    var hair = museC ? '<path d="M122 18 q4 -14 16 -16" stroke="#2aa198" stroke-width="5" fill="none"/><text x="136" y="16" font-size="24" fill="#ffd54f">★</text><path d="M52 100 Q50 34 122 32 Q194 34 192 100 Q172 52 122 52 Q72 52 52 100Z" fill="#7c5cff"/>' // Muse:紫髮+星星觸角
+      : fresh ? '<path d="M46 210 Q36 40 122 30 Q208 40 198 210 L172 210 Q184 90 122 58 Q60 90 72 210Z" fill="#5b3a29"/>' // 清新主播:長髮
+      : trinity ? '<path d="M52 96 Q54 28 122 26 Q190 28 192 96 Q170 46 122 46 Q74 46 52 96Z" fill="#111"/>' // Trinity:油頭貼髮
+      : hotblood ? '<path d="M52 92 L62 30 L92 62 L112 14 L132 58 L162 20 L172 66 L196 44 L192 96 Q150 52 122 54 Q80 52 52 92Z" fill="#e65100"/>' // 熱血:尖髮
+      : english ? '<circle cx="122" cy="26" r="20" fill="#333"/><path d="M54 98 Q56 36 122 34 Q188 36 190 98 Q168 54 122 54 Q76 54 54 98Z" fill="#333"/>' // 英語老師:髮髻
+      : kororo ? '<path d="M48 150 Q40 34 122 30 Q204 34 196 150 L168 150 Q178 70 122 56 Q66 70 76 150Z" fill="#f48fb1"/>' // Kororo:粉色鮑伯
+      : teacher ? '<path d="M52 96 Q56 44 92 34 M192 96 Q188 44 152 34" stroke="#888" stroke-width="7" fill="none" stroke-linecap="round"/>' // 禿頭:兩側稀疏
       : handsome ? '<path d="M48 112 Q40 22 128 20 Q202 24 196 104 Q188 48 140 52 Q74 44 60 92 Q52 116 48 112Z" fill="#1a1a22"/>' // 帥哥:俐落側分
       : '<path d="M50 105 Q48 30 122 28 Q197 30 195 105 Q180 58 122 56 Q65 58 50 105Z" fill="#333"/>';
-    var suit = teacher ? '#3a3f44' : handsome ? '#14213d' : '#2b4c8c';
+    var suit = museC ? '#2aa198' : fresh ? '#f3e5f5' : trinity ? '#111' : hotblood ? '#1565c0' : english ? '#6a4c93' : kororo ? '#fce4ec' : teacher ? '#3a3f44' : handsome ? '#14213d' : '#2b4c8c';
     var glasses = teacher ? '<g fill="' + (glow ? '#cfe8ff' : 'none') + '" stroke="#222" stroke-width="4">'
       + '<rect x="62" y="86" width="52" height="36" rx="7"/><rect x="131" y="86" width="52" height="36" rx="7"/><line x1="114" y1="98" x2="131" y2="98"/></g>'
       + (glow ? '<path d="M66 118 L112 90 M135 118 L181 90" stroke="#fff" stroke-width="5" opacity="0.9"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.2s" repeatCount="indefinite"/></path>' : '') : '';
@@ -173,6 +185,12 @@
         : gendo ? gendoSvg(waitPhase)
         : waitPhase ? hourglassSvg(waitPhase) : '')
       + (handsome && expression === 'smile' ? '<text x="196" y="70" font-size="22" fill="#ffd54f">✦</text>' : '')
+      + (trinity ? '<g fill="#000"><rect x="58" y="88" width="56" height="26" rx="12"/><rect x="131" y="88" width="56" height="26" rx="12"/><rect x="110" y="96" width="25" height="6"/></g><text x="188" y="60" font-size="15" fill="#39ff6a" font-family="monospace">101</text>' : '') // Trinity墨鏡+matrix數字
+      + (hotblood ? '<path d="M54 66 Q122 44 190 66 L190 84 Q122 62 54 84Z" fill="#d32f2f"/><circle cx="122" cy="66" r="9" fill="#ffd54f"/>' : '') // 熱血頭帶
+      + (english ? '<g fill="none" stroke="#6a4c93" stroke-width="4"><circle cx="88" cy="104" r="24"/><circle cx="157" cy="104" r="24"/><line x1="112" y1="104" x2="133" y2="104"/></g><text x="186" y="66" font-size="17" fill="#6a4c93" font-family="sans-serif">ABC</text>' : '') // 英語老師圓眼鏡
+      + (kororo ? '<path d="M52 118 Q46 40 122 38 Q198 40 192 118" stroke="#333" stroke-width="9" fill="none"/><rect x="38" y="104" width="22" height="38" rx="10" fill="#333"/><rect x="185" y="104" width="22" height="38" rx="10" fill="#333"/><path d="M196 142 Q196 168 160 166" stroke="#333" stroke-width="5" fill="none"/><circle cx="156" cy="166" r="6" fill="#333"/><text x="196" y="66" font-size="20" fill="#ec407a">♪</text>' : '') // Kororo耳機麥克風
+      + (fresh ? '<circle cx="56" cy="132" r="5" fill="#fff" stroke="#ccc"/><circle cx="189" cy="132" r="5" fill="#fff" stroke="#ccc"/><text x="192" y="64" font-size="18" fill="#f8bbd0">✿</text>' : '') // 清新珍珠耳環
+      + (museC ? '<text x="34" y="66" font-size="18" fill="#ffd54f">✦</text><text x="198" y="92" font-size="14" fill="#2aa198">✦</text>' : '')
       + '</svg>';
   }
   // ---- 畫面 ----
@@ -259,8 +277,7 @@
     rootEl.querySelector('[data-a=avatar]').onclick = function () { session.req.avatar = !session.req.avatar; drawAvatar(0); };
     rootEl.querySelector('[data-a=character]').onclick = function (e) {
       session.req.character = CHARACTERS[(CHARACTERS.indexOf(session.req.character) + 1) % CHARACTERS.length];
-      session.req.waitTemplate = WAIT_TEMPLATES[session.req.character];
-      e.target.textContent = '角色:' + session.req.character; drawAvatar(0);
+      e.target.textContent = '角色:' + (CHARACTER_LABELS[session.req.character] || session.req.character); drawAvatar(0);
     };
     rootEl.querySelector('[data-a=pen]').onclick = function () { pen = !pen; canvas.style.pointerEvents = pen ? 'auto' : 'none'; };
     rootEl.querySelector('[data-a=clear]').onclick = function () { var c = canvas.getContext('2d'); c && c.clearRect(0, 0, canvas.width, canvas.height); session.annotations = []; };
@@ -286,6 +303,6 @@
     return { session: session, next: next, stop: function () { session.phase = 'closing'; return next(); },
       insertFact: function (f) { return insertFact(session, f); }, pasteMaterial: function (m) { return pasteMaterial(session, m); } };
   }
-  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, CHARACTERS: CHARACTERS, WAIT_TEMPLATES: WAIT_TEMPLATES, pickWaitTemplate: pickWaitTemplate, parseRequest: parseRequest, createSession: createSession,
+  return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, CHARACTERS: CHARACTERS, CHARACTER_LABELS: CHARACTER_LABELS, WAIT_TEMPLATES: WAIT_TEMPLATES, pickWaitTemplate: pickWaitTemplate, parseRequest: parseRequest, createSession: createSession,
     planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount };
 });
