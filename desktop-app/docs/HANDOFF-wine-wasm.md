@@ -17,7 +17,7 @@
 - 使用者另回報 d2cmp `6fe23233` 第 883 行停止：切解析度後角色沿用跑步貼圖，格號超出範圍。
 - `-ns`（關聲音）跑 1 次沒當，樣本不足。下一步可拿更早版本（例如 v840）跑同一路線，確認是不是舊有問題。
 
-**未合入**：分支 `wine-server-leak`（本機）：`wsrv_host.js` 回覆資料沒釋放的修正＋測試（不是當掉原因）。`wine-d3d-speed`（已推、未發布）。`claude/wine-d3d-present-w3..w6`、`wine-d3d-webgl2*`、`wine-diablo-title`、`wine-gpu-fs-w9` 還沒查是否過時。
+**未合入**：分支 `wine-server-leak`（只在本機的 muse-wine-worker，未推送；第二個提交是舊聲音元件的游標修正，僅供參考）：`wsrv_host.js` 回覆資料沒釋放的修正＋測試（不是當掉原因）。`wine-d3d-speed`（已推、未發布）。`claude/wine-d3d-present-w3..w6`、`wine-d3d-webgl2*`、`wine-diablo-title`、`wine-gpu-fs-w9` 還沒查是否過時。
 
 ## 1. 開場提示
 > 接手 Wine-on-wasm。先整份讀完 `desktop-app/docs/HANDOFF-wine-wasm.md`（含使用者原話與工作方式），照著做。工作者都停著，**不要自己再開**；使用者直接回報問題，由領導這個對話處理，下一項看第 3 節第一項。若以領導身分做，執行 `low-context-long-run` 技能。第一則回覆用一行確認讀過，以及準備開始哪一項。
