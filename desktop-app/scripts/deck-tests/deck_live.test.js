@@ -27,3 +27,13 @@ assert.ok(L.avatarSvg('rate-limited', 0, false, 'gendo-slap', 'teacher').include
 assert.ok(L.avatarSvg('thinking', 0, false, 'clock', 'handsome').includes('animateTransform'));
 assert.ok(L.avatarSvg('serious',0,false,null,'hotblood').includes('#bf360c')); // 火焰眉
 assert.ok(L.avatarSvg('smile',0,false,null,'english').includes('#f2c94c')); // 金髮波浪
+
+assert.strictEqual(L.parseRequest('女武神講英文').character, 'english');
+const valk = L.avatarSvg('smile', 0, false, null, 'english');
+assert.ok(valk.includes('valkyrie-wings') && valk.includes('valkyrie-armor')); // 翅膀頭飾+鎧甲
+assert.ok(valk.includes('data-elbow-y="253"')); // 手肘頂桌
+const srcTxt = require('fs').readFileSync(require('path').join(__dirname, '../../renderer/src/deck/deck_live.js'), 'utf8');
+const deskH = parseFloat(/\.desk\{[^}]*height:([\d.]+)%/.exec(srcTxt)[1]);
+const avH = parseFloat(/data-layout=desk\] \.avatar\{[^}]*height:([\d.]+)%/.exec(srcTxt)[1]);
+assert.ok(Math.abs(deskH - (300 - 253) / 300 * avH) < 0.15, 'desk top aligns elbow: ' + deskH + ' vs ' + avH);
+console.log('valkyrie+elbow OK');

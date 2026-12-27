@@ -11,7 +11,7 @@
   var EXPRESSIONS = ['neutral', 'smile', 'serious', 'surprise', 'think', 'thinking', 'rate-limited', 'error'];
   // 角色樣板:anchor 一般主播 / handsome 帥哥 / teacher 死板眼鏡老師(禿頭)
   var CHARACTERS = ['anchor', 'muse', 'fresh', 'trinity', 'teacher', 'hotblood', 'english', 'kororo', 'handsome'];
-  var CHARACTER_LABELS = { anchor:'一般主播', muse:'Muse小精靈', fresh:'清新主播', trinity:'Trinity', teacher:'碇源堂老師', hotblood:'熱血少年', english:'英語老師', kororo:'Kororo聲音', handsome:'帥哥' };
+  var CHARACTER_LABELS = { anchor:'一般主播', muse:'Muse小精靈', fresh:'清新主播', trinity:'Trinity', teacher:'碇源堂老師', hotblood:'熱血少年', english:'英語老師·女武神', kororo:'Kororo聲音', handsome:'帥哥' };
   // 等待動作樣板:hourglass 沙漏尷尬等待 / clock-countdown 丟倒數小時鐘+背景雜訊 / gendo-pose EVA 碇源堂雙手頂著看你
   // phase: 開始等待 -> (逾時) flip/slap 再拍一下按鈕 -> hide 收回桌下/結束等待
   // 事件/動作樣板與角色解耦:任何角色可套任何等待動作。rate limit 當下只能純程式,
@@ -32,7 +32,7 @@
     var kind = /氣象|天氣|weather/i.test(t) ? 'weather' : /財經|股票|股市|finance/i.test(t) ? 'finance'
       : /週報|周報|weekly|測試狀況|組員/i.test(t) ? 'weekly' : /聖誕|christmas|new year|新年/i.test(t) ? 'festival' : 'talk';
     var character = /muse|小精靈/i.test(t) ? 'muse' : /trinity|駭客任務|matrix/i.test(t) ? 'trinity'
-      : /kororo/i.test(t) ? 'kororo' : /英語老師|英文老師|english teacher/i.test(t) ? 'english'
+      : /kororo/i.test(t) ? 'kororo' : /英語老師|英文老師|english teacher|女武神|valkyrie/i.test(t) ? 'english'
       : /熱血|少年|shonen/i.test(t) ? 'hotblood' : /清新|女主播|播報員/i.test(t) ? 'fresh'
       : /老師|眼鏡|禿頭|碇源堂|gendo/i.test(t) ? 'teacher' : /帥哥|handsome/i.test(t) ? 'handsome' : 'anchor';
     return { topic: t || '今日主題', kind: kind, avatar: !/不要\s*avatar|無主播|不要主播/i.test(t), character: character,
@@ -158,9 +158,14 @@
       : english ? '#f2c94c' : kororo ? '#e87aa1' : teacher ? '#3a332c' : handsome ? '#191922' : '#26221f';
     var hairHi = english ? '#ffe08a' : museC ? '#9d86ff' : hotblood ? '#7a3b1e' : '#5a5148';
     // 尖髮束(鳥山明式):多束三角髮尖+高光束;長髮角色改波浪/直長
-    var hair = english
-      ? '<path d="M58 232 Q40 180 54 140 Q38 104 56 76 Q62 30 122 26 Q182 30 188 76 Q206 104 190 140 Q204 180 186 232 Q172 202 178 164 Q166 200 168 142 Q176 70 122 56 Q68 70 76 142 Q78 200 66 164 Q72 202 58 232Z" fill="' + hairCol + '" stroke="#8a6414" stroke-width="3"/>'
-        + '<path d="M84 60 Q70 120 78 190 M160 60 Q174 120 166 190" stroke="' + hairHi + '" stroke-width="6" fill="none" stroke-linecap="round" opacity="0.8"/>'
+    var hair = english // 女武神:大波浪金髮(蓬鬆大捲垂到胸前)+ 翅膀頭飾(兩側羽翼+金環)
+      ? ''
+        + '<path d="M46 252 Q24 206 42 168 Q20 132 40 100 Q28 58 62 38 Q84 12 122 14 Q160 12 182 38 Q216 58 204 100 Q224 132 202 168 Q220 206 198 252 Q184 216 190 178 Q176 214 176 160 Q186 66 122 52 Q58 66 68 160 Q68 214 54 178 Q60 216 46 252Z" fill="' + hairCol + '" stroke="#8a6414" stroke-width="3.5"/>'
+        + '<path d="M76 52 Q58 110 68 196 M168 52 Q186 110 176 196" stroke="' + hairHi + '" stroke-width="7" fill="none" stroke-linecap="round" opacity="0.85"/>'
+        + '<g class="valkyrie-wings" fill="#f7f3e8" stroke="#b8860b" stroke-width="3" stroke-linejoin="round">'
+        + '<path d="M66 92 Q26 84 4 34 Q34 44 58 66 Q28 58 8 24 Q44 34 64 60 Q40 46 22 12 Q56 30 70 62 Q58 84 66 92Z"/>'
+        + '<path d="M178 92 Q218 84 240 34 Q210 44 186 66 Q216 58 236 24 Q200 34 180 60 Q204 46 222 12 Q188 30 174 62 Q186 84 178 92Z"/></g>'
+        + '<path d="M62 74 Q122 44 182 74 L182 88 Q122 60 62 88Z" fill="#d4a017" stroke="#8a6414" stroke-width="3"/><circle cx="122" cy="66" r="9" fill="#c0392b" stroke="#8a6414" stroke-width="3"/>'
       : fresh || kororo
       ? '<path d="M54 226 Q42 60 122 34 Q202 60 190 226 L164 226 Q176 96 122 62 Q68 96 80 226Z" fill="' + hairCol + '" stroke="#222" stroke-width="3"/>'
         + '<path d="M86 58 Q72 130 80 210" stroke="' + hairHi + '" stroke-width="5" fill="none" opacity="0.7"/>'
@@ -170,7 +175,7 @@
         + '<path d="M92 52 L104 30 M140 50 L152 28" stroke="' + hairHi + '" stroke-width="5" stroke-linecap="round"/>'
         + (museC ? '<path d="M122 20 q6 -16 20 -18" stroke="#2aa198" stroke-width="5" fill="none"/><text x="140" y="18" font-size="22" fill="#ffd54f">★</text>' : '');
     var suit = museC ? '#1f7a72' : fresh ? '#e8dfe8' : trinity ? '#101014' : hotblood ? '#274b8f'
-      : english ? '#5b3f7d' : kororo ? '#f3d7e0' : teacher ? '#161e28' : handsome ? '#14213d' : '#24365e';
+       : english ? '#7d8fa6' : kororo ? '#f3d7e0' : teacher ? '#161e28' : handsome ? '#14213d' : '#24365e';
     // 眼:杏仁眼型+虹膜+上眼瞼粗線(森氣樓銳利眼神);awkward 眼神飄移
     function eye(cx) {
       if (blink) return '<path d="M' + (cx - 17) + ' 112 Q' + cx + ' 118 ' + (cx + 17) + ' 112" stroke="#1c1712" stroke-width="4" fill="none" stroke-linecap="round"/>';
@@ -188,7 +193,23 @@
       ? '<g fill="' + (glow ? '#ffb347' : '#e07b24') + '" fill-opacity="' + (glow ? '0.95' : '0.55') + '" stroke="#2a1c10" stroke-width="4">'
         + '<path d="M62 98 L114 98 L110 128 Q86 136 66 126Z"/><path d="M182 98 L130 98 L134 128 Q158 136 178 126Z"/><line x1="114" y1="104" x2="130" y2="104"/></g>'
         + (glow ? '<path d="M66 124 L110 102 M134 124 L178 102" stroke="#fff" stroke-width="5" opacity="0.9"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.2s" repeatCount="indefinite"/></path>' : '')
-      : english ? '<g fill="none" stroke="#5b3f7d" stroke-width="3.5"><ellipse cx="88" cy="112" rx="25" ry="20"/><ellipse cx="156" cy="112" rx="25" ry="20"/><line x1="113" y1="110" x2="131" y2="110"/></g>' : '';
+      : '';
+    // 鎧甲(女武神):銀胸甲+金邊+紅寶石、肩甲;其餘角色穿西裝。手臂:手肘 y=253 頂在桌面(desk layout 桌高對齊此 y,見 mount CSS)
+    var armor = english
+      ? '<g class="valkyrie-armor"><path d="M52 300 Q56 238 92 222 L122 244 L152 222 Q188 238 192 300Z" fill="#c7d2de" stroke="#4a5a6a" stroke-width="3.5"/>'
+        + '<path d="M92 222 L122 244 L152 222 L144 214 L122 230 L100 214Z" fill="#d4a017" stroke="#8a6414" stroke-width="2.5"/>'
+        + '<path d="M66 262 Q94 248 122 262 Q150 248 178 262 M72 284 Q98 272 122 284 Q146 272 172 284" stroke="#7d8fa6" stroke-width="4" fill="none"/>'
+        + '<circle cx="122" cy="252" r="8" fill="#c0392b" stroke="#d4a017" stroke-width="3"/>'
+        + '<path d="M20 240 Q24 212 58 210 Q82 214 80 234 Q50 246 20 240Z" fill="#aebfd0" stroke="#4a5a6a" stroke-width="3.5"/><path d="M26 228 Q50 218 74 228" stroke="#d4a017" stroke-width="4" fill="none"/>'
+        + '<path d="M224 240 Q220 212 186 210 Q162 214 164 234 Q194 246 224 240Z" fill="#aebfd0" stroke="#4a5a6a" stroke-width="3.5"/><path d="M218 228 Q194 218 170 228" stroke="#d4a017" stroke-width="4" fill="none"/></g>'
+      : '';
+    var sleeve = english ? '#6b7f96' : suit;
+    var arms = '<g class="desk-elbows" data-elbow-y="253" fill="none" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M50 234 L36 253 L100 247" stroke="' + sleeve + '" stroke-width="25"/>'
+      + '<path d="M194 234 L208 253 L144 247" stroke="' + sleeve + '" stroke-width="25"/>'
+      + (english ? '<path d="M94 247 L102 247 M150 247 L142 247" stroke="#d4a017" stroke-width="26"/>' : '')
+      + '</g><ellipse cx="108" cy="246" rx="17" ry="11" fill="' + skin + '" stroke="#3a2a1c" stroke-width="2.5" transform="rotate(-12 108 246)"/>'
+      + '<ellipse cx="136" cy="246" rx="17" ry="11" fill="' + skin + '" stroke="#3a2a1c" stroke-width="2.5" transform="rotate(12 136 246)"/>';
     return '<svg viewBox="0 0 245 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="主播">'
       + '<defs><linearGradient id="sk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="' + skin + '"/><stop offset="1" stop-color="' + skinSh + '"/></linearGradient></defs>'
       + '<path d="M18 300 Q26 232 78 218 L106 210 L122 236 L138 210 L166 218 Q218 232 227 300Z" fill="' + suit + '" stroke="#14100d" stroke-width="3.5"/>' // 寬肩西裝
@@ -197,7 +218,7 @@
       + '<path d="M122 40 Q172 44 178 96 Q180 140 158 172 Q140 196 122 198 Q104 196 86 172 Q64 140 66 96 Q72 44 122 40Z" fill="url(#sk)" stroke="#3a2a1c" stroke-width="3.5"/>' // 窄臉+下顎線
       + '<path d="M66 96 Q70 150 92 180 Q72 140 74 96Z M178 96 Q174 150 152 180 Q172 140 170 96Z" fill="' + skinSh + '" opacity="0.45"/>' // 顴骨/臉側陰影
       + '<path d="M64 108 q-10 4 -6 18 q3 12 14 12 M180 108 q10 4 6 18 q-3 12 -14 12" fill="' + skin + '" stroke="#3a2a1c" stroke-width="3"/>' // 耳
-      + hair
+      + hair + armor + arms
       + '<g>' + browTwitch + browSvg + '</g>'
       + eye(88) + eye(156)
       + '<path d="M124 116 L116 144 Q122 150 130 146" stroke="#b57a4a" stroke-width="4" fill="none" stroke-linecap="round"/>' // 鼻樑
@@ -213,7 +234,7 @@
       + (handsome && expression === 'smile' ? '<text x="198" y="72" font-size="22" fill="#ffd54f">✦</text>' : '')
       + (trinity ? '<g fill="#0a0a0c"><path d="M60 100 L116 100 L112 124 Q86 132 64 122Z"/><path d="M184 100 L128 100 L132 124 Q158 132 180 122Z"/><rect x="112" y="106" width="20" height="6"/></g><text x="192" y="62" font-size="15" fill="#39ff6a" font-family="monospace">101</text>' : '')
       + (hotblood ? '<path d="M60 70 Q122 50 184 70 L184 88 Q122 68 60 88Z" fill="#c62828"/><circle cx="122" cy="70" r="9" fill="#ffd54f" stroke="#8a6414" stroke-width="2"/>' : '')
-      + (english ? '<text x="190" y="68" font-size="17" fill="#c9a7eb" font-family="sans-serif">ABC</text>' : '')
+      + (english ? '<text x="202" y="140" font-size="16" font-weight="bold" fill="#8a6414" font-family="sans-serif">ABC</text>' : '')
       + (kororo ? '<path d="M58 122 Q52 44 122 42 Q192 44 186 122" stroke="#2b2b30" stroke-width="9" fill="none"/><rect x="44" y="108" width="22" height="40" rx="10" fill="#2b2b30"/><rect x="178" y="108" width="22" height="40" rx="10" fill="#2b2b30"/><path d="M189 148 Q189 176 152 174" stroke="#2b2b30" stroke-width="5" fill="none"/><circle cx="148" cy="174" r="6" fill="#2b2b30"/><text x="198" y="68" font-size="20" fill="#ec407a">♪</text>' : '')
       + (fresh ? '<circle cx="62" cy="140" r="5" fill="#fff" stroke="#ccc"/><circle cx="182" cy="140" r="5" fill="#fff" stroke="#ccc"/><text x="194" y="66" font-size="18" fill="#f8bbd0">✿</text>' : '')
       + (museC ? '<text x="30" y="68" font-size="18" fill="#ffd54f">✦</text>' : '')
@@ -294,10 +315,10 @@
     style.textContent = '.falive{position:relative;background:#0b1020;color:#fff;font-family:sans-serif;border-radius:12px;overflow:hidden}'
       + '.falive .stage{position:relative;aspect-ratio:16/9}.falive .visual{position:absolute;inset:0}.falive .visual svg{width:100%;height:100%}'
       + '.falive .avatar{position:absolute;transition:all .5s}.falive .avatar svg{width:100%;height:100%}'
-      + '.falive[data-layout=desk] .avatar{left:2%;bottom:0;width:30%;height:78%}.falive[data-layout=desk] .visual{left:34%}'
+      + '.falive[data-layout=desk] .avatar{left:1.5%;bottom:0;width:auto;height:72%;aspect-ratio:245/300}.falive[data-layout=desk] .visual{left:36%}' // avatar 縮高+等比例,手肘(y=253)落在桌緣
       + '.falive[data-layout=stage] .avatar{right:3%;bottom:0;width:20%;height:62%}'
       + '.falive[data-layout=screen] .avatar{left:1%;bottom:0;width:22%;height:58%}.falive[data-layout=screen] .visual{left:24%;right:2%;top:4%;bottom:16%;border:3px solid #6ea8ff;border-radius:10px;overflow:hidden}'
-      + '.falive .desk{position:absolute;left:0;bottom:0;width:36%;height:14%;background:linear-gradient(#3a5a94,#22365e);display:none}'
+      + '.falive .desk{position:absolute;left:0;bottom:0;width:37%;height:11.3%;background:linear-gradient(#3a5a94,#22365e);border-top:3px solid #7ea6e0;display:none}' // 桌高 11.3%=(300-253)/300*72%,桌緣頂住手肘
       + '.falive[data-layout=desk] .desk{display:block}'
       + '.falive .ticker{position:absolute;left:0;right:0;bottom:0;background:#c0392b;padding:4px 10px;font-size:14px}'
       + '.falive .cap{position:absolute;left:4%;right:4%;bottom:8%;text-align:center;font-size:19px;text-shadow:0 1px 4px #000}'
