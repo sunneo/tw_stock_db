@@ -21,6 +21,7 @@ __declspec(dllimport) HWND WINAPI GetActiveWindow(void);
 __declspec(dllimport) HDC WINAPI GetDC(HWND);
 __declspec(dllimport) int WINAPI ReleaseDC(HWND,HDC);
 __declspec(dllimport) BOOL WINAPI GetClientRect(HWND,LONG*);
+__declspec(dllimport) BOOL WINAPI GetWindowRect(HWND,LONG*);
 __declspec(dllimport) BOOL WINAPI ClientToScreen(HWND,LONG*);
 __declspec(dllimport) HWND WINAPI GetAncestor(HWND,DWORD);
 __declspec(dllimport) HWND WINAPI GetWindow(HWND,DWORD);
@@ -116,7 +117,7 @@ static void default_state(void){
 }
 
 API(DWORD,grSstWinOpen)(HWND hwnd,int res,int refresh,int cfmt,int origin,int ncol,int naux){
-  HANDLE hp=GetProcessHeap(); LONG rc[4]; DWORD*p; int i;
+  HANDLE hp=GetProcessHeap(); LONG rc[4],wr[4]; DWORD*p; int i;
   if(HOSTFLAG!=MAGIC) return 0;                /* 宿主沒有顯示卡：開窗失敗，不假裝成功 */
   if(g_open){ flush(); }
   if(res<0||res>15) res=7;
@@ -127,7 +128,9 @@ API(DWORD,grSstWinOpen)(HWND hwnd,int res,int refresh,int cfmt,int origin,int nc
   g_lfbStride=2048; while(g_lfbStride < (DWORD)g_w*2) g_lfbStride*=2;
   for(i=0;i<3;i++){ if(g_lfb[i])HeapFree(hp,0,g_lfb[i]); g_lfb[i]=NULL; }
   if(!g_fb) return 0;
-  if(g_hwnd && GetClientRect(g_hwnd,rc) && (rc[2]<g_w || rc[3]<g_h))
+  if(g_hwnd && GetClientRect(g_hwnd,rc) && (rc[2]<g_w || rc[3]<g_h ||
+     /* 沒有外框、鋪滿舊螢幕的視窗：真的 3dfx 卡會把螢幕換成這個解析度；不跟著縮，遊戲收到的滑鼠座標就會放大（1024/800） */
+     ((rc[2]!=g_w || rc[3]!=g_h) && GetWindowRect(g_hwnd,wr) && wr[2]-wr[0]==rc[2] && wr[3]-wr[1]==rc[3])))
     SetWindowPos(g_hwnd,0,0,0,g_w,g_h,0x0040);
   default_state();
   g_open=1;

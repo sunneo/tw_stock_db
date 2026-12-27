@@ -158,6 +158,19 @@ app.whenReady().then(() => { require('electron').session.defaultSession.webReque
     if (CFG.termui) { const d = win.webContents.debugger; win.webContents.once('did-finish-load', async () => { try { d.attach('1.3'); await d.sendCommand('Performance.enable', { timeDomain: 'timeTicks' }); setInterval(async () => { try { const m = Object.fromEntries((await d.sendCommand('Performance.getMetrics')).metrics.map((x) => [x.name, x.value])); cpu.push([(Date.now() - t0) / 1000, m.TaskDuration, m.ScriptDuration, m.LayoutDuration, m.RecalcStyleDuration]); } catch (_) { /* 頁面關了 */ } }, 1000); } catch (e) { console.log('量不到主執行緒時間', e.message); } }); }
     const sample = setInterval(() => { const m = app.getAppMetrics(); mem.push([(Date.now() - t0) / 1000, Math.round(m.reduce((a, p) => a + p.memory.workingSetSize, 0) / 1024), Math.round(Math.max(0, ...m.filter((p) => p.type === 'Tab').map((p) => p.memory.workingSetSize)) / 1024)]); }, 1000);
     ipcMain.on('shot', (e, t, url, n) => { fs.writeFileSync(path.join(out, 'shot-' + t + '.png'), Buffer.from(url.split(',')[1] || '', 'base64')); console.log('shot', t, 'presents', n); });
+    // PROF=起秒:長度秒：用瀏覽器內建的剖析器量所有工作執行緒，寫 prof-<n>.cpuprofile，並印出最花時間的函式
+    if (process.env.PROF) {
+      const [pf, pd] = process.env.PROF.split(':').map(Number), dbg = win.webContents.debugger, sess = [];
+      dbg.attach('1.3'); dbg.on('message', (_e, m, q) => { if (m === 'Target.attachedToTarget') sess.push(q.sessionId); });
+      dbg.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+      setTimeout(async () => {
+        for (const s of sess) { await dbg.sendCommand('Profiler.enable', {}, s); await dbg.sendCommand('Profiler.setSamplingInterval', { interval: 1000 }, s); await dbg.sendCommand('Profiler.start', {}, s); }
+        setTimeout(async () => { let n = 0; for (const s of sess) {
+          const { profile } = await dbg.sendCommand('Profiler.stop', {}, s); fs.writeFileSync(path.join(out, 'prof-' + (n++) + '.cpuprofile'), JSON.stringify(profile));
+          const by = {}, nd = new Map(profile.nodes.map((x) => [x.id, x])); let tot = 0; profile.samples.forEach((id, i) => { const c = nd.get(id).callFrame, w = profile.timeDeltas[i] / 1000, k = c.functionName + ' ' + c.url.slice(-30) + ':' + (c.lineNumber + 1); by[k] = (by[k] || 0) + w; tot += w; });
+          console.log('PROF', n - 1, Math.round(tot) + 'ms\n' + Object.entries(by).sort((x, y) => y[1] - x[1]).slice(0, 40).map(([k, v]) => (v / tot * 100).toFixed(1) + '% ' + k).join('\n')); } }, pd * 1000);
+      }, pf * 1000);
+    }
     ipcMain.on('pageshot', async (e, t, n) => { const i = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, 'shot-' + t + '.png'), i.toPNG()); console.log('shot', t, 'presents', n); e.reply('pageshot-done'); });
     ipcMain.on('mouse', (e, x, y, button) => { const send = (type) => win.webContents.sendInputEvent({ type, x, y, button, clickCount: 1 }); send('mouseMove'); setTimeout(() => send('mouseDown'), 250); setTimeout(() => send('mouseUp'), 500); });
     ipcMain.on('video', (e, b) => { fs.writeFileSync(path.join(out, 'rec.webm'), b); console.log('video', b.length); });

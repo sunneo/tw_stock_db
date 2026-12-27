@@ -10,7 +10,7 @@ http.createServer((q, r) => { const p = path.join(A, decodeURIComponent(q.url.sp
 const log = (...a) => fs.appendFileSync(OUT + '/log.txt', a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + '\n'); fs.writeFileSync(OUT + '/log.txt', '');
 app.commandLine.appendSwitch('disable-renderer-backgrounding'); app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 let main = null;
-app.on('browser-window-created', (_e, w) => { try { w.setSkipTaskbar(true); w.setPosition(-6000, 0); w.on('show', () => w.setPosition(-6000, 0)); } catch (_) {} if (main) return; main = w; w.webContents.setBackgroundThrottling(false);
+app.on('browser-window-created', (_e, w) => { try { w.setSkipTaskbar(true); w.setPosition(-6000, 0); w.on('show', () => w.setPosition(-6000, 0)); } catch (_) {} if (main) return; main = w; w.webContents.setBackgroundThrottling(false); if (process.env.T_MUTE) w.webContents.setAudioMuted(true);
   w.webContents.on('console-message', (_e2, l, m) => { if (l >= 2) log('[console]', m.slice(0, 400)); });
   w.webContents.once('did-finish-load', () => go(w).catch((e) => log('FAIL', String(e && e.stack || e))).then(() => app.exit(0))); });
 setTimeout(() => { log('TIMEOUT'); app.exit(3); }, (+process.env.T_SECS || 110) * 1000);
