@@ -2,8 +2,9 @@
 
 更新：2026-12-27，v856。舊的入口索引（2026-12-22，r770）在 git 歷史裡。
 
-## 0. 最新狀態（v857，與下文衝突時以本節為準）
+## 0. 最新狀態（v858，與下文衝突時以本節為準）
 
+**v858 已發布**（來源 2dfaadd42..1237233fb、建置 55f76aa91、patch 4d8bc7f73，manifest.v2 858、123 檔 md5 bad 0，notes：Wine快取顯示剩餘會降到0、批次載入有界收斂、同入口去重減淘汰抖動、錄製含快取佇列、D3D貼圖LRU、終端機狀態保存）：(1) 標題「載入快取中 N 條」原為累計駐留 map.size 非剩餘，改剩餘/選入；preload 選入上限 64MB、loadMany 一批一 transaction、撞預算放棄背景佇列收斂、冷淘汰判定含 totalBytes；(2) churn：programBytes 100MB（含全部 DLL+shim 灌水）、puts 48744/evicted 40914，wasm bytes 預算改 programBytes*2（編譯量以 scanBytes 計）、同 entry 只留一份去重 baseline/optimizing；(3) 錄製原無 tcache 佇列，新增每秒快取剩餘/put/preload/evict/jit/SMC 事件/頁/編譯欄；SMC 為 code bytes 比對非資料誤判，Storm blitter patch 變體由同 entry 去重有界；(4) D3D 貼圖快取 LRU 2048、want 正規化（8fps 主因客體 40%+進出 25%+畫圖 24%，光畫圖修不到 25fps）；(5) terminal 存在時不自動回收 renderer，保留 scrollback/cwd/history/色彩。未實機驗：標籤降到 0、D2 fps、錄製欄、terminal 保留。
 **v857 已發布**（來源 74c42eac8、建置 5dfd7aba8、patch d046ad2，manifest.v2 857、123 檔 md5 bad 0，notes：Wine編譯量以程式總量為界、快取熱批先載不再卡82秒、忙碌進度顯示已編/總量、魔法少年影子shim rev25真正嵌入）：(1) 編譯有界：progBytes 分母（主程式+DLL+shim）、標籤已編/總量與超量揭露、idleGrace 6s 去抖、busyMs 本段；(2) tcache 總量≤程式總量、metadata-first 熱批16MB先行、背景分批、寫入批次化；(3) 同步編譯預算6ms/33ms、容量部分淘汰取代8192全清黑名單、tcache mod 回寫；(4) 影子：v856 未嵌入 ddraw.dll，rev25 已嵌入+防再犯測試。未竟：vendor-assets shim rev25 發布被 execution-risk 擋（遠端清單仍 rev24，內嵌 rev25）；實機驗證 FT 影子單團、D2 preload 秒數/fps、閒置忙碌訊息。TCACHE_VERSION 指紋變更，第一次冷編譯。
 
 **v856 已發布**（來源 `ba634f4e0`、建置 `c40094204`、patch `86b467210`，manifest／manifest.v2 856、123 檔 md5 全對，notes：魔法少年影子不再裂成兩團、標題列顯示編譯與預編進度、關遊戲後自動釋放記憶體）：(1) 影子：D3D6 legacy render state 定址模式映射（TEXTUREADDRESS／WRAPU／WRAPV 等），UV 跨貼圖邊界不再 wrap 裂成兩團；(2) 標題列顯示預編／編譯進度與就緒；(3) 關遊戲後自動釋放記憶體（renderer 回收）。推送路徑：HTTPS credential helper 經 msys sh 在 sandbox 被 Win32 error 5 擋下，改 SSH（Windows OpenSSH `C:\Windows\System32\OpenSSH\ssh.exe` + `git -c ssh.variant=simple`，GIT_SSH 指定）推 `git@github.com:sunneo/tw_stock_db.git`。未實機驗證：FT 影子單團、標題列進度、關遊戲後記憶體降至 ~200MB。
