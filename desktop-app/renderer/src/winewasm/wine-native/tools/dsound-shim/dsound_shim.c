@@ -88,14 +88,22 @@ static HANDLE pcm_open(void){
 static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){ /* stream arg = reserved word */
   if(!bytes || !pcm) return;
   HANDLE h=pcm_open(); if(!h) return;
+  /* One write per record (header+PCM contiguous): cooperative guest
+   * threads switch at host calls, so a header write followed by a PCM
+   * write let another buffer's record land in between and desync the
+   * host parser. Claiming the emit range before sending (emit_lead,
+   * advance_emit) makes a re-entrant poll/refill send the next span,
+   * never the same one twice -- no critical section, whose wait in
+   * cooperative threading starved the refill thread (v852 repeat). */
+  BYTE rec[20+2048]; /* small frame: no __chkstk in freestanding link */
   while(bytes){
-    DWORD chunk=bytes>65536?65536:bytes;
+    DWORD chunk=bytes>2048?2048:bytes;
     struct { char magic[4]; DWORD rate; WORD channels; WORD bits; DWORD bytes; DWORD reserved; } hdr;
     hdr.magic[0]='W'; hdr.magic[1]='A'; hdr.magic[2]='P'; hdr.magic[3]='1';
     hdr.rate=rate; hdr.channels=channels; hdr.bits=bits; hdr.bytes=chunk; hdr.reserved=stream;
+    memcpy_(rec,&hdr,sizeof(hdr)); memcpy_(rec+sizeof(hdr),pcm,chunk);
     struct { LONG Status; DWORD Information; } iosb;
-    if(NtWriteFile(h,NULL,NULL,NULL,&iosb,&hdr,sizeof(hdr),NULL,NULL)<0) break;
-    if(NtWriteFile(h,NULL,NULL,NULL,&iosb,pcm,chunk,NULL,NULL)<0) break;
+    if(NtWriteFile(h,NULL,NULL,NULL,&iosb,rec,sizeof(hdr)+chunk,NULL,NULL)<0) break;
     pcm+=chunk; bytes-=chunk;
   }
 }
@@ -120,8 +128,14 @@ typedef struct Buffer {
   int sent; /* PCM went out since the last end record */
   int cursorMode; /* refill-behind streaming: emit by play cursor, LEAD_MS ahead of it */
   int prefilled;  /* whole ring written while stopped */
+  int written;    /* anything written at all: a ring that is not has nothing worth sending */
   int guessed;    /* cursorMode assumed at Play, not yet confirmed by a refill */
-  DWORD emitAbs, fillEnd; /* cursorMode: next byte to emit (same base as abs_pos), end of the last refill (ring offset) */
+  DWORD emitAbs, fillAbs; /* cursorMode: next byte to emit, end of the sound written so far (both same base as abs_pos) */
+  int refills;    /* cursorMode: writes seen since Play */
+  int kind;       /* cursorMode: 0 not known yet, 1 stream (the guest polls the cursor or refills), 2 plain loop: the whole ring stays valid for ever */
+  int painted; DWORD paintAbs; /* paint order: end of the last painted (and sent) span, same base as abs_pos */
+  DWORD heldMs;   /* time the clock was stopped since the last refill, see hold_clock */
+  DWORD seenAbs;  /* furthest position the guest was told: the clock never goes back before it */
 } Buffer;
 typedef struct DS { void **vt; LONG ref; } DS;
 
@@ -234,14 +248,52 @@ static void send_ring(Buffer*b,DWORD off,DWORD remain){
  * good. If the guest stalled longer than the lead the page has already
  * played silence for that time: skip the same amount, stay in sync. */
 #define LEAD_MS 400
+#define HOLD_MS 2000
+/* A stalled guest stops refilling while the tick count goes on. Once the
+ * cursor passes the end of the written sound, the ring ahead of it is the
+ * previous lap: a real card replays it, and so did we (Diablo II title: a
+ * hitch, then the last moment of music again). Stop the clock at that end
+ * instead: the guest sees the cursor wait for it, refills, and the music
+ * goes on where it broke off. A guest that polls but never writes again
+ * is waiting for its last sound to end: let the clock go after HOLD_MS
+ * (silence, nothing stale is sent), or loop if it never refilled at all. */
+static void hold_clock(Buffer*b){
+  DWORD br,over,ms,to,el;
+  if(!b->playing || !b->cursorMode || b->kind!=1) return;
+  /* 10 ms short of the end: at the end itself "cursor == write position"
+   * reads as a full ring and the guest would write nothing */
+  br=byte_rate(b); if(!br) return;
+  /* never back: a guest writes "cursor minus last cursor" bytes, so one step
+   * backwards reads as almost a whole ring (and it writes past its own data) */
+  to=b->fillAbs-br/100; if((LONG)(b->seenAbs-to)>0) to=b->seenAbs;
+  over=abs_pos(b)-to; if((LONG)over<=0) return;
+  ms=(over/br)*1000+((over%br)*1000)/br;
+  el=GetTickCount()-b->startTick; if(ms>el) ms=el; /* never before the start */
+  b->startTick+=ms;
+  while(ms && (LONG)(abs_pos(b)-b->seenAbs)<0){ b->startTick--; ms--; } /* rounding */
+  b->startTick-=ms;
+  if(!ms) return;
+  if(b->heldMs && b->heldMs+ms>HOLD_MS){ if(!b->refills) b->kind=2; return; }
+  b->startTick+=ms; b->heldMs+=ms;
+}
+/* The guest wrote a part of the ring that ends at offset end. */
+static void refilled(Buffer*b,DWORD end){
+  DWORD p,d;
+  b->kind=1; hold_clock(b);
+  d=(end+b->size-b->fillAbs%b->size)%b->size;
+  b->fillAbs+=d; p=align_down(b,abs_pos(b));
+  if((LONG)(b->fillAbs-p)<=0 || (LONG)(b->fillAbs-p)>(LONG)b->size) b->fillAbs=p+(end+b->size-p%b->size)%b->size;
+  b->refills++; b->heldMs=0;
+}
 static void emit_lead(Buffer*b){
-  DWORD p=align_down(b,abs_pos(b)), lead=align_down(b,byte_rate(b)/1000*LEAD_MS), valid, n;
-  valid=(b->fillEnd+b->size-p%b->size)%b->size; if(!valid) valid=b->size;
+  DWORD p,lead=align_down(b,byte_rate(b)/1000*LEAD_MS), valid, n;
+  hold_clock(b); p=align_down(b,abs_pos(b));
+  valid=b->kind==1?b->fillAbs-p:b->size; if((LONG)valid<=0) return;
   if((LONG)(b->emitAbs-p)<0){ b->emitOverruns++; b->emitAbs=p; }
   if(lead>valid) lead=valid;
   if((LONG)(p+lead-b->emitAbs)<=0) return;
   n=p+lead-b->emitAbs;
-  send_ring(b,b->emitAbs%b->size,n); b->emitAbs+=n;
+  { DWORD at=b->emitAbs; b->emitAbs+=n; send_ring(b,at%b->size,n); } /* claim first: re-entrant emit sends the next span */
 }
 static int ring_has_sound(Buffer*b){
   const DWORD*w=(const DWORD*)b->data; DWORD i,n=b->size/4;
@@ -263,8 +315,7 @@ static void advance_emit(Buffer*b){
   DWORD advanced=(elapsed/1000)*br + ((elapsed%1000)*br)/1000;
   if(advanced>=b->size){ b->emitOverruns++; delta=align_down(b,b->size); }
   b->lastEmitTick=now;
-  send_ring(b,b->lastEmit,delta);
-  b->lastEmit=p;
+  { DWORD at=b->lastEmit; b->lastEmit=p; send_ring(b,at,delta); } /* claim first, as emit_lead */
 }
 
 /* ---- IDirectSoundBuffer ---- */
@@ -314,8 +365,9 @@ static HRESULT WINAPI buf_GetCaps(Buffer*b,DWORD*caps){
   return DS_OK;
 }
 static HRESULT WINAPI buf_GetCurrentPosition(Buffer*b,DWORD*play,DWORD*write){
-  if(b->cursorMode) advance_emit(b);
+  if(b->cursorMode){ if(!b->kind) b->kind=1; advance_emit(b); }
   DWORD p=cur_pos(b);
+  if(b->playing) b->seenAbs=abs_pos(b);
   if(play) *play=p;
   if(write){
     DWORD w=align_down(b,p+byte_rate(b)/10); /* write cursor ~100ms ahead */
@@ -373,15 +425,20 @@ static HRESULT WINAPI buf_Lock(Buffer*b,DWORD off,DWORD bytes,void**p1,DWORD*b1,
     DWORD p=align_down(b,cur_pos(b)%b->size);
     DWORD dist=(off+b->size-p)%b->size;
     if(!b->cursorMode && dist > b->size-b->size/4){
-      /* not seen at Play: send what was already played, then lead */
-      send_ring(b,b->lastEmit,(p+b->size-b->lastEmit)%b->size);
-      b->cursorMode=1; b->fillEnd=off; b->emitAbs=align_down(b,abs_pos(b));
+      /* not seen at Play: send what was already played, then lead. A guest
+       * that first painted ahead until the ring was full (Diablo II title
+       * music, 2.5 s) got all of that sent in paint order: go on from its
+       * end, not from the cursor, or those seconds are heard twice. */
+      DWORD a=align_down(b,abs_pos(b));
+      DWORD played=(p+b->size-b->lastEmit)%b->size, at=b->lastEmit;
+      b->cursorMode=1; b->emitAbs=(b->painted && (LONG)(b->paintAbs-a)>0)?b->paintAbs:a; b->refills=0; b->kind=0; b->fillAbs=b->written?a+(off+b->size-p)%b->size:a;
+      if(!b->painted && b->written) send_ring(b,at,played);
     }else if(b->guessed && dist < b->size/2){ /* paints ahead after all */
       b->cursorMode=0; b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
     }
     b->guessed=0;
   }
-  if(b->cursorMode) advance_emit(b);
+  if(b->cursorMode){ if(!b->kind) b->kind=1; advance_emit(b); }
   DWORD first=b->size-off; if(first>bytes) first=bytes;
   *p1=b->data+off; *b1=first;
   if(p2&&b2){
@@ -392,28 +449,31 @@ static HRESULT WINAPI buf_Lock(Buffer*b,DWORD off,DWORD bytes,void**p1,DWORD*b1,
 }
 static HRESULT WINAPI buf_Play(Buffer*b,DWORD r1,DWORD r2,DWORD flags){
   (void)r1;(void)r2;
+  DWORD p=cur_pos(b); /* clears playing when a one-shot sound has ended */
   int wasPlaying=b->playing;
-  DWORD p=cur_pos(b);
+  if(wasPlaying && b->looping && (flags&DSBPLAY_LOOPING)) return DS_OK; /* goes on; a new clock would not fit emitAbs */
   if(p>=b->size) p=0;
   b->playing=1; b->looping=(flags&DSBPLAY_LOOPING)!=0;
-  b->startTick=GetTickCount(); b->startPos=p; b->pos=p;
+  b->startTick=GetTickCount(); b->startPos=p; b->pos=p; b->seenAbs=p;
   if(!wasPlaying && !b->primary && !b->looping)
     { send_range(b,p,b->size-p); send_end(b,1); }
   if(b->looping && !wasPlaying){
     /* streaming: emit from where playback starts */
-    b->lastEmit=align_down(b,p); b->hasEmit=1; b->lastEmitTick=b->startTick;
+    b->lastEmit=align_down(b,p); b->hasEmit=1; b->lastEmitTick=b->startTick; b->painted=0;
     /* A ring filled with sound before Play is a refill-behind stream:
      * start it now instead of at the first refill. */
     if(!b->cursorMode && !b->primary && b->prefilled && ring_has_sound(b)) b->cursorMode=b->guessed=1;
-    if(b->cursorMode){ b->emitAbs=b->fillEnd=b->lastEmit; emit_lead(b); }
+    if(b->cursorMode){ b->emitAbs=b->lastEmit; b->fillAbs=b->lastEmit+b->size; b->refills=0; b->kind=0; b->heldMs=0; emit_lead(b); }
   }
   return DS_OK;
 }
 static HRESULT WINAPI buf_SetCurrentPosition(Buffer*b,DWORD p){
+  cur_pos(b); /* clears playing when a one-shot sound has ended */
   if(b->size) p%=b->size;
   p=align_down(b,p);
-  b->pos=p; b->startPos=p; b->startTick=GetTickCount(); b->lastEmit=p; b->lastEmitTick=b->startTick;
-  if(b->cursorMode && b->playing){ send_end(b,1); b->emitAbs=b->fillEnd=p; emit_lead(b); }
+  b->pos=p; b->startPos=p; b->seenAbs=p; b->startTick=GetTickCount(); b->lastEmit=p; b->lastEmitTick=b->startTick; b->painted=0;
+  if(b->cursorMode && b->playing){ send_end(b,1); b->emitAbs=p; b->fillAbs=p+b->size; b->refills=0; b->kind=0; b->heldMs=0; emit_lead(b); }
+  else if(b->playing && !b->looping && !b->primary){ send_end(b,1); send_range(b,p,b->size-p); send_end(b,1); } /* one-shot restarted while it sounds */
   return DS_OK;
 }
 static HRESULT WINAPI buf_SetFormat(Buffer*b,const BYTE*fmt){
@@ -430,6 +490,7 @@ static HRESULT WINAPI buf_Stop(Buffer*b){
   b->pos=cur_pos(b); b->playing=0; send_end(b,1); return DS_OK;
 }
 static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
+  if(b1+b2) b->written=1;
   if(b->playing && b->looping && !b->primary && b->size){
     /* Partial unlock = exactly the region the guest just painted
      * (WinQuake S_Update locks the painted span): emit it in order.
@@ -439,14 +500,15 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
      * unlock carries no paint span, so keep cursor-delta there. */
     DWORD painted=b1+b2;
     if(b->cursorMode){ /* sent by play cursor */
-      if(painted) b->fillEnd=((p2&&b2)?b2:(DWORD)((BYTE*)p1-b->data)+b1)%b->size;
+      if(painted) refilled(b,((p2&&b2)?b2:(DWORD)((BYTE*)p1-b->data)+b1)%b->size);
       emit_lead(b); return DS_OK;
     }
     if(painted && painted<b->size){
+      DWORD a=align_down(b,abs_pos(b)), p=a%b->size, end=((p2&&b2)?b2:(DWORD)((BYTE*)p1-b->data)+b1)%b->size;
+      b->painted=1; b->paintAbs=a+(end+b->size-p)%b->size;
+      b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
       if(p1&&b1) send_scaled(b,(const BYTE*)p1,b1);
       if(p2&&b2) send_scaled(b,(const BYTE*)p2,b2);
-      DWORD p=align_down(b,cur_pos(b)%b->size);
-      b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
       return DS_OK;
     }
     advance_emit(b);

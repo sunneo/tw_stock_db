@@ -11,7 +11,8 @@
   if (typeof module === 'object' && module.exports) module.exports = factory(); else root.FaWineRecord = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  var FPS = 30, MAX_BYTES = 1073741824, VIDEO_BPS = 5000000, AUDIO_BPS = 160000, SHOW_MS = 6000;
+  // 錄影分段全留記憶體：1 GiB 上限時連同存檔複製逼近 2 GB；512 MiB 約 13 分鐘（5.16 Mbps）
+  var FPS = 30, MAX_BYTES = 512 * 1024 * 1024, VIDEO_BPS = 5000000, AUDIO_BPS = 160000, SHOW_MS = 6000;
   var TYPES = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'];
   var FONT = '-apple-system,"SF Pro Text","Segoe UI","Microsoft JhengHei",sans-serif';
   var CSS = [
@@ -116,7 +117,7 @@
       try {
         draw(); var ms = c.captureStream(FPS); if (track) ms.addTrack(track); r = new Mr(ms, { mimeType: type, videoBitsPerSecond: VIDEO_BPS, audioBitsPerSecond: AUDIO_BPS });
         rec = { at: Date.now(), r: r, type: type, parts: [], bytes: 0, silent: !track, why: '' };
-        r.ondataavailable = function (e) { if (!rec || !e.data.size) return; rec.parts.push(e.data); rec.bytes += e.data.size; if (rec.bytes > MAX_BYTES) { rec.why = '已錄滿 1 GB，自動停止。'; stop(); } };
+        r.ondataavailable = function (e) { if (!rec || !e.data.size) return; rec.parts.push(e.data); rec.bytes += e.data.size; if (rec.bytes > MAX_BYTES) { rec.why = '已錄滿 512 MB，自動停止。'; stop(); } };
         r.onerror = function (e) { if (rec) { rec.why = '錄影中斷：' + String((e.error && e.error.message) || e.error || '不明原因') + '。'; stop(); } };
         r.start(1000);
       } catch (e) { rec = null; o.audio.close(); label(); tip('錄影開不起來：' + String((e && e.message) || e), true); return false; }
@@ -130,8 +131,9 @@
         var webm = /webm/.test(j.type), name = fileName(o.name, j.at, webm ? 'webm' : 'mp4'), type = webm ? 'video/webm' : 'video/mp4';
         if (!j.parts.length) throw new Error('沒有錄到任何畫面');
         // 只改開頭（檔頭），其餘不讀進記憶體。第一段可能只有幾十個位元組、檔頭不完整：從合起來的檔案切
-        var whole = new win.Blob(j.parts), cut = Math.min(4096, whole.size);
-        return (webm ? whole.slice(0, cut).arrayBuffer().then(function (b) { return [fixDuration(new Uint8Array(b), ms), whole.slice(cut)]; }) : Promise.resolve(j.parts)).then(function (parts) {
+        var whole = new win.Blob(j.parts), cut = Math.min(4096, whole.size), kept = j.parts;
+        j.parts = [];   // Blob 已持有分段，放掉陣列參照，存檔期間不留第二份
+        return (webm ? whole.slice(0, cut).arrayBuffer().then(function (b) { return [fixDuration(new Uint8Array(b), ms), whole.slice(cut)]; }) : Promise.resolve(kept)).then(function (parts) {
           return hand(new win.Blob(parts, { type: type }), name, j.silent ? '（沒有聲音）' : '', ms).then(function (r) { r.text = j.why + r.text; return r; });
         });
       }).catch(function (e) { rec = null; return { ok: false, text: '錄影沒有存成：' + String((e && e.message) || e) }; }).then(finish);
@@ -157,5 +159,5 @@
       state: function () { return { recording: !!rec, saving: saving, menu: !!pop, bytes: rec ? rec.bytes : 0 }; },
     };
   }
-  return { create: create, fixDuration: fixDuration, fit: fit, fileName: fileName };
+  return { create: create, fixDuration: fixDuration, fit: fit, fileName: fileName, MAX_BYTES: MAX_BYTES };
 });

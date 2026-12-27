@@ -8,4 +8,5 @@ assert.ok(Buffer.from(out).indexOf(Buffer.from('1654ae6b', 'hex')) === at + 11, 
 assert.strictEqual(R.fixDuration(out, 1), out, '已有長度就不動'); assert.strictEqual(R.fixDuration(all.slice(0, 60), 1).length, 60, '檔頭不完整就不動'); assert.strictEqual(R.fixDuration(new Uint8Array(50), 1).length, 50);
 assert.deepStrictEqual(R.fit(640, 480, 800, 600), [0, 0, 800, 600]); assert.deepStrictEqual(R.fit(640, 320, 640, 480), [0, 80, 640, 320]);
 assert.ok(/^a_b-\d{8}-\d{6}\.webm$/.test(R.fileName('a b.exe', Date.now(), 'webm')));
+assert.strictEqual(R.MAX_BYTES, 512 * 1024 * 1024, '錄影上限 512 MiB（分段全留記憶體）');
 console.log('record_ui.test.js OK');

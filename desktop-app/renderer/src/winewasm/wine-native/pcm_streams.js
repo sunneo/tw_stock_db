@@ -51,7 +51,10 @@ function createPcmStreams(o) {
       try {
         const t = now(), key = ev.stream || 0; let s = streams.get(key);
         if (ev.end) { if (s) { close(s); streams.delete(key); } return; }
-        if (!s) { s = { id: key ? 'wine-pcm-' + key : 'wine-pcm', opened: false, once: !!ev.once, endAt: 0, queuedSec: 0, startAt: t, converter: new Converter(), refused: false }; streams.set(key, s); }
+        if (!s) { s = { id: key ? 'wine-pcm-' + key : 'wine-pcm', opened: false, once: !!ev.once, endAt: 0, queuedSec: 0, startAt: t, converter: new Converter(), refused: false }; streams.set(key, s);
+          /* 沒有結束紀錄的舊墊片／被拒絕的一次性音效不會自己消失：條目只增不減。
+             沒開著、且尾音早已播完的在這裡清掉，上限約 64 條＋正在響的。 */
+          if (streams.size > 64) for (const [k, x] of streams) if (k !== key && !x.opened && x.endAt + 10000 < t) streams.delete(k); }
         if (s.refused && s.once) return;   // 這一次播放已經拒絕：後面的段落也不播，不要從中間冒出來
         const frameBytes = ev.channels * (ev.bits / 8), byteRate = ev.rate * frameBytes;
         let raw = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);

@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+const CURRENT_THREAD = 127648;   // wsrv.wasm 裡 current 全域的位址（unix_host.js、m0_run.js 也用它切換執行緒）
 const WASM = process.env.WSRV_WASM || path.join(os.tmpdir(), 'wsrv.wasm');
 const HOST_ROOT = process.env.WSRV_ROOT || os.tmpdir();
 const UID = 1000;
@@ -242,6 +243,21 @@ class Wsrv {
   // 即時輸入一到就全部交給伺服端。不能等客體來取：一直重畫的程式先看共用的佇列旗標，沒有新訊息就不送 get_message，最多隔 3 秒才問一次，
   // 等它來問的話，滑鼠、按鍵、關閉視窗都會晚到最多 3 秒。送進去之後旗標會變，客體下一次 PeekMessage 就會來取
   feedLive() { let n = 0; if (this.live) while (this.feedInput()) n++; return n; }
+  // 原生伺服端送出回覆後會 free(current->reply_data) 並清成 NULL（request.c send_reply）；我們不走那段。
+  // 只釋放記憶體不清欄位的話，執行緒結束時 cleanup_thread 會再釋放一次（可能是別人的區塊），所以找到欄位、清掉才釋放。
+  releaseReply(dp) {
+    const d = this.dv(), cur = d.getUint32(CURRENT_THREAD, true);
+    if (!cur) return;
+    let off = this.replyField;
+    if (off === undefined) {
+      for (let o = 0; o < 1024 && cur + o + 4 <= d.byteLength; o += 4) if (d.getUint32(cur + o, true) === dp) { off = this.replyField = o; break; }
+      if (off === undefined) return;
+    }
+    if (d.getUint32(cur + off, true) !== dp) return;   // 對不上就寧可漏掉
+    d.setUint32(cur + off, 0, true);
+    this.free(dp);
+  }
+
   call(reqCode, reqBytes, varBytes = null) {
     // §2.157：req/reply scratch 重用——舊版每請求 malloc 三塊且不 free（heap 一路長、
     // 還多一次零填 buf 配置複製）。單執行緒且 call 不重入時重用固定 scratch；
@@ -267,6 +283,7 @@ class Wsrv {
     const reply = this.bytes(repP, repSize);
     const dp = this.exp.wsrv_reply_data_ptr(), dn = this.exp.wsrv_reply_data_size();
     const replyVar = dn ? this.bytes(dp, dn) : new Uint8Array(0);
+    if (dn) this.releaseReply(dp);
     if (varP) this.free(varP);
     if (scratch) this.callBusy = false;
     return { status, reply, replyVar };

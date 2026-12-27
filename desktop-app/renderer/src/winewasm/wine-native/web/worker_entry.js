@@ -535,8 +535,8 @@ async function runConsole(msg, post) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
       tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined,
-        modPrecompile: msg.tcachePrecompile !== false, modPrecompileConcurrency: 16,   // 讓出改 MessageChannel 後每次只輪到一批回呼，併發 4 預編慢一倍（tools/yield_loop_test/tcache_bench.js）
-        modPrecompileMaxBytes: msg.tcachePrecompileBytes || 256 * 1024 * 1024,   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關
+        modPrecompile: msg.tcachePrecompile !== false, modPrecompileConcurrency: 8,   // 讓出改 MessageChannel 後每次只輪到一批回呼，併發 4 預編慢一倍（tools/yield_loop_test/tcache_bench.js）
+        modPrecompileMaxBytes: msg.tcachePrecompileBytes || 64 * 1024 * 1024,   // 256 MB 預算的 RSS 約 +384 MB，連同 512 MB 快取本體逼近 900 MB；64 MB 只預編目前遊戲最熱的模組   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關
         backend: createIndexedDbBackend({}) });   // §2.300 512MB/32768 預設＋以 exeName 整包淘汰
       let imp = 0;
       if (msg.tcacheImport) { try { imp = tcache.importBundle(msg.tcacheImport); } catch (e) { post({ type: 'stderr', text: 'TCACHE import rejected: ' + e.message + '\n' }); } }

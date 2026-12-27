@@ -110,7 +110,9 @@ function createTcache(opts = {}) {
   };
   function precompileMods() {
     if (!modPrecompileOn || typeof WebAssembly === 'undefined' || !WebAssembly.compile) return 0;
-    const rows = [...map.entries()].filter(([, e]) => !e.mod && !e._modPreQueued);
+    // 只預編目前 app（與無標籤的共用條目）：其他遊戲的模組預編了也用不到，
+    // 只占 RSS（預編 bytes 預算的約 1.5 倍）。它們留在後端，下次玩那款再預編。
+    const rows = [...map.entries()].filter(([, e]) => !e.mod && !e._modPreQueued && (!appId || !e.app || e.app === appId));
     rows.sort((a, b) => ((b[1].app === appId) - (a[1].app === appId)) || ((b[1].lastUsed || 0) - (a[1].lastUsed || 0)));
     let n = 0;
     for (const [key, ent] of rows) {

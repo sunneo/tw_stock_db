@@ -6,7 +6,8 @@ const { rangeCheck } = require('../opt_registry.js');
  * 參數區版面要和 tools/ddraw-shim/ddraw_shim.c 的 dev_tri_host 一致；演算法同該檔的 dev_tri_fast。 */
 const MAGIC = 0x46415253;   // 'SRAF'
 const FLAG_ADDR = 0x00f0119c;
-const PARAM_WORDS = 46;
+const PARAM_WORDS = 76;   // 0..45 單一三角形、46..71 整批、72..74 單一三角形的 iw（rhw）、75＝IW_MAGIC（舊轉接層沒填時 iw 當 1）
+const IW_MAGIC = 0x49415253;   // 'SRAI'
 const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
 const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
 /* 直接呈現（只有轉接層在 SYNC_FLAG_ADDR 自報 SYNC_MAGIC 時可用）：清除、表面搬移、呈現、丟棄。回 1＝宿主做完，0＝客體自己做 */
@@ -20,7 +21,7 @@ const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標�
 
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
 const BLENDX_MAGIC = 0x42415852, BLENDX_FLAG_ADDR = 0x00f011bc;   // 'RXAB'：混合欄位可以是 0x100｜來源係數<<4｜目的係數（D3DBLEND 1..10）
-const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
+const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射／邊框定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
 
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
 const T6 = new Uint8Array(64); for (let i = 0; i < 64; i++) T6[i] = (i * 255 / 63) | 0;
@@ -57,12 +58,15 @@ function setup(q) {   // q＝參數區的字組索引
 }
 
 /** 單一三角形（舊介面，int 0xfa eax=MAGIC）。 */
+const saneIw = (v) => (v > 0 && v < 1e30 ? v : 1);   // rhw 缺席／不合法（0、NaN）當 1：仿射，與舊行為相同
 function draw(buffer, base, paramPtr) {
   views(buffer, base); const q = paramPtr >>> 2; setup(q);
+  const hasIw = u32[q + 75] === IW_MAGIC;
   return tri(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23],
     f32[q + 24], f32[q + 25], f32[q + 26], u32[q + 27], f32[q + 28], f32[q + 29], i32[q + 43] & 0xFFFFFF,
     f32[q + 30], f32[q + 31], f32[q + 32], u32[q + 33], f32[q + 34], f32[q + 35], i32[q + 44] & 0xFFFFFF,
-    f32[q + 36], f32[q + 37], f32[q + 38], u32[q + 39], f32[q + 40], f32[q + 41], i32[q + 45] & 0xFFFFFF);
+    f32[q + 36], f32[q + 37], f32[q + 38], u32[q + 39], f32[q + 40], f32[q + 41], i32[q + 45] & 0xFFFFFF,
+    hasIw ? saneIw(f32[q + 72]) : 1, hasIw ? saneIw(f32[q + 73]) : 1, hasIw ? saneIw(f32[q + 74]) : 1);
 }
 
 /* 像素迴圈優先用 WebAssembly 向量核心（tools/raster-kernel）；不支援或記憶體不是 WebAssembly.Memory 時用下面的 tri()，兩者結果逐位元組相同 */
@@ -73,7 +77,11 @@ function useKernel(memory) {
   stats.kernel = !!kernel; return !!kernel;
 }
 
-function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv, bs, cx, cy, cz, cc, cu, cv, cs) {
+/* aiw/biw/ciw＝頂點 rhw（1/w）。屬性（顏色、鏡面、貼圖座標）照 D3D 做透視校正：內插 attr*iw 與 iw，逐像素相除；
+ * 三個 iw 相同時退回原本的定點仿射（逐位元組不變）。深度 z 是螢幕空間量，維持線性內插。 */
+function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv, bs, cx, cy, cz, cc, cu, cv, cs, aiw, biw, ciw) {
+  aiw = saneIw(aiw); biw = saneIw(biw); ciw = saneIw(ciw);
+  const persp = !(aiw === biw && biw === ciw) && (g_kind && (g_usetex || g_amode) || ac !== bc || bc !== cc || (as | bs | cs) !== 0);
   const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
   if (!area) return 0;
   const B0 = (by - cy) / area, B1 = (cy - ay) / area, B2 = -B0 - B1;
@@ -89,9 +97,20 @@ function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv,
   const br = (bc >>> 16) & 255, bg = (bc >>> 8) & 255, bb = bc & 255, ba = bc >>> 24;
   const c_r = (cc >>> 16) & 255, c_g = (cc >>> 8) & 255, c_b = cc & 255, c_a = cc >>> 24;
   let dr = 0, dg = 0, db = 0, da = 0, dsr = 0, dsg = 0, dsb = 0, dU = 0, dV = 0, dz = 0;
-  if (!flat) { dr = D(ar, br, c_r); dg = D(ag, bg, c_g); db = D(ab, bb, c_b); da = D(aa, ba, c_a); }
-  if (hasSp) { dsr = D(as >> 16, bs >> 16, cs >> 16); dsg = D((as >> 8) & 255, (bs >> 8) & 255, (cs >> 8) & 255); dsb = D(as & 255, bs & 255, cs & 255); }
-  if (kind) { dU = ((B0 * (au - cu) + B1 * (bu - cu)) * tw * F) | 0; dV = ((B0 * (av - cv) + B1 * (bv - cv)) * th * F) | 0; }
+  // 透視：分子（attr*iw）與分母（iw）的橫向增量（浮點，逐像素相除；與 raster_kernel.c 同算式同順序）
+  const G = (qa, qb, qc) => B0 * (qa - qc) + B1 * (qb - qc);
+  let dden = 0, dnr = 0, dng = 0, dnb = 0, dna = 0, dnsr = 0, dnsg = 0, dnsb = 0, dnU = 0, dnV = 0;
+  const twF = tw * F, thF = th * F;
+  if (persp) {
+    dden = G(aiw, biw, ciw);
+    if (!flat) { dnr = G(ar * aiw, br * biw, c_r * ciw); dng = G(ag * aiw, bg * biw, c_g * ciw); dnb = G(ab * aiw, bb * biw, c_b * ciw); dna = G(aa * aiw, ba * biw, c_a * ciw); }
+    if (hasSp) { dnsr = G((as >> 16) * aiw, (bs >> 16) * biw, (cs >> 16) * ciw); dnsg = G(((as >> 8) & 255) * aiw, ((bs >> 8) & 255) * biw, ((cs >> 8) & 255) * ciw); dnsb = G((as & 255) * aiw, (bs & 255) * biw, (cs & 255) * ciw); }
+    if (kind) { dnU = G(au * aiw, bu * biw, cu * ciw); dnV = G(av * aiw, bv * biw, cv * ciw); }
+  } else {
+    if (!flat) { dr = D(ar, br, c_r); dg = D(ag, bg, c_g); db = D(ab, bb, c_b); da = D(aa, ba, c_a); }
+    if (hasSp) { dsr = D(as >> 16, bs >> 16, cs >> 16); dsg = D((as >> 8) & 255, (bs >> 8) & 255, (cs >> 8) & 255); dsb = D(as & 255, bs & 255, cs & 255); }
+    if (kind) { dU = ((B0 * (au - cu) + B1 * (bu - cu)) * tw * F) | 0; dV = ((B0 * (av - cv) + B1 * (bv - cv)) * th * F) | 0; }
+  }
   if (zp) dz = B0 * (az - cz) + B1 * (bz - cz);
   for (let y = y0; y < y1; y++) {
     const py = y + 0.5;
@@ -115,16 +134,30 @@ function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv,
       cr = (((w0 * ar + w1 * br + w2 * c_r) * F) | 0) + 32; cg = (((w0 * ag + w1 * bg + w2 * c_g) * F) | 0) + 32;
       cb = (((w0 * ab + w1 * bb + w2 * c_b) * F) | 0) + 32; ca = (((w0 * aa + w1 * ba + w2 * c_a) * F) | 0) + 32;
     }
-    if (hasSp) {
+    if (hasSp && !persp) {
       sr = (((w0 * (as >> 16) + w1 * (bs >> 16) + w2 * (cs >> 16)) * F) | 0) + 32;
       sg = (((w0 * ((as >> 8) & 255) + w1 * ((bs >> 8) & 255) + w2 * ((cs >> 8) & 255)) * F) | 0) + 32;
       sb = (((w0 * (as & 255) + w1 * (bs & 255) + w2 * (cs & 255)) * F) | 0) + 32;
     }
-    if (kind) { U = ((w0 * au + w1 * bu + w2 * cu) * tw * F) | 0; V = ((w0 * av + w1 * bv + w2 * cv) * th * F) | 0; }
+    if (kind && !persp) { U = ((w0 * au + w1 * bu + w2 * cu) * tw * F) | 0; V = ((w0 * av + w1 * bv + w2 * cv) * th * F) | 0; }
+    let den = 0, nr = 0, ng = 0, nb = 0, na = 0, nsr = 0, nsg = 0, nsb = 0, nU = 0, nV = 0;
+    if (persp) {
+      den = w0 * aiw + w1 * biw + w2 * ciw;
+      if (!flat) { nr = w0 * (ar * aiw) + w1 * (br * biw) + w2 * (c_r * ciw); ng = w0 * (ag * aiw) + w1 * (bg * biw) + w2 * (c_g * ciw); nb = w0 * (ab * aiw) + w1 * (bb * biw) + w2 * (c_b * ciw); na = w0 * (aa * aiw) + w1 * (ba * biw) + w2 * (c_a * ciw); }
+      if (hasSp) { nsr = w0 * ((as >> 16) * aiw) + w1 * ((bs >> 16) * biw) + w2 * ((cs >> 16) * ciw); nsg = w0 * (((as >> 8) & 255) * aiw) + w1 * (((bs >> 8) & 255) * biw) + w2 * (((cs >> 8) & 255) * ciw); nsb = w0 * ((as & 255) * aiw) + w1 * ((bs & 255) * biw) + w2 * ((cs & 255) * ciw); }
+      if (kind) { nU = w0 * (au * aiw) + w1 * (bu * biw) + w2 * (cu * ciw); nV = w0 * (av * aiw) + w1 * (bv * biw) + w2 * (cv * ciw); }
+    }
     if (zp) z = w0 * az + w1 * bz + w2 * cz;
     const row = fb + y * pitch;
     let zi = (zp >>> 2) + y * sw + xs;
-    for (let x = xs; x <= xe; x++, cr += dr, cg += dg, cb += db, ca += da, sr += dsr, sg += dsg, sb += dsb, U += dU, V += dV, z += dz, zi++) {
+    for (let x = xs; x <= xe; x++, cr += dr, cg += dg, cb += db, ca += da, sr += dsr, sg += dsg, sb += dsb, U += dU, V += dV, z += dz, zi++,
+        den += dden, nr += dnr, ng += dng, nb += dnb, na += dna, nsr += dnsr, nsg += dnsg, nsb += dnsb, nU += dnU, nV += dnV) {
+      if (persp) {
+        const inv = 1 / den;
+        if (!flat) { cr = ((nr * inv) * F) | 0; cr += 32; cg = ((ng * inv) * F) | 0; cg += 32; cb = ((nb * inv) * F) | 0; cb += 32; ca = ((na * inv) * F) | 0; ca += 32; }
+        if (hasSp) { sr = ((nsr * inv) * F) | 0; sr += 32; sg = ((nsg * inv) * F) | 0; sg += 32; sb = ((nsb * inv) * F) | 0; sb += 32; }
+        if (kind) { U = ((nU * inv) * twF) | 0; V = ((nV * inv) * thF) | 0; }
+      }
       let r = clamp255(cr), g = clamp255(cg), b = clamp255(cb), al = clamp255(ca);
       if (usetex) {
         let t = -1;
@@ -222,17 +255,17 @@ function prepare(buffer, base, paramPtr) {
   // 有索引時先找最大值：頂點只轉換一次（索引可能超過宣告的個數，照客體原本的行為不擋）
   let nmax = n;
   if (ip) { nmax = 0; for (let i = 0; i < n; i++) { const k = u16[ip + i]; if (k >= nmax) nmax = k + 1; } }
-  if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 5); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); }
+  if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 6); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); }   // VX 每頂點 x y z u v iw
   if (!tl) loadXform(q + 58, u32[q + 69], u32[q + 70], u32[q + 71]);
-  for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 5) {
-    if (tl) { VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VO[i] = f32[p + 3] < 0 ? 0 : 1; }
-    else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VO[i] = 1; } else VO[i] = 0;
+  for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
+    if (tl) { VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VX[o + 5] = saneIw(f32[p + 3]); VO[i] = f32[p + 3] < 0 ? 0 : 1; }
+    else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VX[o + 5] = saneIw(ow); VO[i] = 1; } else VO[i] = 0;
     VC[i] = co >= 0 ? u32[p + (co >> 2)] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + (so >> 2)] & 0xFFFFFF : 0;
     if (to >= 0) { VX[o + 3] = f32[p + (to >> 2)]; VX[o + 4] = f32[p + (to >> 2) + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
   }
   if (g_kind) for (let i = 0; i < n; i++) {
     const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
-    const u = VX[k * 5 + 3] * g_tw, v = VX[k * 5 + 4] * g_th;
+    const u = VX[k * 6 + 3] * g_tw, v = VX[k * 6 + 4] * g_th;
     if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return -1;
   }
   if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
@@ -242,7 +275,7 @@ function prepare(buffer, base, paramPtr) {
     if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
     if (ip) { a = u16[ip + a]; b = u16[ip + b]; c = u16[ip + c]; }
     if (!(VO[a] & VO[b] & VO[c])) continue;
-    const A = a * 5, B = b * 5, C = c * 5, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
+    const A = a * 6, B = b * 6, C = c * 6, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
     const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (!area || area !== area || (cull === 3 && area < 0) || (cull === 2 && area > 0)) continue;
     const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(g_sw, Math.trunc(Math.max(ax, bx, cx)) + 1);
@@ -259,11 +292,11 @@ function batch(buffer, base, paramPtr) {
   let px = 0;
   for (let t = 0; t < nt; t++) {
     const a = TI[t * 3], b = TI[t * 3 + 1], c = TI[t * 3 + 2], x0 = TB[t * 4], x1 = TB[t * 4 + 1], y0 = TB[t * 4 + 2], y1 = TB[t * 4 + 3];
-    const A = a * 5, B = b * 5, C = c * 5, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
+    const A = a * 6, B = b * 6, C = c * 6, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
     if (kernel && g_blend < 256) { px += kernel(paramPtr, x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
-      bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]); continue; }
+      bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c], VX[A + 5], VX[B + 5], VX[C + 5]); continue; }
     px += tri(x0, x1, y0, y1, ax, ay, VX[A + 2], VC[a], VX[A + 3], VX[A + 4], VS[a],
-      bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c]);
+      bx, by, VX[B + 2], VC[b], VX[B + 3], VX[B + 4], VS[b], cx, cy, VX[C + 2], VC[c], VX[C + 3], VX[C + 4], VS[c], VX[A + 5], VX[B + 5], VX[C + 5]);
   }
   return px;
 }
@@ -275,11 +308,12 @@ function collect(buffer, base, paramPtr, single) {
     const nt = prepare(buffer, base, paramPtr);
     if (nt < 0) return null;
     let nv = 0; for (let i = 0; i < nt * 3; i++) if (TI[i] >= nv) nv = TI[i] + 1;
-    return { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };
+    return { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };   // vx 每頂點 6 個：x y z u v iw
   }
   setup(q);
-  const vx = new Float32Array(15), vc = new Uint32Array(3), vs = new Uint32Array(3);
-  for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5]], i * 5); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
+  const vx = new Float32Array(18), vc = new Uint32Array(3), vs = new Uint32Array(3);
+  const hasIw = u32[q + 75] === IW_MAGIC;
+  for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5], hasIw ? saneIw(f32[q + 72 + i]) : 1], i * 6); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
   return { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs };
 }
 
@@ -370,7 +404,10 @@ function command(op, buffer, base, ptr) {
   /* 呈現：要有人接手把畫布放到畫面上（globalThis.__wineRasterPresent），否則讓客體照原路呈現 */
   const show = globalThis.__wineRasterPresent;
   if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
-  if (!gpu.presentSurface(buffer, base, u(0), u(10))) { show(null); return 0; }
+  /* 帶現在的尺寸去認表面：同位址的舊尺寸（切解析度前）不可呈現。認不到就先把顯示卡內容
+   * 同步回客體這段範圍，客體自己呈現才不會拿到舊畫面。 */
+  if (!gpu.presentSurface(buffer, base, u(0), u(10), { w: p[1], h: p[2], pitch: p[3], bpp: p[4] })) {
+    gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); show(null); return 0; }
   stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8], hwnd: u(9) });
   return 1;
 }

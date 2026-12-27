@@ -10,8 +10,8 @@ static unsigned long dump_call(unsigned long*p);
 #define RASTER_CALL(p) dump_call(p)
 #include "ddraw_shim.c"
 typedef struct _FILE FILE; FILE*fopen(const char*,const char*); unsigned long long fwrite(const void*,unsigned long long,unsigned long long,FILE*); int fclose(FILE*);
-static DWORD g_dump[46]; static int g_dumped;
-static unsigned long dump_call(unsigned long*p){ int i; for(i=0;i<46;i++)g_dump[i]=p[i]; g_dumped=1; return 0; }
+static DWORD g_dump[76]; static int g_dumped;
+static unsigned long dump_call(unsigned long*p){ int i; for(i=0;i<76;i++)g_dump[i]=p[i]; g_dumped=1; return 0; }
 int printf(const char*,...);
 static DWORD seed=12345;
 static DWORD rnd(DWORD n){ seed=seed*1103515245u+12345u; return (seed>>8)%n; }
@@ -39,11 +39,11 @@ int main(int argc,char**argv){
     if(it%4==1){ d.tss[0][1]=2+rnd(2); d.tss[0][2]=rnd(3); d.tss[0][3]=rnd(3); }
     d.tss[0][4]=rnd(5); if(d.tss[0][4]==3)d.tss[0][4]=2; d.tss[0][5]=2; d.tss[0][6]=1;
     if(it%4==1){ d.tss[0][4]=rnd(5); d.tss[0][5]=rnd(3); d.tss[0][6]=rnd(3); }
-    d.tss[0][12]=rnd(2)?1:3; d.tss[0][16]=d.tss[0][17]=rnd(2)?2:1;
+    d.tss[0][12]=1+rnd(5); d.tss[0][15]=rnd(65536)|(rnd(65536)<<16); /* WRAP/MIRROR/CLAMP/BORDER/MIRRORONCE＋邊框色 */ d.tss[0][16]=d.tss[0][17]=rnd(2)?2:1;
     if(rnd(2)){ d.rs[27]=1; k=rnd(4); d.rs[19]=(k==0||k==3)?5:2; d.rs[20]=k==0?6:k==2?1:2; }
     if(rnd(3)==0){ d.rs[7]=1; d.rs[23]=rnd(2)?4:2; d.zw=64; d.zh=64; }
     for(i=0;i<3;i++){ RVtx*q=&v[i]; BYTE*z=(BYTE*)q; int j; for(j=0;j<(int)sizeof(*q);j++)z[j]=0;
-      q->ok=1; q->x=rf(-20,84); q->y=rf(-20,84); q->z=rf(0,1); q->c=rnd(65536)|(rnd(65536)<<16);
+      q->ok=1; q->x=rf(-20,84); q->y=rf(-20,84); q->z=rf(0,1); q->iw=rf(0.02f,2.0f); q->c=rnd(65536)|(rnd(65536)<<16);
       if(rnd(4)==0)q->c|=0xFF000000u; q->tu[0]=rf(-1,2); q->tv[0]=rf(-1,2); q->ff=1;
       if(it%3==0)q->sp=(rnd(65536)|(rnd(256)<<16))&0x00FFFFFF; }
     area=(v[1].x-v[0].x)*(v[2].y-v[0].y)-(v[1].y-v[0].y)*(v[2].x-v[0].x);
@@ -60,7 +60,7 @@ int main(int argc,char**argv){
       for(i=0;i<64*64*4;i++)fb2[i]=fb0[i]; for(i=0;i<64*64;i++)zb2[i]=zb0[i];
       s.pixels=fb2; d.zbuf=zb2; g_fast_off=1; dev_tri_raw(&d,&s,v[0],v[1],v[2]); g_fast_off=0;
       g_flag=RASTER_MAGIC; g_dumped=0; s.pixels=fb0; d.zbuf=zb0; dev_tri_raw(&d,&s,v[0],v[1],v[2]); g_flag=0;
-      if(g_dumped){ fwrite(g_dump,4,46,df); fwrite(tex,1,sizeof(tex),df); fwrite(zb0,4,64*64,df); fwrite(fb0,1,sizeof(fb0),df); fwrite(fb2,1,sizeof(fb2),df); fwrite(zb2,4,64*64,df); ndump++; } }
+      if(g_dumped){ fwrite(g_dump,4,76,df); fwrite(tex,1,sizeof(tex),df); fwrite(zb0,4,64*64,df); fwrite(fb0,1,sizeof(fb0),df); fwrite(fb2,1,sizeof(fb2),df); fwrite(zb2,4,64*64,df); ndump++; } }
     for(i=0;i<64*64;i++){ int ch; DWORD a,b;
       if(bpp==16){ a=((WORD*)fb[0])[i]; b=((WORD*)fb[1])[i];
         { int e1=(int)(a>>11)-(int)(b>>11),e2=(int)((a>>5)&63)-(int)((b>>5)&63),e3=(int)(a&31)-(int)(b&31);

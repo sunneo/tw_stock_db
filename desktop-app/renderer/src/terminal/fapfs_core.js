@@ -113,7 +113,7 @@
                     else {
                         this.stats.blockMisses++; this.stats.readCalls++; const r = this.be.read(n.p, b * BLOCK, Math.min((b + 1) * BLOCK, st.size));
                         if (idOf(r) !== id) { st = { kind: 'file', size: r.size, mtime: r.mtime }; this.statCache.set(n.p, st); this.blocks.forEach((_, k) => { if (k.startsWith(n.p + '|')) this.blocks.delete(k); }); want = Math.min(end, st.size); changed = true; break; } // 外部改過：重讀
-                        blk = r.bytes; this.blocks.set(key, blk); if (this.blocks.size > this.maxBlocks) this.blocks.delete(this.blocks.keys().next().value);
+                        blk = r.bytes; this.blocks.set(key, blk); while (this.blocks.size > this.maxBlocks) this.blocks.delete(this.blocks.keys().next().value);   // LRU 上限（while：額度被調小時一次清到位）
                     }
                     const bs = b * BLOCK; const from = Math.max(start, bs), to = Math.min(want, bs + blk.length); if (to > from) { buffer.set(blk.subarray(from - bs, to - bs), from - start); filled = Math.max(filled, to - start); }
                 }

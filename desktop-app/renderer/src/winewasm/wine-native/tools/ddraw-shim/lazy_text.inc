@@ -85,11 +85,15 @@ static int txt_draw(Surface*s,HDC dc,int x,int y,const char*str,DWORD n){
 #ifdef LAZY_VERIFY /* 驗證版：快速路徑畫完讀回，和「同一張底圖上照原路寫字」整張比對，結果印到標準輸出 */
 static DWORD lv_n,lv_bad,lv_px,lv_slow;
 static int txt_draw_v(Surface*s,HDC dc,int x,int y,const char*str,DWORD n){
-  static HDC vd; static WORD*vb; static HANDLE vi; static DWORD vw,vh; DWORD sz=s->pitch*s->h,i,d=0; int r; HANDLE of;
-  if(!vd||vw!=s->w||vh!=s->h){ static BYTE bmi[52]; DWORD*b=(DWORD*)bmi; WORD*w=(WORD*)bmi; void*bits=NULL; vd=CreateCompatibleDC(NULL); b[0]=40; b[1]=s->w; b[2]=(DWORD)-(LONG)s->h; w[6]=1; w[7]=16; b[4]=3; b[10]=0xF800; b[11]=0x07E0; b[12]=0x1F; vi=CreateDIBSection(vd,bmi,0,&bits,NULL,0); SelectObject(vd,vi); vb=bits; vw=s->w; vh=s->h; }
-  gpu_sync(s); memcpy_(vb,s->pixels,sz); r=txt_draw(s,dc,x,y,str,n);
+  static HDC vd; static WORD*vb; static HANDLE vi; static DWORD vw,vh; DWORD i,d=0,y; int r; HANDLE of;
+  if(!vd||vw!=s->w||vh!=s->h){ static BYTE bmi[52]; DWORD*b=(DWORD*)bmi; WORD*w=(WORD*)bmi; void*bits=NULL;
+    if(vd){ DeleteDC(vd); DeleteObject(vi); vd=NULL; vb=NULL; vi=NULL; }
+    vd=CreateCompatibleDC(NULL); b[0]=40; b[1]=s->w; b[2]=(DWORD)-(LONG)s->h; w[6]=1; w[7]=16; b[4]=3; b[10]=0xF800; b[11]=0x07E0; b[12]=0x1F; vi=CreateDIBSection(vd,bmi,0,&bits,NULL,0); SelectObject(vd,vi); vb=bits; vw=s->w; vh=s->h; }
+  if(!vb)return 0;
+  /* 點陣區列寬是 w*2，表面 pitch 可能有填充：逐列複製，整塊複製會寫出點陣區 */
+  gpu_sync(s); for(y=0;y<s->h;y++)memcpy_((BYTE*)vb+y*s->w*2,s->pixels+y*s->pitch,s->w*2); r=txt_draw(s,dc,x,y,str,n);
   if(!r){ lv_slow++; } else { of=SelectObject(vd,p_GetCurrentObject(dc,6)); p_SetBkMode(vd,1); p_SetTextColor(vd,p_GetTextColor(dc)); p_ExtTextOutA(vd,x,y,0,NULL,str,n,NULL); SelectObject(vd,of);
-    gpu_sync(s); for(i=0;i<sz/2;i++)if(((WORD*)s->pixels)[i]!=vb[i])d++; lv_n++; if(d)lv_bad++; lv_px+=d; }
+    gpu_sync(s); for(y=0;y<s->h;y++)for(i=0;i<s->w;i++)if(((WORD*)(s->pixels+y*s->pitch))[i]!=vb[y*s->w+i])d++; lv_n++; if(d)lv_bad++; lv_px+=d; }
   if(((lv_n+lv_slow)&255)==1){ char b[80]; int k=0,j; DWORD v[4]={lv_n,lv_bad,lv_px,lv_slow},nw; b[k++]='L'; b[k++]='V'; for(j=0;j<4;j++){ char q[12]; int m=0; DWORD u=v[j]; b[k++]=' '; do{ q[m++]=(char)('0'+u%10); u/=10; }while(u); while(m)b[k++]=q[--m]; } b[k++]=10; WriteFile(GetStdHandle((DWORD)-11),b,k,&nw,0); }
   return r; }
 #define txt_draw txt_draw_v

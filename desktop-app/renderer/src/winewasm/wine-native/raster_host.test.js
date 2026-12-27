@@ -41,7 +41,7 @@ const { useKernel, draw, batch, pv, PARAM_WORDS } = require('./raster_host.js');
     for (let m = 0; m < 3; m++) for (let i = 0; i < 16; i++) F[MA / 4 + m * 16 + i] = (i % 5 === 0 ? 1 : 0) + (i < 12 && i % 4 < 3 ? rf(-0.2, 0.2) : 0);
     F[MA / 4 + 32 + 11] = 1; F[MA / 4 + 32 + 15] = 0.5; F[MA / 4 + 32 + 14] = -0.1;   // 投影：w＝z+0.5
     for (let i = 0; i < nv; i++) { const v = VA / 4 + i * 8;
-      F[v] = tl ? rf(-20, 84) : rf(-1.5, 1.5); F[v + 1] = tl ? rf(-20, 84) : rf(-1.5, 1.5); F[v + 2] = tl ? rf(0, 1) : rf(-0.8, 2); F[v + 3] = tl && rnd(8) === 0 ? -1 : 1;
+      F[v] = tl ? rf(-20, 84) : rf(-1.5, 1.5); F[v + 1] = tl ? rf(-20, 84) : rf(-1.5, 1.5); F[v + 2] = tl ? rf(0, 1) : rf(-0.8, 2); F[v + 3] = tl ? (rnd(8) === 0 ? -1 : rf(0.02, 2)) : 1;   // rhw 隨機：透視校正也要逐位元組相同
       U[v + co / 4] = (rnd(65536) << 16 | rnd(65536)) >>> 0; U[v + co / 4 + 1] = (rnd(65536) << 16 | rnd(65536)) >>> 0; F[v + 6] = rf(-1, 2); F[v + 7] = rf(-1, 2); }
     for (let i = 0; i < n; i++) W[IA / 2 + i] = rnd(nv);
     const st = [FBA, 64 * bpp / 8, bpp, rnd(2) ? ZA : 0, 4, rnd(2), rnd(4) ? TEXA : 0, 256, 4, 64, 64, rnd(2), rnd(2), rnd(2), 1, rnd(3), rnd(4), rnd(2), 40, 5];
@@ -55,7 +55,7 @@ const { useKernel, draw, batch, pv, PARAM_WORDS } = require('./raster_host.js');
     [MA, MA + 64, MA + 128].forEach((x, i) => { I[q + 69 + i] = x; });
     const before = B8.slice(ZA, FBA + 16384), params = B8.slice(PA, PA + 288);
     // 期望
-    const get = (k) => { if (idx) k = W[IA / 2 + k]; const v = VA / 4 + k * 8; const p = tl ? (F[v + 3] < 0 ? null : [F[v], F[v + 1], F[v + 2]]) : xf([F[v], F[v + 1], F[v + 2]]);
+    const get = (k) => { if (idx) k = W[IA / 2 + k]; const v = VA / 4 + k * 8; const p = tl ? (F[v + 3] < 0 ? null : [F[v], F[v + 1], F[v + 2], F[v + 3] > 0 ? F[v + 3] : 1]) : xf([F[v], F[v + 1], F[v + 2]]);
       return p && { p, c: U[v + co / 4], sp: so >= 0 ? U[v + so / 4] & 0xFFFFFF : 0, u: F[v + 6], w: F[v + 7] }; };
     let want = 0;
     for (let i = 0; i + 2 < n; i += type === 4 ? 3 : 1) {
@@ -68,6 +68,7 @@ const { useKernel, draw, batch, pv, PARAM_WORDS } = require('./raster_host.js');
       I[q + 22] = Math.max(0, Math.trunc(Math.min(...ys))); I[q + 23] = Math.min(64, Math.trunc(Math.max(...ys)) + 1);
       t.forEach((x, k) => { const o = q + 24 + k * 6; F[o] = x.p[0]; F[o + 1] = x.p[1]; F[o + 2] = x.p[2]; U[o + 3] = x.c; F[o + 4] = x.u; F[o + 5] = x.w; });
       const sp = t.map((x) => x.sp), keep = [I[q + 43], I[q + 44], I[q + 45]]; sp.forEach((x, k) => { I[q + 43 + k] = x; });
+      t.forEach((x, k) => { F[q + 72 + k] = x.p[3]; }); U[q + 75] = 0x49415253;   // iw 擴充字組
       want += draw(mem, 0, PA); keep.forEach((x, k) => { I[q + 43 + k] = x; });
     }
     const expect = B8.slice(ZA, FBA + 16384);

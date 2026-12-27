@@ -9,11 +9,15 @@
  * so the next missing method is visible from a sampler run.
  * No CRT: imports are kernel32/user32/gdi32 only (see build script).
  */
-typedef unsigned long DWORD; typedef unsigned short WORD; typedef unsigned char BYTE;
-typedef long LONG; typedef int BOOL; typedef void *HANDLE; typedef HANDLE HWND; typedef HANDLE HDC;
+typedef unsigned int DWORD; typedef unsigned short WORD; typedef unsigned char BYTE; /* PE32 上與 unsigned long 相同，寫死寬度讓宿主端測試也能編 */
+typedef int LONG; typedef int BOOL; typedef void *HANDLE; typedef HANDLE HWND; typedef HANDLE HDC;
 typedef long HRESULT; typedef unsigned int UINT;
+#ifndef WINAPI
 #define WINAPI __stdcall
+#endif
+#ifndef NULL
 #define NULL ((void*)0)
+#endif
 #define DD_OK 0
 #define DDERR_UNSUPPORTED ((HRESULT)0x80004001L)
 #define DDERR_INVALIDPARAMS ((HRESULT)0x80070057L)
@@ -23,6 +27,7 @@ typedef long HRESULT; typedef unsigned int UINT;
 #define DDERR_NOTAOVERLAYSURFACE ((HRESULT)0x88760244L)
 #define DDERR_NOTPAGELOCKED ((HRESULT)0x887602A8L)
 #define DDERR_VERTICALBLANKINPROGRESS ((HRESULT)0x88760219L)
+#define DDERR_OUTOFMEMORY ((HRESULT)0x8007000EL)
 __declspec(dllimport) void WINAPI Sleep(DWORD);
 #define DDSD_CAPS 0x1
 #define DDSD_HEIGHT 0x2
@@ -165,6 +170,7 @@ typedef struct Surface {
   void **gvt; /* IDirectDrawGammaControl 子物件：介面指標＝&gvt */
   void **tvt; /* IDirect3DTexture2 子物件：介面指標＝&tvt */
   int lockn; HDC cdc; HANDLE cdib, cold; /* cdc 非 0：pixels 就是 565 點陣區本身（GetDC 免複製） */
+  DWORD pixcap; /* pixels 可寫的位元組數（不含 guard）；改尺寸時據此決定要不要重配置，放在最後不動舊欄位位置 */
 } Surface;
 #ifndef HOST_CALL
 static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r):"a"(op),"b"(p):"memory","cc"); return r; }
@@ -231,13 +237,13 @@ static void surf_drop_dib(Surface*s,int keep){
   if(g_lazy==s)g_lazy=NULL;
   if(keep)gpu_sync(s);
   gpu_discard(s->pixels,s->pitch*s->h);
-  if(keep){ BYTE*p=alloc(s->pitch*s->h+surf_guard(s)); memcpy_(p,s->pixels,s->pitch*s->h+surf_guard(s)); s->pixels=p; }
-  else s->pixels=NULL;
+  if(keep){ BYTE*p=alloc(s->pitch*s->h+surf_guard(s)); memcpy_(p,s->pixels,s->pitch*s->h+surf_guard(s)); s->pixels=p; s->pixcap=s->pitch*s->h; }
+  else { s->pixels=NULL; s->pixcap=0; }
   RestoreDC(s->cdc,-1); SelectObject(s->cdc,s->cold); DeleteDC(s->cdc); DeleteObject(s->cdib);
   s->cdc=NULL; s->cdib=NULL; }
 static int surf_to_dib(Surface*s){
   static BYTE bmi[40+12]; DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi; void*bits=NULL; HDC dc; HANDLE dib;
-  if(s->bpp!=16||s->extmem||s->lockn||!s->w||!s->h)return 0;
+  if(s->bpp!=16||s->extmem||s->lockn||!s->w||!s->h||s->pitch!=s->w*2)return 0; /* pitch 有填充時點陣區列寬對不上，複製會越界 */
   memset_(bmi,0,sizeof(bmi));
   d[0]=40; d[1]=s->w; d[2]=(DWORD)(-(LONG)(s->h+(surf_guard(s)+s->pitch-1)/s->pitch)); w[6]=1; w[7]=16;
   d[4]=3 /* BI_BITFIELDS */; d[10]=0xF800; d[11]=0x07E0; d[12]=0x001F;
@@ -245,10 +251,63 @@ static int surf_to_dib(Surface*s){
   dib=CreateDIBSection(dc,bmi,0,&bits,NULL,0);
   if(!dib||!bits){ if(dib)DeleteObject(dib); DeleteDC(dc); return 0; }
   gpu_sync(s); gpu_discard(s->pixels,s->pitch*s->h);
-  memcpy_(bits,s->pixels,s->pitch*s->h+surf_guard(s)); free_(s->pixels); s->pixels=bits;
+  memcpy_(bits,s->pixels,s->pitch*s->h+surf_guard(s)); free_(s->pixels); s->pixels=bits; s->pixcap=s->pitch*s->h;
   s->cdc=dc; s->cdib=dib; s->cold=SelectObject(dc,dib);
   IntersectClipRect(dc,0,0,(int)s->w,(int)s->h); SaveDC(dc);
   return 1; }
+/* GetDC 的 32 位元點陣區是照舊尺寸建的；改尺寸前先丟掉，免得 ReleaseDC 照新尺寸讀寫舊點陣區 */
+static void surf_drop_dc(Surface*s){
+  if(s->dc){ SelectObject(s->dc,s->cold); DeleteDC(s->dc); s->dc=NULL; }
+  if(s->dib){ DeleteObject(s->dib); s->dib=NULL; }
+  s->dibbits=NULL; s->oldobj=NULL; }
+/* 改表面尺寸／pitch／記憶體。以前 SetSurfaceDesc 只改 w/h/pitch 不重配置：
+ * 640x480x16 放大到 800x600 需要 960000 位元組，舊緩衝加 256KB guard 只有 876544，
+ * 遊戲照新 pitch 寫就寫穿到相鄰的 heap（Fog 的記憶體池），幾次來回就當掉。
+ * 這裡保證 pixcap >= pitch*h：容量夠就原地保留指標（遊戲可能快取了 Lock 的指標），
+ * 不夠就重配置並逐列複製；呼叫端給新記憶體（ext）就換過去、舊的照 extmem 規則釋放。
+ * 主表面改尺寸時，附著的後緩衝若原本同尺寸就一起改，免得遊戲照新解析度畫進舊後緩衝。 */
+static HRESULT surf_resize(Surface*s,DWORD nw,DWORD nh,DWORD npitch,BYTE*ext,int has_ext){
+  DWORD bytes=s->bpp/8; if(!bytes)bytes=1;
+  if(!nw||!nh||nw>16384||nh>16384)return DDERR_INVALIDPARAMS;
+  if(has_ext&&!ext)return DDERR_INVALIDPARAMS;
+  if(npitch<nw*bytes)npitch=((nw*bytes)+3)&~3u;
+  if(npitch>0x10000000u/nh)return DDERR_INVALIDPARAMS;
+  { DWORD need=npitch*nh, ow=s->w, oh=s->h, opitch=s->pitch;
+    Surface*att=s->attached;
+    int follow=att&&att!=s&&att->w==ow&&att->h==oh&&att->bpp==s->bpp&&(nw!=ow||nh!=oh||npitch!=opitch);
+    if(has_ext&&ext==s->pixels&&s->cdc)has_ext=0; /* 指標是點陣區本身：照自己的緩衝改，內容逐列保留 */
+    if(s->pixcap<opitch*oh||s->pixcap>0x4000000u)s->pixcap=opitch*oh; /* 舊存檔的表面沒有 pixcap 欄位：不合理的值照舊尺寸算 */
+    if(nw==ow&&nh==oh&&npitch==opitch&&!has_ext&&need<=s->pixcap)return DD_OK;
+    gpu_sync(s); gpu_discard(s->pixels,opitch*oh);
+    surf_drop_dc(s);
+    if(has_ext&&ext!=s->pixels){
+      surf_drop_dib(s,0);
+      if(!s->extmem)free_(s->pixels);
+      s->pixels=ext; s->extmem=1; s->pixcap=need;
+    } else {
+      if(has_ext)s->pixcap=need; /* 同指標但呼叫端保證已放大到 need */
+      surf_drop_dib(s,1);
+      if(s->pixels&&need<=s->pixcap){
+        if(npitch!=opitch){ /* pitch 變了要逐列搬，指標不變 */
+          BYTE*tmp=alloc(need+surf_guard(s)); DWORD y,rows=oh<nh?oh:nh,row=opitch<npitch?opitch:npitch;
+          if(!tmp)return DDERR_OUTOFMEMORY;
+          memset_(tmp,0,need+surf_guard(s));
+          for(y=0;y<rows;y++)memcpy_(tmp+y*npitch,s->pixels+y*opitch,row);
+          memcpy_(s->pixels,tmp,need); free_(tmp);
+        }
+        if(has_ext)s->extmem=1;
+      } else {
+        BYTE*p=alloc(need+surf_guard(s)); DWORD y,rows=oh<nh?oh:nh,row=opitch<npitch?opitch:npitch;
+        if(!p)return DDERR_OUTOFMEMORY;
+        memset_(p,0,need+surf_guard(s));
+        if(s->pixels)for(y=0;y<rows;y++)memcpy_(p+y*npitch,s->pixels+y*opitch,row);
+        if(!s->extmem)free_(s->pixels);
+        s->pixels=p; s->extmem=0; s->pixcap=need;
+      }
+    }
+    s->w=nw; s->h=nh; s->pitch=npitch;
+    if(follow)surf_resize(att,nw,nh,npitch,NULL,0);
+    return DD_OK; } }
 #include "lazy_text.inc"
 
 typedef struct Clipper {
@@ -947,8 +1006,12 @@ static HRESULT WINAPI Surf_QI(void*self,const void*iid,void**out){
   ((Surface*)self)->ref++; *out=self; return DD_OK;}
 static DWORD WINAPI Surf_AddRef(void*self){Surface*s=self;return ++s->ref;}
 static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release ref=",s->ref-1);
-  if(--s->ref<=0){ if(g_dd&&g_dd->primary==s)g_dd->primary=0; if(dg_last_surf==s)dg_last_surf=0;
-    gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,0); if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
+  if(--s->ref<=0){ if(g_dd&&g_dd->primary==s)g_dd->primary=0;
+    if(g_dd&&g_dd->primary&&g_dd->primary->attached==s)g_dd->primary->attached=NULL;
+    if(dg_last_surf==s)dg_last_surf=0;
+    gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,0); surf_drop_dc(s);
+    if(s->attached){ Surface*att=s->attached; s->attached=NULL; Surf_Release(att); }
+    if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
 /* ---- IDirectDrawGammaControl：表只在換頁顯示時套用，不改表面內容 ---- */
 #define GAMMA_SURF(p) ((Surface*)((BYTE*)(p)-__builtin_offsetof(Surface,gvt)))
 static HRESULT WINAPI Gam_QI(void*self,const void*iid,void**out){return Surf_QI(GAMMA_SURF(self),iid,out);}
@@ -991,11 +1054,13 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
   if(flags&DDBLT_COLORFILL){
     DWORD color=fx?((DWORD*)fx)[20]:0; /* DDBLTFX.dwFillColor offset 80 */
     DWORD y; DWORD bytes=s->bpp/8;
-    DWORD x0=dst?dst->left:0,y0=dst?dst->top:0,x1=dst?dst->right:s->w,y1=dst?dst->bottom:s->h;
-    DWORD pat=color;
+    LONG lx0=dst?dst->left:0,ly0=dst?dst->top:0,lx1=dst?dst->right:(LONG)s->w,ly1=dst?dst->bottom:(LONG)s->h;
+    DWORD x0,y0,x1,y1,pat=color;
     if(bytes==1)pat=(color&0xFF)*0x01010101L;
     else if(bytes==2)pat=(color&0xFFFF)*0x00010001L;
-    if(x1>s->w)x1=s->w; if(y1>s->h)y1=s->h;
+    if(lx0<0)lx0=0; if(ly0<0)ly0=0; if(lx1>(LONG)s->w)lx1=s->w; if(ly1>(LONG)s->h)ly1=s->h;
+    if(lx1<=lx0||ly1<=ly0)return DD_OK;
+    x0=lx0;y0=ly0;x1=lx1;y1=ly1;
     dg_cmd_n[0]++; if(x1>x0&&y1>y0)dg_cmd_px[0]+=(x1-x0)*(y1-y0);
     if(!(bytes>1&&(s->caps&(DDSCAPS_PRIMARYSURFACE|DDSCAPS_BACKBUFFER|0x2000 /* 3DDEVICE */))&&x1>x0&&y1>y0
         &&gpu_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,color,x0,y0,x1,y1))){
@@ -1006,11 +1071,27 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
     return DD_OK;
   }
   if(!ss)return DDERR_INVALIDPARAMS;
-  DWORD sx=srcrect?srcrect->left:0, sy=srcrect?srcrect->top:0;
-  DWORD sw=srcrect?(srcrect->right-srcrect->left):ss->w;
-  DWORD sh=srcrect?(srcrect->bottom-srcrect->top):ss->h;
-  DWORD dx=dst?dst->left:0, dy=dst?dst->top:0;
-  DWORD dw=dst?(dst->right-dst->left):sw, dh=dst?(dst->bottom-dst->top):sh;
+  /* 座標先夾到合理範圍，後面的比例乘法才不會溢位 */
+  #define CLAMP_COORD(v) ((v)<-16384?-16384:((v)>16384?16384:(v)))
+  LONG lsx=srcrect?CLAMP_COORD(srcrect->left):0, lsy=srcrect?CLAMP_COORD(srcrect->top):0;
+  LONG lsw=srcrect?(CLAMP_COORD(srcrect->right)-lsx):(LONG)ss->w;
+  LONG lsh=srcrect?(CLAMP_COORD(srcrect->bottom)-lsy):(LONG)ss->h;
+  LONG ldx=dst?CLAMP_COORD(dst->left):0, ldy=dst?CLAMP_COORD(dst->top):0;
+  LONG ldw=dst?(CLAMP_COORD(dst->right)-ldx):lsw, ldh=dst?(CLAMP_COORD(dst->bottom)-ldy):lsh;
+  #undef CLAMP_COORD
+  /* 矩形可部分在畫面外（切解析度後貼圖還照舊座標畫）：先裁到來源與目的內，
+   * 負座標直接轉 DWORD 會變成天文數字，複製就寫到緩衝外。縮放時來源跟著比例裁。 */
+  if(lsw<=0||lsh<=0||ldw<=0||ldh<=0)return DD_OK;
+  if(ldx<0){ LONG c=lsw*(-ldx)/ldw; lsx+=c; lsw-=c; ldw+=ldx; ldx=0; }
+  if(ldy<0){ LONG c=lsh*(-ldy)/ldh; lsy+=c; lsh-=c; ldh+=ldy; ldy=0; }
+  if(ldx+ldw>(LONG)s->w){ LONG c=lsw*(ldx+ldw-(LONG)s->w)/ldw; lsw-=c; ldw=(LONG)s->w-ldx; }
+  if(ldy+ldh>(LONG)s->h){ LONG c=lsh*(ldy+ldh-(LONG)s->h)/ldh; lsh-=c; ldh=(LONG)s->h-ldy; }
+  if(lsx<0){ LONG c=ldw*(-lsx)/lsw; ldx+=c; ldw-=c; lsw+=lsx; lsx=0; }
+  if(lsy<0){ LONG c=ldh*(-lsy)/lsh; ldy+=c; ldh-=c; lsh+=lsy; lsy=0; }
+  if(lsx+lsw>(LONG)ss->w){ LONG c=ldw*(lsx+lsw-(LONG)ss->w)/lsw; ldw-=c; lsw=(LONG)ss->w-lsx; }
+  if(lsy+lsh>(LONG)ss->h){ LONG c=ldh*(lsy+lsh-(LONG)ss->h)/lsh; ldh-=c; lsh=(LONG)ss->h-lsy; }
+  if(lsw<=0||lsh<=0||ldw<=0||ldh<=0||ldx>=(LONG)s->w||ldy>=(LONG)s->h)return DD_OK;
+  DWORD sx=lsx, sy=lsy, sw=lsw, sh=lsh, dx=ldx, dy=ldy, dw=ldw, dh=ldh;
   DWORD bytes=s->bpp/8; if(bytes!=ss->bpp/8)return DDERR_UNSUPPORTED;
   DWORD x,y;
   /* DDBLT_KEYSRC=0x8000 / KEYDEST=0x4000: skip keyed pixels.
@@ -1057,9 +1138,9 @@ static HRESULT WINAPI Surf_BltFast(void*self,DWORD dx,DWORD dy,void*src,RECT_*sr
   RECT_ dst; Surface*ss=src;
   ring(3,(DWORD)__builtin_return_address(0),dx,dy,ss?ss->w:0,ss?ss->h:0,trans,
     srcrect?srcrect->left:0,srcrect?srcrect->top:0,srcrect?srcrect->right:0);
-  dst.left=dx;dst.top=dy;
-  dst.right=dx+(srcrect?srcrect->right-srcrect->left:ss->w);
-  dst.bottom=dy+(srcrect?srcrect->bottom-srcrect->top:ss->h);
+  dst.left=(LONG)dx;dst.top=(LONG)dy; /* 負座標以 DWORD 傳入，照有號數解讀讓 Blt 裁切 */
+  dst.right=dst.left+(srcrect?srcrect->right-srcrect->left:(LONG)ss->w);
+  dst.bottom=dst.top+(srcrect?srcrect->bottom-srcrect->top:(LONG)ss->h);
   return Surf_Blt(self,&dst,src,srcrect,(trans&1)?0x8000:0,NULL); /* DDBLTFAST_SRCCOLORKEY */
 }
 static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
@@ -1068,8 +1149,10 @@ static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
   dg_flip++; ring(6,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,back?back->w:0,0,0,0,0); logmsg("Surf_Flip\n");
   dg_cmd_n[3]++; dg_cmd_px[3]+=s->w*s->h;
   if(back&&back->pixels&&s->pixels&&!gpu_copy(back,s,0,0,0,0,s->w,s->h)){
-    DWORD n=s->pitch*s->h; if(back->pitch*back->h<n)n=back->pitch*back->h;
-    memcpy_(s->pixels,back->pixels,n);
+    /* 主表面與後緩衝尺寸／pitch 不同（切解析度中）時逐列複製，整塊複製會錯列 */
+    DWORD y,rows=s->h<back->h?s->h:back->h,row=s->pitch<back->pitch?s->pitch:back->pitch;
+    DWORD wb=(s->w<back->w?s->w:back->w)*(s->bpp/8); if(row>wb)row=wb;
+    for(y=0;y<rows;y++)memcpy_(s->pixels+y*s->pitch,back->pixels+y*back->pitch,row);
   }
   present(s); return DD_OK;
 }
@@ -1090,6 +1173,8 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
   if(lazy_begin(s,(DWORD)__builtin_return_address(0))){ dg_cmd_n[5]++; *out=s->cdc; return DD_OK; }
   gpu_sync(s);
   if(s->bpp==16&&!s->dc&&(s->cdc||surf_to_dib(s))){ dg_cmd_n[5]++; *out=s->cdc; return DD_OK; }
+  if(s->dc&&s->dibbits){ *out=s->dc; return DD_OK; } /* 重複 GetDC 不可漏掉舊點陣區又建新的 */
+  surf_drop_dc(s);
   static BYTE bmi[40+256*4]; memset_(bmi,0,sizeof(bmi));
   DWORD*d=(DWORD*)bmi; WORD*w=(WORD*)bmi;
   d[0]=40;d[1]=s->w;d[2]=(DWORD)(-(LONG)s->h);w[6]=1;w[7]=32;
@@ -1158,8 +1243,7 @@ static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
       for(x=0;x<s->w;x++){ DWORD px=row[x];
         dp[x]=(WORD)(((px>>8)&0xF800)|((px>>5)&0x07E0)|((px>>3)&0x001F)); } }
   }
-  if(s->dc){SelectObject(s->dc,s->oldobj);DeleteDC(s->dc);s->dc=NULL;}
-  if(s->dib){DeleteObject(s->dib);s->dib=NULL;}
+  surf_drop_dc(s); /* dibbits 一併清掉：留著舊指標，下次 ReleaseDC 會讀已釋放的點陣區 */
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
@@ -1240,10 +1324,16 @@ static HRESULT WINAPI Surf_GetDDInterface(void*self,void**out){
 /* DDSURFACEDESC2：[1] 旗標、[2] 高、[3] 寬、[4] 跨距、[9] 表面記憶體 */
 static HRESULT WINAPI Surf_SetSurfaceDesc(void*self,void*desc,DWORD f){
   Surface*s=self; DWORD*d=desc; DWORD fl; (void)f; if(!d)return DDERR_INVALIDPARAMS; fl=d[1];
-  if(fl&(0x2|0x4|0x8|0x800)){ gpu_sync(s); gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,1); }
-  if(fl&0x2)s->h=d[2]; if(fl&0x4)s->w=d[3]; if(fl&0x8)s->pitch=d[4];
-  if(fl&0x800){ if(!d[9])return DDERR_INVALIDPARAMS; if(!s->extmem)free_(s->pixels); s->pixels=(BYTE*)d[9]; s->extmem=1; }
-  s->uniq++; return DD_OK;}
+  if(!(fl&(DDSD_HEIGHT|DDSD_WIDTH|DDSD_PITCH|DDSD_LPSURFACE))){ s->uniq++; return DD_OK; }
+  { DWORD nw=(fl&DDSD_WIDTH)?d[3]:s->w, nh=(fl&DDSD_HEIGHT)?d[2]:s->h;
+    DWORD bytes=s->bpp/8; if(!bytes)bytes=1;
+    /* 只給新寬沒給 pitch：pitch 跟著寬走，留舊 pitch 會讓每列寫進下一列 */
+    DWORD npitch=(fl&DDSD_PITCH)?d[4]:((fl&DDSD_WIDTH)?(((nw*bytes)+3)&~3u):s->pitch);
+    HRESULT hr;
+    ring(25,(DWORD)__builtin_return_address(0),nw,nh,npitch,fl,s->caps,s->w,s->h,0);
+    hr=surf_resize(s,nw,nh,npitch,(fl&DDSD_LPSURFACE)?(BYTE*)d[9]:NULL,!!(fl&DDSD_LPSURFACE));
+    if(hr==DD_OK)s->uniq++;
+    return hr; } }
 static HRESULT WINAPI Surf_SetPrivateData(void*self,const void*tag,void*data,DWORD size,DWORD f){
   Surface*s=self;(void)f; if(!tag)return DDERR_INVALIDPARAMS;
   memcpy_(s->priv_tag,tag,16); s->priv_data=data; s->priv_size=size; return DD_OK;}
@@ -1291,7 +1381,7 @@ static void *surf_vt[]={
 /* ---- DirectDraw ---- */
 static void *tex2_vt[];
 static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
-  Surface*s=alloc(sizeof(Surface)); memset_(s,0,sizeof(*s));
+  Surface*s=alloc(sizeof(Surface)); if(!s)return NULL; memset_(s,0,sizeof(*s));
   s->vt=surf_vt; s->tvt=tex2_vt; s->gvt=gam_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
   /* pitch = row bytes (640 for 640x480x8). A/B 2026-12-18: pitch 768
    * (padded) and 640 both striped under 8bpp present; stripes were
@@ -1300,6 +1390,8 @@ static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   /* DIAG13: 256KB zeroed guard after pixels; present() histograms it
    * to detect writes past pitch*h (assumed-pitch overflow). */
   s->pixels=alloc(s->pitch*h+surf_guard(s));
+  if(!s->pixels){ free_(s); return NULL; }
+  s->pixcap=s->pitch*h;
   memset_(s->pixels,0,s->pitch*h+surf_guard(s));
   if(caps&(DDSCAPS_BACKBUFFER|DDSCAPS_PRIMARYSURFACE))surf_to_dib(s); /* 一開始就換好，指標終身不變 */
   return s;
@@ -1548,8 +1640,9 @@ static HRESULT WINAPI Dev_GetRenderTarget(void*self,void**out){Dev*d=self;
  * XYZ vertices go through world/view/projection + viewport (no
  * polygon clipping: a primitive with a behind-eye vertex is
  * skipped whole; no lighting -- diffuse or white). Stage-0
- * texture sampling + alpha test/blending below. Honest
- * limits: affine texcoords, strided draws count
+ * texture sampling + alpha test/blending below. Texcoords/
+ * colors are perspective-correct via vertex rhw (iw). Honest
+ * limits: strided draws count
  * only (VB draws rasterize). */
 static DWORD surf_color(Surface*s,DWORD argb){
   if(s->bpp==16){ DWORD r=(argb>>16)&255,g=(argb>>8)&255,b=argb&255;
@@ -1574,7 +1667,7 @@ static void surf_fill_rect(Surface*s,int x1,int y1,int x2,int y2,DWORD argb){
     if(s->bpp==32)fill_pat(p+x1*4,pat,(x2-x1)*4);
     else if(s->bpp==16)fill_pat(p+x1*2,pat,(x2-x1)*2);
     else fill_pat(p+x1,pat,x2-x1); } }
-typedef struct { float x,y,z,ff; DWORD c,sp; int ok; /* sp: 鏡面色（SPECULARENABLE 時加在貼圖結果上） */
+typedef struct { float x,y,z,ff,iw; DWORD c,sp; int ok; /* iw=rhw=1/w，透視校正用；<=0 當 1 */ /* sp: 鏡面色（SPECULARENABLE 時加在貼圖結果上） */
   float tu[8],tv[8]; /* per-stage texcoords */
   float cd[6]; } RVtx; /* cd: user clip-plane distances */
 /* ---- multi-stage texture blending (2026-12-22) ----
@@ -1608,7 +1701,8 @@ typedef struct { float x,y,z,ff; DWORD c,sp; int ok; /* sp: 鏡面色（SPECULAR
  * defaults TEXTURE/CURRENT are set at CreateDevice. */
 static int tex_floor(float f){ int i=(int)f; if(f<(float)i)i--; return i; }
 static float tex_addr(float u,DWORD mode){
-  if(mode==3){ if(u<0)return 0; if(u>1)return 1; return u; } /* CLAMP */
+  if(mode==3||mode==4){ if(u<0)return 0; if(u>1)return 1; return u; } /* CLAMP；BORDER 的界外由呼叫端回邊框色 */
+  if(mode==5){ if(u<0)u=-u; return u>1?1:u; }               /* MIRRORONCE：鏡射一次後夾住 */
   if(mode==2){ float t=u-2.0f*(float)tex_floor(u*0.5f);    /* MIRROR */
     return t>1.0f?2.0f-t:t; }
   return u-(float)tex_floor(u); }                            /* WRAP */
@@ -1636,6 +1730,7 @@ static DWORD dev_sample_tex(Dev*d,int stage,float u,float v){
   if(!t||!t->pixels||!t->w||!t->h)return 0xFFFFFFFF;
   au=d->tss[stage][13]?d->tss[stage][13]:d->tss[stage][12];
   av=d->tss[stage][14]?d->tss[stage][14]:d->tss[stage][12];
+  if((au==4&&(u<0||u>1))||(av==4&&(v<0||v>1)))return d->tss[stage][15]; /* BORDERCOLOR */
   u=tex_addr(u,au); v=tex_addr(v,av);
   if(d->tss[stage][16]==2||d->tss[stage][17]==2){ /* LINEAR: bilinear */
     float fx=u*(float)t->w-0.5f, fy=v*(float)t->h-0.5f;
@@ -1709,7 +1804,8 @@ static int fbits_fixed(DWORD v,int frac){
   r=(sh>=0)?(int)(m<<sh):(int)(m>>(-sh));
   return (v&0x80000000L)?-r:r; }
 static int tex_addr_fixed(int u,DWORD mode){ /* u in 1/65536 */
-  if(mode==3){ if(u<0)return 0; if(u>65535)return 65535; return u; }
+  if(mode==5){ if(u<0)u=-u; return u>65535?65535:u; }       /* MIRRORONCE */
+  if(mode==3||mode==4){ if(u<0)return 0; if(u>65535)return 65535; return u; }
   if(mode==2){ int t=u%131072; if(t<0)t+=131072;
     return t>65536?131072-t:t; }              /* MIRROR */
   u%=65536; if(u<0)u+=65536; return u; }      /* WRAP */
@@ -1724,6 +1820,7 @@ static DWORD dev_sample_tex_perturbed(Dev*d,int stage,float fu,float fv,
   av=d->tss[stage][14]?d->tss[stage][14]:d->tss[stage][12];
   { union{ float f; DWORD u; }cv; cv.f=fu; u=fbits_fixed(cv.u,16)+pdu;
     cv.f=fv; v=fbits_fixed(cv.u,16)+pdv; }
+  if((au==4&&(u<0||u>65536))||(av==4&&(v<0||v>65536)))return d->tss[stage][15];
   u=tex_addr_fixed(u,au); v=tex_addr_fixed(v,av);
   return surf_texel(t,u*(int)t->w/65536,v*(int)t->h/65536); }
 static DWORD dev_shade(Dev*d,DWORD diffuse,float*tu,float*tv){
@@ -2055,19 +2152,21 @@ static void dev_put(Dev*d,Surface*s,int x,int y,float z,DWORD argb,float ff){
  * plane (attributes interpolated), lines clip the segment,
  * points outside are dropped. XYZRHW (pre-transformed) vertices
  * bypass user clip planes in D3D, so their cd stays +1. */
+static float sane_iw(float v){ return (v>0.0f&&v<1e30f)?v:1.0f; }
 static RVtx rvtx_lerp(RVtx a,RVtx b,float t){
-  RVtx r; int i;
+  RVtx r; int i; float ai=sane_iw(a.iw),bi=sane_iw(b.iw),inv;
   r.x=a.x+(b.x-a.x)*t; r.y=a.y+(b.y-a.y)*t; r.z=a.z+(b.z-a.z)*t;
-  { int k; for(k=0;k<8;k++){ r.tu[k]=a.tu[k]+(b.tu[k]-a.tu[k])*t;
-      r.tv[k]=a.tv[k]+(b.tv[k]-a.tv[k])*t; } }
-  r.ff=a.ff+(b.ff-a.ff)*t; r.ok=1;
-  { DWORD al=(DWORD)(((a.c>>24)&255)+t*((int)((b.c>>24)&255)-(int)((a.c>>24)&255)));
-    DWORD rr=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
-    DWORD gg=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
-    DWORD bb=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
+  /* 屬性以 attr*iw 與 iw 分別內插再相除，裁切點才不會滑 */
+  r.iw=ai+(bi-ai)*t; inv=1.0f/r.iw;
+  { int k; for(k=0;k<8;k++){ r.tu[k]=(a.tu[k]*ai+(b.tu[k]*bi-a.tu[k]*ai)*t)*inv;
+      r.tv[k]=(a.tv[k]*ai+(b.tv[k]*bi-a.tv[k]*ai)*t)*inv; } }
+  r.ff=(a.ff*ai+(b.ff*bi-a.ff*ai)*t)*inv; r.ok=1;
+#define LERP_CH(C,SH) (DWORD)(((float)((C>>SH)&255)*ai+((float)((b.c>>SH)&255)*bi-(float)((C>>SH)&255)*ai)*t)*inv+0.5f)
+  { DWORD al=LERP_CH(a.c,24),rr=LERP_CH(a.c,16),gg=LERP_CH(a.c,8),bb=LERP_CH(a.c,0);
     r.c=(al<<24)|(rr<<16)|(gg<<8)|bb; }
-  { int sh; r.sp=0; for(sh=0;sh<24;sh+=8){ int va=(int)((a.sp>>sh)&255),vb=(int)((b.sp>>sh)&255);
-      r.sp|=(DWORD)((va+t*(vb-va))+0.5f)<<sh; } }
+#undef LERP_CH
+  { int sh; r.sp=0; for(sh=0;sh<24;sh+=8){ float va=(float)((a.sp>>sh)&255),vb=(float)((b.sp>>sh)&255);
+      r.sp|=(DWORD)((va*ai+(vb*bi-va*ai)*t)*inv+0.5f)<<sh; } }
   for(i=0;i<6;i++)r.cd[i]=a.cd[i]+(b.cd[i]-a.cd[i])*t;
   return r; }
 static int dev_clip_any(Dev*d){ return (d->rs[152]&0x3F)!=0; }
@@ -2100,7 +2199,8 @@ static int fx_clamp255(int v){ v>>=16; return v<0?0:v>255?255:v; }
 #ifndef RASTER_HOSTFLAG
 #define RASTER_HOSTFLAG (*(volatile DWORD*)0x00f0119c)
 #endif
-static DWORD g_rp[72]; /* 0..45 單一三角形；46..71 整批（dev_batch） */
+static DWORD g_rp[76]; /* 0..45 單一三角形；46..71 整批（dev_batch）；72..74 單一三角形 iw、75＝IW_MAGIC */
+#define IW_MAGIC 0x49415253u /* 'SRAI'：宿主看到才讀 72..74，舊轉接層沒填時 iw 當 1 */
 static int g_rsetup;   /* 1＝dev_tri_fast 只把狀態填進 g_rp，不畫 */
 /* 整批介面另設旗標：遇到不懂的舊宿主就走逐個三角形的舊路 */
 #define BATCH_MAGIC 0x42415253u
@@ -2165,7 +2265,7 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
         else if(t->am==0x8000&&t->rm==0x7C00&&t->gm==0x03E0&&t->bm==0x001F)kind=3;
         else FALL(9); }
       else FALL(9);
-      if(au==2||av==2)FALL(10);                            /* MIRROR */
+      if(au==2||av==2||au==4||av==4||au==5||av==5)FALL(10); /* MIRROR／BORDER／MIRRORONCE：快速路徑只做 WRAP／CLAMP，其餘走通用（正確） */
       clampu=(au==3); clampv=(av==3);
       if((!clampu&&(t->w&(t->w-1)))||(!clampv&&(t->h&(t->h-1))))FALL(11);
       um=(int)t->w-1; vm=(int)t->h-1;
@@ -2189,7 +2289,8 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     g_rp[42]=s->w; if(g_rsetup)return 1;
     g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1;
     for(i=0;i<3;i++){ float*f=(float*)&g_rp[24+i*6]; f[0]=q[i]->x; f[1]=q[i]->y; f[2]=q[i]->z; g_rp[24+i*6+3]=q[i]->c;
-      f[4]=q[i]->tu[0]; f[5]=q[i]->tv[0]; g_rp[43+i]=q[i]->sp; }
+      f[4]=q[i]->tu[0]; f[5]=q[i]->tv[0]; g_rp[43+i]=q[i]->sp; ((float*)g_rp)[72+i]=sane_iw(q[i]->iw); }
+    g_rp[75]=IW_MAGIC;
     r=RASTER_CALL(g_rp);
     d->px+=r; return 1; }
 #endif
@@ -2217,6 +2318,9 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     { float px=xs+0.5f, w0=A[0]+B[0]*px, w1=A[1]+B[1]*px, w2=1.0f-w0-w1;
       int cr,cg,cb,ca,dr,dg,db,da,U=0,V=0,dU=0,dV=0; float z=0,dz=0;
       int hasSp=(a->sp|b->sp|c->sp)!=0,sr=0,sg=0,sb=0,dsr=0,dsg=0,dsb=0;
+      float aiw=sane_iw(a->iw),biw=sane_iw(b->iw),ciw=sane_iw(c->iw);
+      int persp=!(aiw==biw&&biw==ciw)&&((kind&&(usetex||amode))||a->c!=b->c||b->c!=c->c||hasSp);
+      float den=0,dden=0,nr=0,ng=0,nb=0,na=0,dnr=0,dng=0,dnb=0,dna=0,nsr=0,nsg=0,nsb=0,dnsr=0,dnsg=0,dnsb=0,nU=0,nV=0,dnU=0,dnV=0;
       BYTE*row=s->pixels+y*s->pitch;
 #define FX_AT(va,vb,vc) (w0*(va)+w1*(vb)+w2*(vc))
 #define FX_DX(va,vb,vc) (B[0]*((va)-(vc))+B[1]*((vb)-(vc)))
@@ -2232,10 +2336,28 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
         U=(int)(FX_AT(a->tu[0],b->tu[0],c->tu[0])*tw); dU=(int)(FX_DX(a->tu[0],b->tu[0],c->tu[0])*tw);
         V=(int)(FX_AT(a->tv[0],b->tv[0],c->tv[0])*th); dV=(int)(FX_DX(a->tv[0],b->tv[0],c->tv[0])*th); }
       if(zon){ z=FX_AT(a->z,b->z,c->z); dz=FX_DX(a->z,b->z,c->z); }
+      if(persp){ /* 分子 attr*iw 與分母 iw 分別內插，逐像素相除（同宿主 tri） */
+        den=FX_AT(aiw,biw,ciw); dden=FX_DX(aiw,biw,ciw);
+#define FX_N(N_,DN_,VA,VB,VC) { N_=FX_AT((VA)*aiw,(VB)*biw,(VC)*ciw); DN_=FX_DX((VA)*aiw,(VB)*biw,(VC)*ciw); }
+        FX_N(nr,dnr,(float)((a->c>>16)&255),(float)((b->c>>16)&255),(float)((c->c>>16)&255))
+        FX_N(ng,dng,(float)((a->c>>8)&255),(float)((b->c>>8)&255),(float)((c->c>>8)&255))
+        FX_N(nb,dnb,(float)(a->c&255),(float)(b->c&255),(float)(c->c&255))
+        FX_N(na,dna,(float)(a->c>>24),(float)(b->c>>24),(float)(c->c>>24))
+        if(hasSp){ FX_N(nsr,dnsr,(float)(a->sp>>16),(float)(b->sp>>16),(float)(c->sp>>16))
+          FX_N(nsg,dnsg,(float)((a->sp>>8)&255),(float)((b->sp>>8)&255),(float)((c->sp>>8)&255))
+          FX_N(nsb,dnsb,(float)(a->sp&255),(float)(b->sp&255),(float)(c->sp&255)) }
+        if(kind){ FX_N(nU,dnU,a->tu[0],b->tu[0],c->tu[0]) FX_N(nV,dnV,a->tv[0],b->tv[0],c->tv[0]) }
+#undef FX_N
+      }
 #undef FX_CH
 #undef FX_DX
 #undef FX_AT
-      for(x=xs;n>0;n--,x++,cr+=dr,cg+=dg,cb+=db,ca+=da,sr+=dsr,sg+=dsg,sb+=dsb,U+=dU,V+=dV,z+=dz){
+      for(x=xs;n>0;n--,x++,cr+=dr,cg+=dg,cb+=db,ca+=da,sr+=dsr,sg+=dsg,sb+=dsb,U+=dU,V+=dV,z+=dz,
+          den+=dden,nr+=dnr,ng+=dng,nb+=dnb,na+=dna,nsr+=dnsr,nsg+=dnsg,nsb+=dnsb,nU+=dnU,nV+=dnV){
+        if(persp){ float inv=1.0f/den;
+          cr=(int)(nr*inv*65536.0f)+32; cg=(int)(ng*inv*65536.0f)+32; cb=(int)(nb*inv*65536.0f)+32; ca=(int)(na*inv*65536.0f)+32;
+          if(hasSp){ sr=(int)(nsr*inv*65536.0f)+32; sg=(int)(nsg*inv*65536.0f)+32; sb=(int)(nsb*inv*65536.0f)+32; }
+          if(kind){ U=(int)(nU*inv*(float)t->w*65536.0f); V=(int)(nV*inv*(float)t->h*65536.0f); } }
         DWORD r=fx_clamp255(cr),g=fx_clamp255(cg),bl=fx_clamp255(cb),al=fx_clamp255(ca),out;
         if(usetex){ DWORD tx=0xFFFFFFFFu;
           if(kind){ int u=U,v=V,ix,iy;
@@ -2303,19 +2425,24 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
     w1=((c.x-px)*(a.y-py)-(c.y-py)*(a.x-px))/area;
     w2=1.0f-w0-w1;
     if(w0<0||w1<0||w2<0)continue;
-    r=(DWORD)(w0*((a.c>>16)&255)+w1*((b.c>>16)&255)+w2*((c.c>>16)&255));
-    g=(DWORD)(w0*((a.c>>8)&255)+w1*((b.c>>8)&255)+w2*((c.c>>8)&255));
-    bl=(DWORD)(w0*(a.c&255)+w1*(b.c&255)+w2*(c.c&255));
-    { DWORD al=(DWORD)(w0*((a.c>>24)&255)+w1*((b.c>>24)&255)+w2*((c.c>>24)&255));
+    { float ai=sane_iw(a.iw),bi=sane_iw(b.iw),ci=sane_iw(c.iw);
+      float inv=1.0f/(w0*ai+w1*bi+w2*ci);   /* 透視校正：attr*iw 內插後除以 iw 內插 */
+#define P_AT(VA,VB,VC) ((w0*(VA)*ai+w1*(VB)*bi+w2*(VC)*ci)*inv)
+    r=(DWORD)P_AT((float)((a.c>>16)&255),(float)((b.c>>16)&255),(float)((c.c>>16)&255));
+    g=(DWORD)P_AT((float)((a.c>>8)&255),(float)((b.c>>8)&255),(float)((c.c>>8)&255));
+    bl=(DWORD)P_AT((float)(a.c&255),(float)(b.c&255),(float)(c.c&255));
+    { DWORD al=(DWORD)P_AT((float)(a.c>>24),(float)(b.c>>24),(float)(c.c>>24));
       float tu[8],tv[8]; int k;
-      for(k=0;k<ns;k++){ tu[k]=w0*a.tu[k]+w1*b.tu[k]+w2*c.tu[k];
-        tv[k]=w0*a.tv[k]+w1*b.tv[k]+w2*c.tv[k]; }
+      for(k=0;k<ns;k++){ tu[k]=P_AT(a.tu[k],b.tu[k],c.tu[k]);
+        tv[k]=P_AT(a.tv[k],b.tv[k],c.tv[k]); }
       DWORD col=dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv);
       if(a.sp|b.sp|c.sp){ int sh; for(sh=0;sh<24;sh+=8){
-          DWORD v_=((col>>sh)&255)+(DWORD)(w0*((a.sp>>sh)&255)+w1*((b.sp>>sh)&255)+w2*((c.sp>>sh)&255));
+          DWORD v_=((col>>sh)&255)+(DWORD)P_AT((float)((a.sp>>sh)&255),(float)((b.sp>>sh)&255),(float)((c.sp>>sh)&255));
           if(v_>255)v_=255; col=(col&~(255u<<sh))|(v_<<sh); } }
       dev_put(d,s,x,y,w0*a.z+w1*b.z+w2*c.z,col,
-        w0*a.ff+w1*b.ff+w2*c.ff); } } }
+        P_AT(a.ff,b.ff,c.ff)); }
+#undef P_AT
+    } } }
 static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   RVtx poly[9],next[9]; int n=3,i,j;
   if(!dev_clip_any(d)){ dev_tri_raw(d,s,a,b,c); return; }
@@ -2342,13 +2469,19 @@ static void dev_line_raw(Dev*d,Surface*s,RVtx a,RVtx b){
     DWORD r=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
     DWORD g=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
     DWORD bl=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
-    { DWORD al=(DWORD)(((a.c>>24)&255)+t*((int)((b.c>>24)&255)-(int)((a.c>>24)&255)));
+    { float ai=sane_iw(a.iw),bi=sane_iw(b.iw),inv=1.0f/((1.0f-t)*ai+t*bi);
+#define L_AT(VA,VB) (((1.0f-t)*(VA)*ai+t*(VB)*bi)*inv)
+      DWORD al=(DWORD)L_AT((float)(a.c>>24),(float)(b.c>>24));
       float tu[8],tv[8]; int k;
-      for(k=0;k<8;k++){ tu[k]=a.tu[k]+(b.tu[k]-a.tu[k])*t;
-        tv[k]=a.tv[k]+(b.tv[k]-a.tv[k])*t; }
+      r=(DWORD)L_AT((float)((a.c>>16)&255),(float)((b.c>>16)&255));
+      g=(DWORD)L_AT((float)((a.c>>8)&255),(float)((b.c>>8)&255));
+      bl=(DWORD)L_AT((float)(a.c&255),(float)(b.c&255));
+      for(k=0;k<8;k++){ tu[k]=L_AT(a.tu[k],b.tu[k]); tv[k]=L_AT(a.tv[k],b.tv[k]); }
       dev_put(d,s,(int)(a.x+dx*t),(int)(a.y+dy*t),a.z+(b.z-a.z)*t,
         dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv),
-        a.ff+(b.ff-a.ff)*t); } } }
+        L_AT(a.ff,b.ff));
+#undef L_AT
+    } } }
 static void dev_line(Dev*d,Surface*s,RVtx a,RVtx b){
   int i;
   if(dev_clip_any(d))for(i=0;i<6;i++){
@@ -2451,7 +2584,7 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
     dev_tex_xform(d,stage,tc4,tcn?tcn:2);
     r.tu[stage]=tc4[0]; r.tv[stage]=tc4[1]; } }
   { int i; for(i=0;i<6;i++)r.cd[i]=1.0f; }
-  if(tl){ r.x=f[0]; r.y=f[1]; r.z=f[2];
+  if(tl){ r.x=f[0]; r.y=f[1]; r.z=f[2]; r.iw=sane_iw(f[3]);
     if(f[3]<0.0f)r.ok=0; /* ProcessVertices 標記的視點後方頂點 */
     r.ff=(soff>=0)?(float)((*(DWORD*)((BYTE*)f+soff)>>24)&255)/255.0f
                   :dev_fog_factor(d,r.z);
@@ -2504,7 +2637,8 @@ static RVtx rvtx_at(Dev*d,Surface*s,int tl,BYTE*v,int stride,int coff,
       if(gn){ dev_tex_xform(d,stage,gen,gn);
         r.tu[stage]=gen[0]; r.tv[stage]=gen[1]; } } } }
     mat_apply((float*)d->mats[3],p); /* PROJECTION */
-    if(p[3]<=0.000001f){ r.ok=0; r.x=r.y=r.z=0; return r; }
+    if(p[3]<=0.000001f){ r.ok=0; r.x=r.y=r.z=0; r.iw=1; return r; }
+    r.iw=1.0f/p[3];
     p[0]/=p[3]; p[1]/=p[3]; p[2]/=p[3];
     if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1];
       vw=(float)vp[2]; vh=(float)vp[3];
@@ -2971,7 +3105,12 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
   lognum("DD_CreateSurface caps=",(LONG)caps);
   lognum("  w=",w); lognum("  h=",h); lognum("  bpp=",bpp);
   ring(1,(DWORD)__builtin_return_address(0),w,h,caps,bpp,flags,0,0,0);
+  if(!w||!h||w>16384||h>16384||(bpp!=8&&bpp!=16&&bpp!=24&&bpp!=32))return DDERR_INVALIDPARAMS;
   Surface*s=new_surface(w,h,bpp,caps);
+  if(!s)return DDERR_OUTOFMEMORY;
+  /* 描述裡給了 pitch／記憶體就照用：以前忽略，遊戲照自己的 pitch 寫會錯列或寫出緩衝 */
+  if((flags&DDSD_PITCH)&&dd[4]>s->pitch)surf_resize(s,w,h,dd[4],NULL,0);
+  if((flags&DDSD_LPSURFACE)&&dd[9])surf_resize(s,w,h,s->pitch,(BYTE*)dd[9],1);
   if((flags&DDSD_PIXELFORMAT)&&!(caps&0x20000/*ZBUFFER*/)){
     s->pff=dd[19]; s->rm=dd[22]; s->gm=dd[23]; s->bm=dd[24]; s->am=dd[25]; }
   if(dg_creates<4){dg_create_info[dg_creates*3]=w;dg_create_info[dg_creates*3+1]=h;dg_create_info[dg_creates*3+2]=caps;}
@@ -2982,6 +3121,7 @@ static HRESULT WINAPI DD_CreateSurface(void*self,void*desc,void**out,void*unk){
     lognum("  backbuffers=",back);
     if(back>0){
       Surface*b=new_surface(w,h,bpp,DDSCAPS_BACKBUFFER);
+      if(b&&b->pitch!=s->pitch)surf_resize(b,w,h,s->pitch,NULL,0);
       s->attached=b; /* ref held by primary; GetAttachedSurface AddRefs */
     }
   }
@@ -3037,9 +3177,13 @@ static HRESULT WINAPI DD_SetCooperativeLevel(void*self,HWND hwnd,DWORD flags){
   DD*d=self; d->hwnd=hwnd; dg_coop=flags; lognum("DD_SetCooperativeLevel flags=",(LONG)flags); return DD_OK;
 }
 static HRESULT WINAPI DD_SetDisplayMode(void*self,DWORD w,DWORD h,DWORD bpp){
-  DD*d=self; d->w=w;d->h=h;d->bpp=bpp; dg_mode[0]=w;dg_mode[1]=h;dg_mode[2]=bpp;
+  DD*d=self; DWORD ow=d->w,oh=d->h; d->w=w;d->h=h;d->bpp=bpp; dg_mode[0]=w;dg_mode[1]=h;dg_mode[2]=bpp;
   lognum("DD_SetDisplayMode w=",w);lognum("  h=",h);lognum("  bpp=",bpp);
   grow_main_to_mode(d);
+  /* 主表面原本就是舊模式尺寸：跟著模式改（含後緩衝），遊戲若照新模式寫舊緩衝會寫穿。
+   * 遊戲之後重建主表面也沒關係，舊的只是先放大。 */
+  if(d->primary&&w&&h&&(w!=ow||h!=oh)&&d->primary->w==ow&&d->primary->h==oh)
+    surf_resize(d->primary,w,h,((w*(d->primary->bpp/8))+3)&~3u,NULL,0);
   return DD_OK;
 }
 static HRESULT WINAPI DD_WaitForVerticalBlank(void*self,DWORD flags,HANDLE ev){
@@ -3056,6 +3200,9 @@ static HRESULT WINAPI DD_CreateClipper(void*self,DWORD flags,void**out,void*unk)
 static HRESULT WINAPI DD_DuplicateSurface(void*self,void*src,void**out){
   (void)self; if(!src||!out)return DDERR_INVALIDPARAMS;
   { Surface*ss=src; Surface*s=new_surface(ss->w,ss->h,ss->bpp,ss->caps);
+    if(!s)return DDERR_OUTOFMEMORY;
+    gpu_sync(ss);
+    if(s->pitch!=ss->pitch)surf_resize(s,ss->w,ss->h,ss->pitch,NULL,0);
     memcpy_(s->pixels,ss->pixels,ss->pitch*ss->h);
     s->pal=ss->pal; if(s->pal)s->pal->ref++;
     *out=s; }

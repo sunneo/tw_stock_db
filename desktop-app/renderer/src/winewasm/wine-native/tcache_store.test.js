@@ -248,6 +248,14 @@ test('§2.461 modPrecompile：preload 後背景預編填 ent.mod、壞 bytes 計
   await new Promise((r) => setTimeout(r, 50));
   assert.strictEqual(tc3.stats().modPrecompileQueued, 0, '未 opt-in 不預編');
   assert.ok(!tc3.get('tc1-m1').mod);
+  // 其他 app 的條目不預編（用不到、只占 RSS）；目前 app 的照預編
+  const be2 = fakeBackend([
+    { key: 'tc1-o1', bytes: wasm, escRecs: [], reexec: false, lastUsed: 100, app: 'other.exe' },
+    { key: 'tc1-o2', bytes: wasm, escRecs: [], reexec: false, lastUsed: 101, app: 'diablo.exe' },
+  ]);
+  const tc4 = createTcache({ version: 1, backend: be2, modPrecompile: true, appId: 'diablo.exe' });
+  await tc4.preload();
+  assert.strictEqual(tc4.stats().modPrecompileQueued, 1, '只預編目前 app，其他 app 不占 RSS');
 });
 
 (async () => {

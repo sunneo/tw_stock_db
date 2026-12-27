@@ -1,0 +1,136 @@
+'use strict';
+/* raster_webgl 的 GL 狀態快取與貼圖部分列上傳（mock GL，不需要顯示卡）：
+ * 連續 submit 不重設沒變的狀態；clear/copy/blit/flush/present 交錯後狀態仍正確；
+ * 貼圖只改幾列時只上傳那幾列，內容與整張上傳相同。 */
+const assert = require('assert');
+let nextId = 1; const consts = {};
+function makeGL() {
+  const calls = [], draws = [], textures = [];
+  const st = { fbo: null, prog: null, vp: null, blend: false, bf: null, depth: false, df: null, dm: true,
+    scissor: false, vao: null, ab: null, unit: 0, tex: {}, sampler: {}, uni: new Map() };
+  const vaos = new Map(), obj = (kind) => ({ kind, id: nextId++ });
+  const gl = { canvas: { width: 16, height: 16 }, _calls: calls, _draws: draws, _textures: textures };
+  for (const n of ['MAX_TEXTURE_SIZE','IMPLEMENTATION_COLOR_READ_FORMAT','IMPLEMENTATION_COLOR_READ_TYPE','RGB','UNSIGNED_SHORT_5_6_5','ACTIVE_UNIFORMS','ARRAY_BUFFER','ELEMENT_ARRAY_BUFFER','BLEND','DEPTH_TEST','SCISSOR_TEST','FRAMEBUFFER','READ_FRAMEBUFFER','DRAW_FRAMEBUFFER','FRAMEBUFFER_COMPLETE','COLOR_ATTACHMENT0','DEPTH_ATTACHMENT','TEXTURE_2D','TEXTURE0','TEXTURE1','TEXTURE2','STREAM_DRAW','TRIANGLES','UNSIGNED_INT','RGBA','UNSIGNED_BYTE','RGB565','RGBA8','RGBA8UI','DEPTH_COMPONENT32F','R32F','R8UI','RED_INTEGER','RED','FLOAT','ONE','ZERO','SRC_COLOR','ONE_MINUS_SRC_COLOR','SRC_ALPHA','ONE_MINUS_SRC_ALPHA','DST_ALPHA','ONE_MINUS_DST_ALPHA','DST_COLOR','ONE_MINUS_DST_COLOR','LESS','LEQUAL','ALWAYS','NEAREST','LINEAR','CLAMP_TO_EDGE','TEXTURE_MIN_FILTER','TEXTURE_MAG_FILTER','TEXTURE_WRAP_S','TEXTURE_WRAP_T','UNPACK_ALIGNMENT','PACK_ALIGNMENT','UNPACK_ROW_LENGTH','DITHER','CULL_FACE','COLOR_BUFFER_BIT','DEPTH_BUFFER_BIT','NONE','RENDERBUFFER','VERTEX_SHADER','FRAGMENT_SHADER','COMPILE_STATUS','LINK_STATUS','RGBA_INTEGER'])
+    gl[n] = consts[n] ?? (consts[n] = 0x1000 + Object.keys(consts).length);
+  const rec = (n, a) => calls.push([n, ...(a || [])]);
+  const snap = () => JSON.stringify({ fbo: st.fbo && st.fbo.id, prog: st.prog && st.prog.id, vp: st.vp, blend: st.blend,
+    bf: st.bf, depth: st.depth, df: st.df, dm: st.dm, tex0: st.tex[0] && st.tex[0].id,
+    sampler0: st.sampler[0] && st.sampler[0].id, vao: st.vao && st.vao.id, ab: st.ab && st.ab.id,
+    eb: st.vao && vaos.get(st.vao).elem && vaos.get(st.vao).elem.id,
+    uni: st.prog ? st.uni.get(st.prog) : null, scissor: st.scissor });
+  Object.assign(gl, {
+    getExtension: () => null,
+    getParameter: (p) => p === gl.MAX_TEXTURE_SIZE ? 8192 : p === gl.IMPLEMENTATION_COLOR_READ_FORMAT ? gl.RGB
+      : p === gl.IMPLEMENTATION_COLOR_READ_TYPE ? gl.UNSIGNED_SHORT_5_6_5 : 'mock',
+    createProgram: () => obj('prog'), createShader: () => obj('shader'), shaderSource() {}, compileShader() {},
+    getShaderParameter: () => true, attachShader() {}, linkProgram() {},
+    getProgramParameter: (p, q) => q === gl.ACTIVE_UNIFORMS ? 14 : true,
+    getActiveUniform: (p, i) => ({ name: ['uSize','uDim','uARef','uKind','uClampU','uClampV','uLinear','uUseTex','uAMode','uBlend','uATest','uAFunc','uOut','uTex'][i] }),
+    getUniformLocation: (p, n) => ({ prog: p, name: n }),
+    createSampler: () => obj('sampler'), samplerParameteri() {},
+    createVertexArray: () => { const v = obj('vao'); vaos.set(v, { elem: null }); return v; },
+    createBuffer: () => obj('buf'),
+    bindVertexArray: (v) => { rec('bindVertexArray'); st.vao = v; },
+    bindBuffer: (t, b) => { rec('bindBuffer'); if (t === gl.ARRAY_BUFFER) st.ab = b; else if (st.vao) vaos.get(st.vao).elem = b; },
+    enableVertexAttribArray() {}, vertexAttribPointer() {},
+    disable: (c) => { rec('disable'); if (c === gl.BLEND) st.blend = false; if (c === gl.DEPTH_TEST) st.depth = false; if (c === gl.SCISSOR_TEST) st.scissor = false; },
+    enable: (c) => { rec('enable'); if (c === gl.BLEND) st.blend = true; if (c === gl.DEPTH_TEST) st.depth = true; if (c === gl.SCISSOR_TEST) st.scissor = true; },
+    pixelStorei: () => rec('pixelStorei'),
+    createTexture: () => { const x = obj('tex'); textures.push(x); return x; },
+    bindTexture: (t, x) => { rec('bindTexture'); st.tex[st.unit] = x; },
+    texStorage2D: (t, l, f, w, h) => { const x = st.tex[st.unit]; if (x) { x.w = w; x.h = h; x.data = new Uint8Array(w * h * 4); } },
+    texParameteri() {},
+    texSubImage2D: (t, l, x, y, w, h, f, ty, data, off) => { rec('texSubImage2D', [x, y, w, h]);
+      const tx = st.tex[st.unit];
+      if (tx && tx.data && data) for (let j = 0; j < h; j++) {
+        const src = data.subarray((off || 0) + j * w * 4, (off || 0) + (j + 1) * w * 4);
+        if (src.length === w * 4 && y + j < tx.h) tx.data.set(src, ((y + j) * tx.w + x) * 4);
+      } },
+    texImage2D() {}, createFramebuffer: () => obj('fbo'),
+    bindFramebuffer: (t, f) => { rec('bindFramebuffer'); if (t === gl.FRAMEBUFFER) st.fbo = f; },
+    framebufferTexture2D() {}, checkFramebufferStatus: () => gl.FRAMEBUFFER_COMPLETE, drawBuffers() {},
+    createRenderbuffer: () => obj('rb'), bindRenderbuffer() {}, renderbufferStorage() {}, framebufferRenderbuffer() {},
+    viewport: (...a) => { rec('viewport'); st.vp = a; },
+    useProgram: (p) => { rec('useProgram'); st.prog = p; },
+    uniform1i: (loc, v) => { rec('uniform1i'); if (loc) { if (!st.uni.has(loc.prog)) st.uni.set(loc.prog, {}); st.uni.get(loc.prog)[loc.name] = [v]; } },
+    uniform2f: (loc, a, b) => { rec('uniform2f'); if (loc) { if (!st.uni.has(loc.prog)) st.uni.set(loc.prog, {}); st.uni.get(loc.prog)[loc.name] = [a, b]; } },
+    uniform2i: (loc, a, b) => { rec('uniform2i'); if (loc) { if (!st.uni.has(loc.prog)) st.uni.set(loc.prog, {}); st.uni.get(loc.prog)[loc.name] = [a, b]; } },
+    uniform4i: () => rec('uniform4i'),
+    bindSampler: (u, s) => { rec('bindSampler'); st.sampler[u] = s; },
+    blendFunc: (a, b) => { rec('blendFunc'); st.bf = [a, b]; },
+    depthFunc: (f) => { rec('depthFunc'); st.df = f; },
+    depthMask: (m) => { rec('depthMask'); st.dm = m; },
+    bufferData: () => rec('bufferData'),
+    drawElements: () => { rec('drawElements'); draws.push(snap()); },
+    drawArrays: () => { rec('drawArrays'); draws.push(snap()); },
+    isContextLost: () => false,
+    activeTexture: (u) => { rec('activeTexture'); st.unit = u - gl.TEXTURE0; },
+    clearColor() {}, clearDepth() {}, clear: () => rec('clear'), scissor() {},
+    readPixels: (x, y, w, h, f, t, buf) => { rec('readPixels'); if (buf) buf.fill(0); },
+    deleteTexture: () => rec('deleteTexture'), deleteFramebuffer() {}, deleteRenderbuffer() {},
+    colorMask() {}, blitFramebuffer: () => rec('blitFramebuffer'), copyTexSubImage2D() {}, finish() {},
+  });
+  return gl;
+}
+const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
+const T6 = new Uint8Array(64); for (let i = 0; i < 64; i++) T6[i] = (i * 255 / 63) | 0;
+const texel = (kind, u16, u32, i16) => { const v = u16[i16];
+  return 0xFF000000 | (T5[v >> 11] << 16) | (T6[(v >> 5) & 63] << 8) | T5[v & 31]; };
+const { createRenderer } = require('./raster_webgl.js');
+function scenario(fast, useScan) {
+  nextId = 1;
+  const mem = new WebAssembly.Memory({ initial: 64, maximum: 64 }), buffer = mem.buffer, u8 = new Uint8Array(buffer);
+  const FB = 0x10000, FB2 = 0x80000, Z = 0x100000, TEX1 = 0x300000, TEX2 = 0x310000, PARAM = 0x1000;
+  for (let i = 0; i < 128 * 128; i++) { u8[TEX1 + i * 2] = i & 255; u8[TEX1 + i * 2 + 1] = (i >> 8) & 31;
+    u8[TEX2 + i * 2] = (i * 3) & 255; u8[TEX2 + i * 2 + 1] = (i >> 7) & 31; }
+  const scan = useScan ? require('./mem_scan.js').forMemory(mem) : null;
+  const gl = makeGL();
+  const r = createRenderer({ gl, mode: 'lazy', host: { texel, scan: () => scan }, fast });
+  const p = new Int32Array(buffer, PARAM, 72);
+  const d = { nt: 2, nv: 4, ti: new Uint32Array([0, 1, 2, 0, 2, 3]), tb: new Int32Array([0, 64, 0, 64, 0, 64, 0, 64]),
+    vx: new Float32Array([0, 0, 0.5, 0, 0, 64, 0, 0.5, 1, 0, 64, 64, 0.5, 1, 1, 0, 64, 0.5, 0, 1]),
+    vc: new Uint32Array([0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]), vs: new Uint32Array(4) };
+  const batch = (o) => { p.fill(0);
+    p[0] = o.fb || FB; p[1] = 1600; p[2] = 16; p[3] = o.z === 0 ? 0 : Z; p[4] = o.zfn || 4; p[5] = o.zwr === 0 ? 0 : 1;
+    p[6] = o.tex || 0; p[7] = 256; p[8] = o.tex ? 1 : 0; p[9] = 128; p[10] = 128;
+    p[11] = 1; p[12] = 1; p[13] = o.linear || 0; p[14] = o.tex ? 1 : 0; p[16] = o.blend || 0;
+    p[17] = o.atest || 0; p[18] = o.aref || 0; p[19] = 8; p[42] = 800; p[57] = 600;
+    assert.strictEqual(r.draw(buffer, 0, PARAM, d, false), true); };
+  for (let round = 0; round < 3; round++) {
+    r.clearColor(buffer, 0, FB, 800, 600, 1600, 16, 0x1234, null);
+    r.clearDepth(buffer, 0, Z, 800, 600, 1, null);
+    batch({ tex: TEX1 }); batch({ tex: TEX2, linear: 1 }); batch({ tex: TEX1, blend: 1 });
+    batch({ tex: TEX1, blend: 0x100 | (5 << 4) | 6 }); batch({}); batch({ tex: TEX2, atest: 1, aref: 77 });
+    batch({ tex: TEX2, atest: 1, aref: 99 }); batch({ tex: TEX1, z: 0 }); batch({ tex: TEX1, zfn: 2, zwr: 0 });
+    u8[TEX1 + 10 * 256] ^= 1; u8[TEX1 + 12 * 256 + 5] ^= 2;   // 只改第 10..12 列
+    const before = gl._calls.length;
+    batch({ tex: TEX1 });
+    const ups = gl._calls.slice(before).filter((c) => c[0] === 'texSubImage2D');
+    assert.deepStrictEqual(ups, [['texSubImage2D', 0, 10, 128, 3]], '只上傳改過的列');
+    batch({ tex: TEX2 });
+    r.copy(buffer, 0, FB, FB2, 800, 600, 1600, 16, 0, 0, 10, 10, 100, 50);
+    batch({ tex: TEX1, fb: FB2 }); batch({ tex: TEX2 });
+    r.blit(buffer, 0, { addr: FB, w: 800, h: 600, pitch: 1600 }, { addr: FB2, w: 800, h: 600, pitch: 1600 },
+      16, [0, 0, 64, 64], [0, 0, 128, 128], -1);
+    batch({ tex: TEX1 }); r.flush(buffer, 0);
+    batch({ tex: TEX2 }); batch({ tex: TEX1 });
+    r.presentSurface(buffer, 0, FB, 0);
+    batch({ tex: TEX1 }); r.discard(FB2, 1600 * 600); batch({ tex: TEX2 }); r.submit();
+  }
+  // 每批 submit 的狀態設定呼叫數：500 批交替貼圖時應遠低於逐批全設的約 19 次
+  const c0 = gl._calls.length;
+  for (let i = 0; i < 500; i++) batch({ tex: i % 2 ? TEX2 : TEX1 });
+  r.submit();
+  const perBatch = (gl._calls.length - c0) / 500;
+  assert(perBatch < 8, '每批 GL 呼叫 ' + perBatch);
+  assert(r.stats.stateSkips > 4000, '狀態快取有命中 ' + r.stats.stateSkips);
+  return { draws: gl._draws, perBatch,
+    tex: gl._textures.filter((x) => x.w === 128 && x.h === 128).map((x) => Buffer.from(x.data).toString('hex')) };
+}
+for (const fast of [{ spec: true, zpos: true, hwtex: true }, { spec: false, zpos: false, hwtex: false }])
+  for (const useScan of [true, false]) {
+    const a = scenario(fast, useScan);
+    console.log('raster_webgl', JSON.stringify(fast), 'scan', useScan, 'draws', a.draws.length,
+      '每批 GL 呼叫', a.perBatch.toFixed(2));
+  }
+console.log('raster_webgl OK');

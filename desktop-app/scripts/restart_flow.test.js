@@ -8,7 +8,7 @@ const ok = (c, n, x) => { if (c) { pass++; console.log('ok   ' + n); } else { fa
 
 const s0 = src.indexOf('/* RESTART-BEGIN */'), s1 = src.indexOf('/* RESTART-END */');
 ok(s0 > 0 && s1 > s0, '找得到 RESTART 區段');
-const R = new Function(src.slice(s0, s1) + '\nreturn { faRestartPlan, faRestartConfirmText, faRestartRun, FA_RESTART_LEAD_DEFAULT, FA_RESTART_NOTE };')();
+const R = new Function(src.slice(s0, s1) + '\nreturn { faRestartPlan, faRestartConfirmText, faRestartRun, faWineRelaunchAdvice, FA_RESTART_LEAD_DEFAULT, FA_RESTART_NOTE };')();
 
 (async () => {
   // 1. 計畫：有沒有 desktopAPI.app.relaunch
@@ -63,6 +63,12 @@ const R = new Function(src.slice(s0, s1) + '\nreturn { faRestartPlan, faRestartC
   // 10. 橫幅第一行的預設文字
   ok(R.FA_RESTART_LEAD_DEFAULT === '已儲存，需要重新啟動才會生效', '橫幅預設文字');
   ok(/未儲存的內容可能遺失/.test(R.FA_RESTART_NOTE), '按鈕旁的說明包含「未儲存的內容可能遺失」');
+
+  // 11. Wine 結束後的 relaunch 建議門檻：第一次 1536 MB、跑過兩次後 1024 MB，只建議不自動重啟
+  ok(R.faWineRelaunchAdvice(900, 1).suggest === false, 'heap 900 MB 第一次：不建議重啟');
+  ok(R.faWineRelaunchAdvice(1600, 1).suggest === true, 'heap 1600 MB 第一次：建議重啟');
+  ok(R.faWineRelaunchAdvice(1100, 2).suggest === true && R.faWineRelaunchAdvice(1100, 2).thresholdMB === 1024, 'heap 1100 MB 跑過兩次：門檻 1024，建議重啟');
+  ok(R.faWineRelaunchAdvice(null, 5).suggest === false, '量不到 heap（非 Chromium）：不建議');
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);
