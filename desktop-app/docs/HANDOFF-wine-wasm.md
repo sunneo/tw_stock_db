@@ -1,8 +1,13 @@
 # Wine-on-wasm 交接（接手從這裡開始）
 
-更新：2026-12-27，v854。舊的入口索引（2026-12-22，r770）在 git 歷史裡。
+更新：2026-12-27，v855。舊的入口索引（2026-12-22，r770）在 git 歷史裡。
 
-## 0. 最新狀態（v854，與下文衝突時以本節為準）
+## 0. 最新狀態（v855，與下文衝突時以本節為準）
+
+**v855 已發布**（來源 `18cc2fd76`、建置 `5997e2fc3`、patch `2bf23d974`，manifest／manifest.v2 855、123 檔 md5 全對）：四線整合——(1) Direct3D 透視校正：顏色／鏡面／貼圖座標照頂點 rhw（iw）內插，軟體／WebGL／向量核心一致，貼圖 BORDER／MIRRORONCE，ddraw rev 24、raster kernel 以 yowasp 重建（135827 位元組）；(2) 切解析度：表面改尺寸保留容量（pixcap）、讀回裁到新緩衝範圍、呈現認新尺寸；(3) 記憶體：結束每個等待有逾時、先 terminate worker 再清 Map、掛載快取合計 256MB、錄影上限 512MiB、翻譯快取只預編目前 app、記憶體仍高時建議重新啟動；(4) 聲音 dsound rev 6：游標停在已寫聲音末端不重播上一圈、送出前先認領不重送、單次寫入完整紀錄；(5) Direct3D 效能：WebGL 狀態快取＋貼圖只上傳改過的列（mock GL 每幀呼叫 9586→3107、貼圖上傳 2.23MB→76KB 合成量測）。state_compat 已判斷接受（loadState 欄位未變只加範圍檢查、ddraw／dsound 協定向後相容，VERSION／SHIM_ABI 不變）。
+- 驗證（VM 單元測試）：raster_host 3000 組相同（含向量核心）、raster_webgl_resize、raster_webgl（狀態快取／部分列）、tcache 15、record_ui、restart_flow 19、wsrv_reply_free 全過；dsound 假時鐘 14 項由原線在 MinGW 驗過（VM Linux 64 位元 DWORD 大小不同，不能重跑）。**未實機驗證**：魔法少年影子／音樂、Diablo II 切解析度、關遊戲後記憶體（原 2.2GB）、Diablo II 秒／幀 A/B——等使用者回報。
+- 沙盒建置缺口：主檔與 web-lazy core mangle-only（terser compress 超過 60 秒 exec 上限，功能等價、檔案較大），web-lazy 區塊全壓縮分批建置；網頁版 SHA 未釘（沙盒寫不進 `videos-嗨投資`，仍釘 v854 的 `4ddd0aac`），待領導補釘 `5997e2fc3`。
+- 20:02 sim_gate 啟動 Electron 事故後，本次整合嚴禁啟動 Electron，遠端只跑 git／python／建置腳本，node 單元測試只在 VM。
 
 **主要工作資料夾**：`D:\Downloads\muse-wine-worker`（分支 `desktop-app`，遠端 `github`）。舊的 `D:\Downloads\videos-嗨投資-desktop-app` 不再使用，也不更新；那邊 12/21～12/22 未提交的內容備份在它的本機分支 `backup/pre-sync-20261227`（未推送）。這個資料夾沒有 `node_modules`，建置用 `NODE_PATH` 指向舊資料夾的 `desktop-app/node_modules`。
 
