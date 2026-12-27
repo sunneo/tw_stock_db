@@ -393,7 +393,7 @@ test('IndexedDB metadata 路徑：put 後 preload 只 fetch 選中、舊版 key 
   assert.strictEqual(await tc1.flush(1000), true);
   // 塞一條舊版存量（直接寫後端，含 metadata）
   await be1.putMany([{ key: 'tc4-stale', bytes: new Uint8Array(5000), escRecs: [], reexec: false, lastUsed: 1, app: 'game.exe' }]);
-  const tc2 = createTcache({ version: 5, appId: 'game.exe', programBytes: 50, backend: createIndexedDbBackend({ indexedDB: idb }), backgroundDelayMs: 0 });
+  const tc2 = createTcache({ version: 5, appId: 'game.exe', programBytes: 25, backend: createIndexedDbBackend({ indexedDB: idb }), backgroundDelayMs: 0 });
   const n = await tc2.preload();
   await tc2.flush();
   assert.strictEqual(n, 1, '預算 50 只載一條 40');
