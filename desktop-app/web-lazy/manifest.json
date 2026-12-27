@@ -46,8 +46,8 @@
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 3131231,
-   "md5": "b11b346b54f72ff0e17a8eb274c71954"
+   "size": 3143493,
+   "md5": "e59f89ecd259c7770aadcd362ffb9944"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
@@ -110,8 +110,8 @@
    "names": [
     "FA_GUI_AUDIO_SRC"
    ],
-   "size": 17321,
-   "md5": "1d4b305a2ecd5ca4a2a5d65f12c3a4cb"
+   "size": 18547,
+   "md5": "eb793911ca54be756d643b2902e59725"
   },
   "chunkstore": {
    "file": "chunks/chunkstore.js",
@@ -2064,6 +2064,14 @@
    "size": 13366,
    "md5": "b08feab6a6d77add40bf132d0c9570ef"
   },
+  "winerec": {
+   "file": "chunks/winerec.js",
+   "names": [
+    "FaWineRecord"
+   ],
+   "size": 12502,
+   "md5": "2caeb78cc9b0720a8bf55d57560f93f8"
+  },
   "winestate": {
    "file": "chunks/winestate.js",
    "names": [
@@ -2370,7 +2378,7 @@
   }
  },
  "core": {
-  "size": 7508972,
-  "md5": "56e5763318000253cfc876941774677a"
+  "size": 7512130,
+  "md5": "fcb32febc1b4cbaa2b11fbe82e914196"
  }
 }
