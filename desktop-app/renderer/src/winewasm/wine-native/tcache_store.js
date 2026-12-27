@@ -73,7 +73,7 @@ function createTcache(opts = {}) {
     // 總量有界量測：分母 programBytes/budgetBytes，分子為各階段實際量。
     programBytes, budgetBytes, preloadScannedEntries: 0, preloadScannedBytes: 0, preloadMaterializedBytes: 0,
     preloadStaleEntries: 0, preloadStaleBytes: 0, preloadOtherEntries: 0, preloadOtherBytes: 0,
-    preloadCandidateEntries: 0, preloadCandidateBytes: 0, preloadSelectedEntries: 0, preloadSelectedBytes: 0,
+    preloadCandidateEntries: 0, preloadCandidateBytes: 0, preloadSelectedEntries: 0, preloadSelectedBytes: 0, preloadScanSeenEntries: 0,
     preloadLoadedBytes: 0, preloadRemainingEntries: 0, preloadRemainingBytes: 0, preloadDroppedEntries: 0, preloadSkippedEntries: 0, preloadSkippedBytes: 0, preloadHotMs: 0, preloadBackgroundMs: 0,
     backendPutBatches: 0, backendDelBatches: 0, backendPutRows: 0, backendDelRows: 0 };
 
@@ -352,6 +352,7 @@ function createTcache(opts = {}) {
     // preLoadedBytes/preTotalBytes＝已載/程式總量預算（進度分母，分子不超分母）。
     busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading,
       preRemain: stats.preloadRemainingEntries, preRemainBytes: stats.preloadRemainingBytes, preSelected: stats.preloadSelectedEntries, preDropped: stats.preloadDroppedEntries,
+      preScanned: Math.max(stats.preloadScannedEntries, stats.preloadScanSeenEntries), preCandidate: stats.preloadCandidateEntries,
       tcEntries: map.size, tcBytes: totalBytes, tcPuts: stats.puts, tcPreloaded: stats.preloaded, tcEvicted: stats.evicted,
       preLoadedBytes: Math.min(totalBytes, budgetBytes), preTotalBytes: budgetBytes,
       preCandidateBytes: stats.preloadCandidateBytes, programBytes }; },
@@ -374,7 +375,7 @@ function createTcache(opts = {}) {
         if (typeof backend.loadMetaEach === 'function' && typeof backend.loadOne === 'function') {
           try {
             const rows = [];
-            await backend.loadMetaEach((m) => rows.push(m));
+            await backend.loadMetaEach((m) => { rows.push(m); stats.preloadScanSeenEntries++; });   // 掃描期即時計數：分類/選入完成前標籤也要有數量（v860）
             // metadata 與 bytes 存量差太多＝舊版存量未回填：全量掃一次回填，
             // 否則舊條目永遠不可見、後端膨脹也量不到。
             let partial = rows.length === 0;

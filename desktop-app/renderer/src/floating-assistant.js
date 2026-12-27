@@ -163227,7 +163227,10 @@ ${sourceTool.handlerScript}
             if (phase === 'ready') return overRatio() > 1 ? '就緒（編譯量 ' + Math.round(overRatio() * 100) + '%，超過程式總量）' : '就緒';
             if (phase !== 'busy') return '';
             const parts = [];
-            if (last.preloading) parts.push('載入快取中' + (num(last.preSelected) ? ' 剩 ' + num(last.preRemain) + '/' + num(last.preSelected) + ' 條' : num(last.preRemain) ? ' 剩 ' + num(last.preRemain) + ' 條' : ''));
+            if (last.preloading) {   // 掃描/分類期 preSelected/preRemain 仍為 0（v859 只剩「載入快取中」）：依已知數量 fallback，永不空白
+                const sel = num(last.preSelected), rem = num(last.preRemain), cand = num(last.preCandidate), scanned = num(last.preScanned), tcN = num(last.tcEntries);
+                parts.push('載入快取中' + (sel ? ' 剩 ' + rem + '/' + sel + ' 條' : rem ? ' 剩 ' + rem + ' 條' : cand ? ' 候選 ' + cand + ' 條' : scanned ? ' 已掃 ' + scanned + ' 條' : tcN ? ' 已載 ' + tcN + ' 條' : '（掃描中）'));
+            }
             if (num(last.preQueue) + num(last.preActive) > 0) {
                 const skipped = Math.max(0, preEffOf(last) - num(last.preDone));
                 parts.push('預編 ' + preEffOf(last) + '/' + num(last.preTotal) + (skipped ? '（略過 ' + skipped + '）' : ''));

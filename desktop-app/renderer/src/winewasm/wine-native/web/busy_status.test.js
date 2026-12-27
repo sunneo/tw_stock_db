@@ -61,9 +61,21 @@ function rig(o) { let t = 0; const b = make(Object.assign({ now: () => t }, o));
 }
 { // 標籤組合：預編進度 + JIT 佇列 + 轉換中 + 載入快取
   const { b, at } = rig();
-  at(0); let r = b.sample({ preloading: true, tcEntries: 9112, preRemain: 1234, preSelected: 5000, compileMs: 0 }); assert.strictEqual(r.label, '載入快取中 剩 1234/5000 條');
+  at(0); let r = b.sample({ preloading: true, tcEntries: 9112, preRemain: 1234, preSelected: 9112, compileMs: 0 }); assert.strictEqual(r.label, '載入快取中 剩 1234/9112 條');
   at(300); r = b.sample({ preQueue: 680, preActive: 8, preDone: 120, preTotal: 808, jitQueue: 12, warmPending: 3, compileMs: 0 });
   assert.strictEqual(r.label, '預編 120/808 · 編譯中 12 · 轉換中 3'); assert.strictEqual(r.queue, 703);
+}
+{ // 載入快取標籤 fallback：值缺失/為 0 時顯示已知數量，不空白
+  const cases = [
+    [{ preloading: true, compileMs: 0 }, '載入快取中（掃描中）'],
+    [{ preloading: true, preScanned: 9112, compileMs: 0 }, '載入快取中 已掃 9112 條'],
+    [{ preloading: true, preCandidate: 8000, preScanned: 9112, compileMs: 0 }, '載入快取中 候選 8000 條'],
+    [{ preloading: true, tcEntries: 42, compileMs: 0 }, '載入快取中 已載 42 條'],
+    [{ preloading: true, preRemain: 1234, compileMs: 0 }, '載入快取中 剩 1234 條'],
+    [{ preloading: true, preRemain: 0, preSelected: 9112, compileMs: 0 }, '載入快取中 剩 0/9112 條'],
+    [{ preloading: true, preRemain: undefined, preSelected: undefined, preScanned: undefined, compileMs: 0 }, '載入快取中（掃描中）'],
+  ];
+  for (const [m, want] of cases) { const { b, at } = rig(); at(0); assert.strictEqual(b.sample(m).label, want); }
 }
 { // 預編完成數以總量－佇列－進行中計：preDone 只計真正填入 mod 者，略過的條目要揭露、分母要到得了
   const { b, at } = rig();
@@ -130,14 +142,14 @@ function rig(o) { let t = 0; const b = make(Object.assign({ now: () => t }, o));
 }
 { // worker_entry 送出分母與有界欄位（主程式＋DLL＋patch 總量、累計編譯量、flush/淘汰/tcache 命中）
   const we = fs.readFileSync(path.join(__dirname, 'worker_entry.js'), 'utf8');
-  for (const k of ['progBytes', 'scanBytes', 'wasmBytes', 'liveBlocks', 'flushes', 'evicted', 'tcHits', 'tcMiss', 'tcEntries', 'tcMaxEntries', 'preBytes'])
+  for (const k of ['progBytes', 'scanBytes', 'wasmBytes', 'liveBlocks', 'flushes', 'evicted', 'tcHits', 'tcMiss', 'tcEntries', 'tcMaxEntries', 'preBytes', 'preRemain', 'preSelected', 'preScanned', 'preCandidate'])
     assert.ok(we.includes(k), 'worker_entry 缺少忙碌欄位 ' + k);
   assert.ok(/add\(msg\.exe\)/.test(we) && /A\.dlls/.test(we) && /shimInj\.files/.test(we), '分母含主程式＋DLL＋patch');
 }
 { // worker 端計數：tcache 預編佇列/進度、preload 旗標
   const { createTcache } = require('../tcache_store.js');
   const tc = createTcache({ version: 1, appId: 'game.exe', modPrecompile: true, modPrecompileConcurrency: 1 });
-  assert.deepStrictEqual(tc.busyStats(), { preQueue: 0, preActive: 0, preDone: 0, preTotal: 0, preloading: false, preRemain: 0, preRemainBytes: 0, preSelected: 0, preDropped: 0, tcEntries: 0, tcBytes: 0, tcPuts: 0, tcPreloaded: 0, tcEvicted: 0, preLoadedBytes: 0, preTotalBytes: 512 * 1024 * 1024, preCandidateBytes: 0, programBytes: 0 });   // 已載/總量分母欄位
+  assert.deepStrictEqual(tc.busyStats(), { preQueue: 0, preActive: 0, preDone: 0, preTotal: 0, preloading: false, preRemain: 0, preRemainBytes: 0, preSelected: 0, preDropped: 0, preScanned: 0, preCandidate: 0, tcEntries: 0, tcBytes: 0, tcPuts: 0, tcPreloaded: 0, tcEvicted: 0, preLoadedBytes: 0, preTotalBytes: 512 * 1024 * 1024, preCandidateBytes: 0, programBytes: 0 });   // 已載/總量分母欄位
   const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);   // 空 wasm 模組
   for (let k = 0; k < 3; k++) tc.put('tc1-k' + k, { bytes, escRecs: [], reexec: false, lastUsed: k, app: 'game.exe' });
   tc.precompileMods();
@@ -148,6 +160,19 @@ function rig(o) { let t = 0; const b = make(Object.assign({ now: () => t }, o));
     assert.strictEqual(tc.busyStats().preloading, false);
     for (let k = 0; k < 100 && tc.busyStats().preQueue + tc.busyStats().preActive > 0; k++) await new Promise((r) => setTimeout(r, 10));
     assert.strictEqual(tc.busyStats().preDone, 3, '預編完成計數');
+    // 掃描期即時計數（v860）：metadata 掃描未完、尚未選入時 busyStats 已有 preScanned
+    const wasm8 = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const tc2 = createTcache({ version: 1, appId: 'game.exe', backend: {
+      loadMetaEach: async (fn) => { for (let k = 0; k < 5; k++) fn({ key: 'tc1-s' + k, app: 'game.exe', bytes: 8, lastUsed: k }); await new Promise((r) => setTimeout(r, 60)); },
+      loadOne: async () => ({ bytes: wasm8, escRecs: [], reexec: false, lastUsed: 1, app: 'game.exe' }),
+      counts: async () => ({ entries: 5, metaEntries: 5 }),
+    } });
+    const p2 = tc2.preload();
+    await new Promise((r) => setTimeout(r, 15));
+    const bs2 = tc2.busyStats();
+    assert.strictEqual(bs2.preloading, true); assert.strictEqual(bs2.preScanned, 5, '掃描期 preScanned 即時計數'); assert.strictEqual(bs2.preSelected, 0);
+    await p2;
+    assert.strictEqual(tc2.busyStats().preCandidate, 5); assert.strictEqual(tc2.busyStats().preSelected, 5);
     console.log('busy_status：全部通過');
   });
 }

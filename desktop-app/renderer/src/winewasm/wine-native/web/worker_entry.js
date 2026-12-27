@@ -615,7 +615,7 @@ async function runConsole(msg, post) {
           tcHits: st.tcacheHits || 0, tcMiss: st.tcacheMisses || 0, smcCompiles: st.smcJitCompiles || 0,
           tcEntries: ts.entries || 0, tcBytes: ts.bytes || 0, tcMaxEntries: ts.maxEntries || 0, tcMaxBytes: ts.maxBytes || 0,
           preBytes: ts.modPrecompileBytes || 0, tcPuts: ts.puts || 0, tcEvicted: ts.evicted || 0,
-          preQueue: tc.preQueue || 0, preActive: tc.preActive || 0, preDone: tc.preDone || 0, preTotal: tc.preTotal || 0, preloading: !!tc.preloading, preRemain: tc.preRemain || 0, preRemainBytes: tc.preRemainBytes || 0, preSelected: tc.preSelected || 0,
+          preQueue: tc.preQueue || 0, preActive: tc.preActive || 0, preDone: tc.preDone || 0, preTotal: tc.preTotal || 0, preloading: !!tc.preloading, preRemain: tc.preRemain || 0, preRemainBytes: tc.preRemainBytes || 0, preSelected: tc.preSelected || 0, preScanned: tc.preScanned || 0, preCandidate: tc.preCandidate || 0,
           preLoadedBytes: tc.preLoadedBytes || 0, preTotalBytes: tc.preTotalBytes || 0, preCandidateBytes: tc.preCandidateBytes || 0,
           warmPending: modWarm && modWarm.pending ? modWarm.pending() : 0 };
         const busyNow = m.jitQueue + m.preQueue + m.preActive + m.warmPending > 0 || m.preloading || m.compileMs - lastCompileMs >= 25;
