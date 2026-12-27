@@ -195,6 +195,7 @@
       ge(op.i32_const(((guard.cacheAddr | 0) - 2 - 4096) | 0)); ge(op.local_get(2)); ge(op.i32_sub);
       ge(op.i32_ge_u); ge(op.local_set(3));
       if (guard.pageProt) {
+        ge(op.local_get(3)); ge(op.i32_eqz); ge(op.if_void); // v861 lazy prot read
         ge(op.local_get(0)); ge(op.i32_const(12)); ge(op.i32_shr_u); ge(op.i32_const(PB)); ge(op.i32_add);
         ge(op.i32_load8_u(0)); ge(op.local_get(1)); ge(op.i32_and); ge(op.local_get(1)); ge(op.i32_ne);
         ge(op.local_get(3)); ge(op.i32_or); ge(op.local_set(3));
@@ -205,6 +206,7 @@
         ge(op.i32_load8_u(0)); ge(op.local_get(1)); ge(op.i32_and); ge(op.local_get(1)); ge(op.i32_ne);
         ge(op.local_get(3)); ge(op.i32_or); ge(op.local_set(3));
         ge(op.end);
+        ge(op.end); // v861 lazy prot read
       }
       ge(op.local_get(3));
       ge(op.if_void);

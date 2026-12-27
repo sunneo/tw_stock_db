@@ -267,7 +267,7 @@ function createRenderer(opts) {
   function invalidateGlState() { cs = null; }
   function submit() {
     if (!segs.length || !pi) { segs.length = 0; pv = pi = 0; return; }
-    if (!cs) { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); }
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); // v861 always bind (multi-seg)
     gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(vdata, 0, pv * 32), gl.STREAM_DRAW);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata.subarray(0, pi), gl.STREAM_DRAW);
     for (const d of segs) submitSeg(d);

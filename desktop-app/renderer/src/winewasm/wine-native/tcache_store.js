@@ -375,13 +375,13 @@ function createTcache(opts = {}) {
         if (typeof backend.loadMetaEach === 'function' && typeof backend.loadOne === 'function') {
           try {
             const rows = [];
-            await backend.loadMetaEach((m) => { rows.push(m); stats.preloadScanSeenEntries++; });   // 掃描期即時計數：分類/選入完成前標籤也要有數量（v860）
+            await backend.loadMetaEach((m) => { rows.push(m); stats.preloadScanSeenEntries++; }, prefix);   // 掃描期即時計數：分類/選入完成前標籤也要有數量（v860）
             // metadata 與 bytes 存量差太多＝舊版存量未回填：全量掃一次回填，
             // 否則舊條目永遠不可見、後端膨脹也量不到。
             let partial = rows.length === 0;
             if (!partial && typeof backend.counts === 'function') {
-              const c = await backend.counts();
-              if (c && c.entries > rows.length + Math.max(64, rows.length * 0.1)) partial = true;
+              const c = await backend.counts(prefix);
+              if (c && c.metaEntries > rows.length + Math.max(64, rows.length * 0.1)) partial = true;
             }
             if (!partial) metas = rows;
           } catch (_) { stats.backendErrors++; }
@@ -645,12 +645,13 @@ function createIndexedDbBackend(opts = {}) {
         range = IDBKeyRange.bound(lastKey, prefix + '\uffff', true, false);
       }
     },
-    loadMetaEach: (fn) => cursorEach(openMeta, 'meta', fn, undefined, false),
+    loadMetaEach: (fn, prefix) => cursorEach(openMeta, 'meta', fn, prefixRange(prefix), false),
     loadOne: async (key) => (await tx(openBytes, 'tcache', 'readonly', (s) => s.get(key))) || null,
     loadMany: async (keys) => { const reqs = await tx(openBytes, 'tcache', 'readonly', (s) => keys.map((k) => s.get(k))); return (reqs || []).map((r) => (r && r.result) || null); },
-    counts: async () => {
-      const entries = await tx(openBytes, 'tcache', 'readonly', (s) => s.count());
-      const metaEntries = await tx(openMeta, 'meta', 'readonly', (s) => s.count());
+    counts: async (prefix) => {
+      const range = prefixRange(prefix);
+      const entries = await tx(openBytes, 'tcache', 'readonly', (s) => range ? s.count(range) : s.count());
+      const metaEntries = await tx(openMeta, 'meta', 'readonly', (s) => range ? s.count(range) : s.count());
       return { entries: entries | 0, metaEntries: metaEntries | 0 };
     },
     // 舊版清理：key cursor 只讀 key（不 materialize bytes），分批刪除兩庫。

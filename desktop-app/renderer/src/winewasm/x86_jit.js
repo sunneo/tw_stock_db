@@ -575,7 +575,7 @@
         emit(op.i32_const(12)); emit(op.i32_shr_u); emit(op.i32_const(PB)); emit(op.i32_add);
         emit(op.i32_load8_u(0)); needBad();
       };
-      nullBad(PB, sz, need, needBad, protBad);
+      nullBad(PB, sz, need, needBad, protBad, true); // v861 always lazy: wild addr faults with exact si_addr
       emit(op.if_void);
       emit(op.local_get(NG)); emit(op.i32_const(need)); emit(op.call(0)); emit(op.drop); emit(op.unreachable);
       emit(op.end);

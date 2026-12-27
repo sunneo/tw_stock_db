@@ -1086,7 +1086,7 @@ static HRESULT WINAPI Gam_Set(void*self,DWORD fl,const WORD*r){ int i,on=0; (voi
   for(i=0;i<768;i++){ g_gamma[i]=r[i]; if((r[i]>>8)!=(i&255))on=1; }
   g_gamma_on=on; logmsg("SetGammaRamp\n"); return DD_OK; }
 static void *gam_vt[]={(void*)Gam_QI,(void*)Gam_AddRef,(void*)Gam_Release,(void*)Gam_Get,(void*)Gam_Set};
-static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;s->attached=att;return DD_OK;}
+static HRESULT WINAPI Surf_AddAttached(void*self,void*att){Surface*s=self;if(s->attached==att)return DD_OK;if(att)((Surface*)att)->ref++;if(s->attached)Surf_Release(s->attached);s->attached=att;return DD_OK;} /* v861 attached holds a ref */
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx);
 /* 覆疊：這個裝置沒有覆疊硬體能力，對一般表面照 DirectDraw 回 DDERR_NOTAOVERLAYSURFACE */
 static HRESULT WINAPI Surf_AddOverlayDirtyRect(void*self,RECT_*r){(void)self;(void)r;return DDERR_NOTAOVERLAYSURFACE;}
@@ -1380,7 +1380,7 @@ static HRESULT WINAPI Surf_GetColorKey(void*self,DWORD flags,void*key){
 static HRESULT WINAPI Surf_GetStatus(void*self,DWORD flags){(void)self;(void)flags;return DD_OK;}
 static HRESULT WINAPI Surf_DeleteAttached(void*self,DWORD flags,void*att){
   Surface*s=self;(void)flags;
-  if(!att||s->attached==att)s->attached=NULL;
+  if(!att||s->attached==att){Surface*old=s->attached;s->attached=NULL;if(old)Surf_Release(old);}
   return DD_OK;}
 typedef HRESULT (WINAPI *PFN_EnumSurfCb)(void*,void*,void*);
 static HRESULT WINAPI Surf_EnumAttached(void*self,void*ctx,void*cb){

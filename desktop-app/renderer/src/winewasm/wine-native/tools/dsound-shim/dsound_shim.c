@@ -367,7 +367,7 @@ static HRESULT WINAPI buf_GetCaps(Buffer*b,DWORD*caps){
 static HRESULT WINAPI buf_GetCurrentPosition(Buffer*b,DWORD*play,DWORD*write){
   if(b->cursorMode){ if(!b->kind) b->kind=1; advance_emit(b); }
   DWORD p=cur_pos(b);
-  if(b->playing) b->seenAbs=abs_pos(b);
+  if(b->playing){ DWORD a=abs_pos(b); if((LONG)(a-b->seenAbs)<0){ a=b->seenAbs; p=b->size?a%b->size:0; } b->seenAbs=a; } /* v861 cursor never goes back */
   if(play) *play=p;
   if(write){
     DWORD w=align_down(b,p+byte_rate(b)/10); /* write cursor ~100ms ahead */
