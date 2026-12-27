@@ -732,8 +732,7 @@ function createRenderer(opts) {
     if (sw > 4096 || dw > 4096 || sh > 4096 || dh > 4096 || (key >= 0 && key > (bpp === 16 ? 0xffff : 0xffffff))) return false;
     for (const t of [s, d]) if (t.pitch <= 0 || (t.pitch & 3) || t.pitch < t.w * (bpp >>> 3) || t.w > maxTex || t.h > maxTex) return false;
     if (!fits(buffer, base, s.addr, s.pitch * s.h) || !fits(buffer, base, d.addr, d.pitch * d.h)) return false;
-    const dk = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);
-    if (!dk || dk.h !== d.h) return false;
+    const dk = colorSurface(buffer, base, d.addr, d.w, d.h, d.pitch, bpp, true); // v862 dst not resident: create, never silently drop ring blit
     const mem = new Uint8Array(buffer, base);
     const a = colorSurface(buffer, base, s.addr, s.w, s.h, s.pitch, bpp, true);
     const b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);

@@ -1072,7 +1072,7 @@ static DWORD WINAPI Surf_Release(void*self){Surface*s=self;lognum("Surf_Release 
     if(g_dd&&g_dd->primary&&g_dd->primary->attached==s)g_dd->primary->attached=NULL;
     if(dg_last_surf==s)dg_last_surf=0;
     gpu_discard(s->pixels,s->pitch*s->h); surf_drop_dib(s,0); surf_drop_dc(s);
-    if(s->attached){ Surface*att=s->attached; s->attached=NULL; Surf_Release(att); }
+    if(s->attached){ Surface*att=s->attached; s->attached=NULL; Surf_Release(att); } if(s->pal)Pal_Release(s->pal); if(s->clipper)Clip_Release(s->clipper);
     if(!s->extmem&&s->pixels)free_(s->pixels);free_(s);return 0;}return s->ref;}
 /* ---- IDirectDrawGammaControl：表只在換頁顯示時套用，不改表面內容 ---- */
 #define GAMMA_SURF(p) ((Surface*)((BYTE*)(p)-__builtin_offsetof(Surface,gvt)))
@@ -1347,7 +1347,7 @@ static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE 
   fill_desc(s,desc); return DD_OK;
 }
 static HRESULT WINAPI Surf_Restore(void*self){(void)self;return DD_OK;}
-static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self; int other=pal&&s->pal!=pal; s->pal=pal;
+static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self; int other=pal&&s->pal!=pal; if(pal)((Palette*)pal)->ref++; if(s->pal)Pal_Release(s->pal); s->pal=pal;
   ring(12,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,(DWORD)pal,0,0,0,0); logmsg("Surf_SetPalette\n");
   if(other&&g_dd&&s==g_dd->primary)palette_changed(pal); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){

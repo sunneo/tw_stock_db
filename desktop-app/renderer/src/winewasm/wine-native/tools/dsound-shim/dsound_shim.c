@@ -507,6 +507,8 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
       DWORD a=align_down(b,abs_pos(b)), p=a%b->size, end=((p2&&b2)?b2:(DWORD)((BYTE*)p1-b->data)+b1)%b->size;
       DWORD startOff=(DWORD)((BYTE*)p1-b->data)%b->size;
       DWORD spanStart=a+(startOff+b->size-p)%b->size;
+      while((LONG)(spanStart-b->emitAbs)>(LONG)(b->size/2)&&spanStart>=b->size)spanStart-=b->size; /* v862 nearest lap to watermark */
+      while((LONG)(b->emitAbs-spanStart)>(LONG)(b->size/2))spanStart+=b->size;
       b->painted=1; b->paintAbs=a+(end+b->size-p)%b->size;
       b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
       /* v860 FT 首次聲音重複：Play 時 guessed cursorMode 已用 emit_lead 提前送出 LEAD_MS，
@@ -515,7 +517,8 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
       { DWORD skip=0;
         if((LONG)(b->emitAbs-spanStart)>0){ skip=b->emitAbs-spanStart; if(skip>painted) skip=painted; }
         if(p1&&b1){ DWORD n=b1>skip?b1-skip:0; if(n) send_scaled(b,(const BYTE*)p1+skip,n); skip=skip>b1?skip-b1:0; }
-        if(p2&&b2){ DWORD n=b2>skip?b2-skip:0; if(n) send_scaled(b,(const BYTE*)p2+skip,n); } }
+        if(p2&&b2){ DWORD n=b2>skip?b2-skip:0; if(n) send_scaled(b,(const BYTE*)p2+skip,n); }
+        if((LONG)(spanStart+painted-b->emitAbs)>0)b->emitAbs=spanStart+painted; }
       return DS_OK;
     }
     advance_emit(b);
