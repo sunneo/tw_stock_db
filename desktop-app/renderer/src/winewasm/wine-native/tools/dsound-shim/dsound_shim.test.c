@@ -79,4 +79,8 @@ int main(void){ Buffer*b; DWORD w,i,c;
     if(src-src0>44100*12){ bad++; printf("FAIL FT-like refill: source advanced %u frames in 10.5s\n",src-src0); }
     else printf("ok   FT-like refill: source advanced %u frames in 10.5s\n",src-src0);
     maxHoles=1; seq("FT-like refill stream (stall hole only)",44100*8); maxHoles=0; }
+  /* v860 FT 首次：prefilled guessed cursorMode 先送 LEAD，之後 paint-ahead 改路徑不可重送同一段 */
+  { b=start(262144); fill(b,0,262144); PLAY(b,1);
+    for(i=0;i<40;i++){ DWORD c2; T+=50; GETPOS(b,&c2); fill(b,(c2+17640)%b->size,17640); }
+    maxHoles=2; seq("guessed lead then paint-ahead: no replay",44100*2); maxHoles=0; }
   printf(bad?"FAILED %d\n":"PASS\n",bad); return bad!=0; }

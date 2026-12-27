@@ -194,23 +194,26 @@ static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":
 #define GPU_ANNOUNCE() ((void)0)
 #endif
 static DWORD g_gp[18];
+static void ring_flush(void);   /* 定義在 gpu_blit 後；直接敲門前先送出 ring 保順序 */
 /* 主畫面的伽瑪表（紅綠藍各 256 個 WORD）；g_gamma_on＝0 代表原樣 */
 static WORD g_gamma[768]; static int g_gamma_on;
 static int gpu_on(void){ return GPU_HOSTFLAG==FLUSH_MAGIC; }
 /* why＝呼叫端函式名：宿主按它統計每個同步點造成幾次讀回 */
-static void gpu_flush_(const void*p,DWORD len,DWORD coloronly,const char*why){ if(!gpu_on())return; g_gp[0]=(DWORD)p; g_gp[1]=len; g_gp[2]=coloronly; g_gp[3]=(DWORD)why; HOST_CALL(FLUSH_MAGIC,g_gp); }
+static void gpu_flush_(const void*p,DWORD len,DWORD coloronly,const char*why){ ring_flush(); if(!gpu_on())return; g_gp[0]=(DWORD)p; g_gp[1]=len; g_gp[2]=coloronly; g_gp[3]=(DWORD)why; HOST_CALL(FLUSH_MAGIC,g_gp); }
 static void gpu_sync_(Surface*s,const char*why){ if(s&&s->pixels&&s->bpp>8)gpu_flush_(s->pixels,s->pitch*s->h,1,why); }
 #define gpu_sync(s) gpu_sync_((s),__func__)
 #define gpu_sync_all() gpu_flush_(0,0,0,__func__)
-static void gpu_discard(const void*p,DWORD len){ if(!gpu_on()||!p||!len)return; g_gp[0]=(DWORD)p; g_gp[1]=len; HOST_CALL(DISCARD_MAGIC,g_gp); }
+static void gpu_discard(const void*p,DWORD len){ ring_flush(); if(!gpu_on()||!p||!len)return; g_gp[0]=(DWORD)p; g_gp[1]=len; HOST_CALL(DISCARD_MAGIC,g_gp); }
 /* 回 1＝宿主清好了；0＝呼叫端自己清（清之前已同步過） */
 static int gpu_clear(DWORD kind,const void*p,DWORD w,DWORD h,DWORD pitch,DWORD bpp,DWORD value,LONG x0,LONG y0,LONG x1,LONG y1){
+  ring_flush();
   if(!gpu_on())return 0;
   g_gp[0]=kind; g_gp[1]=(DWORD)p; g_gp[2]=w; g_gp[3]=h; g_gp[4]=pitch; g_gp[5]=bpp; g_gp[6]=value; g_gp[7]=x0; g_gp[8]=y0; g_gp[9]=x1; g_gp[10]=y1;
   if(HOST_CALL(CLEAR_MAGIC,g_gp)==1)return 1;
   gpu_flush_(p,pitch*h,0,"clear"); return 0; }
 /* 同格式表面間搬一塊矩形。回 1＝宿主在顯示卡上搬好了；0＝呼叫端用記憶體搬（兩邊都已同步） */
 static int gpu_copy(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD dx,DWORD dy,DWORD w,DWORD h){
+  ring_flush();
   if(!gpu_on())return 0;
   if(src->bpp==dst->bpp&&src->bpp>8&&src->w==dst->w&&src->h==dst->h&&src->pitch==dst->pitch&&src->pixels&&dst->pixels){
     g_gp[0]=(DWORD)src->pixels; g_gp[1]=(DWORD)dst->pixels; g_gp[2]=src->w; g_gp[3]=src->h; g_gp[4]=src->pitch; g_gp[5]=src->bpp;
@@ -220,12 +223,70 @@ static int gpu_copy(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD dx,DWORD dy,
 
 /* 縮放或帶來源色鍵的搬移交給顯示卡。回 1＝做好了；0＝呼叫端照舊（要自己同步） */
 static int gpu_blit(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD sw,DWORD sh,DWORD dx,DWORD dy,DWORD dw,DWORD dh,int keyed){
+  ring_flush();
   if(!gpu_on()||src==dst||src->bpp!=dst->bpp||(src->bpp!=16&&src->bpp!=32)||!src->pixels||!dst->pixels)return 0;
   g_gp[0]=(DWORD)src->pixels; g_gp[1]=src->w; g_gp[2]=src->h; g_gp[3]=src->pitch;
   g_gp[4]=(DWORD)dst->pixels; g_gp[5]=dst->w; g_gp[6]=dst->h; g_gp[7]=dst->pitch; g_gp[8]=src->bpp;
   g_gp[9]=sx; g_gp[10]=sy; g_gp[11]=sw; g_gp[12]=sh; g_gp[13]=dx; g_gp[14]=dy; g_gp[15]=dw; g_gp[16]=dh;
   g_gp[17]=keyed?(src->bpp==16?(src->key_src&0xFFFF):src->key_src):0xFFFFFFFFu;
   return HOST_CALL(BLIT_MAGIC,g_gp)==1; }
+
+/* ---- 客體 ring：D3D 整批／2D blit／clear 累積多批一次敲門（v860） ----
+ * 每批一次 int 0xfa 的進出翻譯模組成本約佔一幀 25%（500 批）；ring 把參數快照＋
+ * 頂點/索引/矩陣複製進 arena，同步點（present/Lock/GetDC/CPU 繪圖/EndScene/滿）才 flush。
+ * 貼圖與畫面內容不複製：任何可能改寫表面像素的路徑都先 flush（gpu_flush_／present／
+ * gpu_clear/copy/blit/discard 直接敲門前），順序與逐批敲門相同。舊宿主不寫旗標就不啟用。 */
+#define RING_MAGIC 0x47415253u   /* 'SRAG' */
+#ifndef RING_HOSTFLAG
+#define RING_HOSTFLAG (*(volatile DWORD*)0x00f011c0)
+#endif
+#define RING_ENTRIES 1024
+#define RING_ENTRY_WORDS 80
+#define RING_ARENA (4*1024*1024)
+static DWORD *g_ring; static DWORD g_ring_n,g_ring_arena_used; static BYTE *g_ring_arena;
+static int ring_on(void){ return RING_HOSTFLAG==RING_MAGIC; }
+static int ring_init(void){
+  if(g_ring)return 1;
+  g_ring=alloc(16+RING_ENTRIES*RING_ENTRY_WORDS*4);
+  g_ring_arena=alloc(RING_ARENA);
+  return g_ring&&g_ring_arena; }
+static void ring_flush(void){
+  if(!g_ring_n)return;
+  g_ring[0]=g_ring_n; g_ring[1]=g_ring_arena_used; g_ring[2]=0; g_ring[3]=0;
+  HOST_CALL(RING_MAGIC,g_ring);
+  g_ring_n=0; g_ring_arena_used=0; }
+/* 回傳 entry 參數區（80-1 字組）；arena_need＝這批要複製進 arena 的位元組。NULL＝走原路 */
+static DWORD* ring_entry(DWORD kind,DWORD arena_need){
+  DWORD *e;
+  if(!ring_on()||!ring_init())return NULL;
+  if(g_ring_n>=RING_ENTRIES||g_ring_arena_used+arena_need>RING_ARENA){
+    ring_flush();
+    if(arena_need>RING_ARENA)return NULL; }
+  e=g_ring+4+g_ring_n*RING_ENTRY_WORDS;
+  e[0]=kind; g_ring_n++;
+  return e+1; }
+static BYTE* ring_arena(DWORD n){
+  BYTE *p=g_ring_arena+g_ring_arena_used;
+  g_ring_arena_used+=(n+15)&~15u;
+  return p; }
+/* 2D blit 入列（參數同 gpu_blit 的 g_gp 18 字組）。回 1＝已入列 */
+static int ring_blit(Surface*src,Surface*dst,DWORD sx,DWORD sy,DWORD sw,DWORD sh,DWORD dx,DWORD dy,DWORD dw,DWORD dh,int keyed){
+  DWORD *e;
+  if(!gpu_on()||src==dst||src->bpp!=dst->bpp||(src->bpp!=16&&src->bpp!=32)||!src->pixels||!dst->pixels)return 0;
+  e=ring_entry(2,0); if(!e)return 0;
+  e[0]=(DWORD)src->pixels; e[1]=src->w; e[2]=src->h; e[3]=src->pitch;
+  e[4]=(DWORD)dst->pixels; e[5]=dst->w; e[6]=dst->h; e[7]=dst->pitch; e[8]=src->bpp;
+  e[9]=sx; e[10]=sy; e[11]=sw; e[12]=sh; e[13]=dx; e[14]=dy; e[15]=dw; e[16]=dh;
+  e[17]=keyed?(src->bpp==16?(src->key_src&0xFFFF):src->key_src):0xFFFFFFFFu;
+  return 1; }
+/* clear 入列（參數同 gpu_clear 的 g_gp 11 字組）。回 1＝已入列 */
+static int ring_clear(DWORD kind,const void*p,DWORD w,DWORD h,DWORD pitch,DWORD bpp,DWORD value,LONG x0,LONG y0,LONG x1,LONG y1){
+  DWORD *e;
+  if(!gpu_on())return 0;
+  e=ring_entry(3,0); if(!e)return 0;
+  e[0]=kind; e[1]=(DWORD)p; e[2]=w; e[3]=h; e[4]=pitch; e[5]=bpp; e[6]=value;
+  e[7]=(DWORD)x0; e[8]=(DWORD)y0; e[9]=(DWORD)x1; e[10]=(DWORD)y1;
+  return 1; }
 
 /* ---- 16 位元表面的像素記憶體改用 565 點陣區：GetDC 直接交出裝置內容，不必整張轉換 ---- */
 /* 畫面類表面像素後面多留 256 KB（有些程式會寫過頭）；貼圖不留：Diablo II 的 Direct3D 模式建上千張
@@ -542,6 +603,7 @@ static void grow_main_to_mode(DD*d){
 }
 
 static void present(Surface *s){
+  ring_flush();
   if(!g_dd||!g_dd->hwnd||!s||!s->pixels||dg_in_present)return;
   dg_in_present=1;
   /* BITMAPINFOHEADER(40) + 256 RGBQUAD */
@@ -1063,7 +1125,8 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
     x0=lx0;y0=ly0;x1=lx1;y1=ly1;
     dg_cmd_n[0]++; if(x1>x0&&y1>y0)dg_cmd_px[0]+=(x1-x0)*(y1-y0);
     if(!(bytes>1&&(s->caps&(DDSCAPS_PRIMARYSURFACE|DDSCAPS_BACKBUFFER|0x2000 /* 3DDEVICE */))&&x1>x0&&y1>y0
-        &&gpu_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,color,x0,y0,x1,y1))){
+        &&(ring_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,color,x0,y0,x1,y1)
+           ||gpu_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,color,x0,y0,x1,y1)))){
       gpu_sync(s);
       for(y=y0;y<y1;y++)
         fill_pat(s->pixels+y*s->pitch+x0*bytes,pat,(x1>x0?(x1-x0)*bytes:0));
@@ -1100,7 +1163,8 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
   int keysrc=(flags&0x8000)&&ss->has_key_src;
   int keydst=(flags&0x4000)&&s->has_key_dst;
   dg_cmd_n[(keysrc||keydst)?2:1]++; dg_cmd_px[(keysrc||keydst)?2:1]+=dw*dh;
-  if(!keysrc&&!keydst&&dw==sw&&dh==sh&&s!=ss){
+  if(!keydst&&ring_blit(ss,s,sx,sy,sw,sh,dx,dy,dw,dh,keysrc))dh=0;   /* 入列，flush 時顯示卡搬 */
+  else if(!keysrc&&!keydst&&dw==sw&&dh==sh&&s!=ss){
     if(gpu_copy(ss,s,sx,sy,dx,dy,dw,dh))dh=0; }   /* 顯示卡搬好了，下面的記憶體迴圈不跑 */
   else if(!keydst&&gpu_blit(ss,s,sx,sy,sw,sh,dx,dy,dw,dh,keysrc))dh=0;
   else { gpu_sync(ss); gpu_sync(s); }
@@ -1111,7 +1175,14 @@ static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD 
     } else if(dw==sw&&dh==sh&&bytes==1){ /* keyed 8bpp span: direct bytes, no per-px memcpy_ */
       BYTE*dp=s->pixels+yy*s->pitch+dx; const BYTE*sp=ss->pixels+srcy*ss->pitch+sx;
       DWORD n=dw; if(dx+n>s->w)n=s->w-dx;
-      for(x=0;x<n;x++){ BYTE px=sp[x];
+      if(keysrc&&!keydst){ /* 2D sprite 常見：DWORD 一次 4 像素，全鍵跳、無鍵整字複製 */
+        DWORD key4=(BYTE)ss->key_src; key4|=key4<<8; key4|=key4<<16;
+        for(x=0;x+4<=n;x+=4){ DWORD v; memcpy_(&v,sp+x,4);
+          if(v==key4)continue;
+          { DWORD t=v^key4; if(!(((t-0x01010101u)&~t)&0x80808080u)){ memcpy_(dp+x,&v,4); continue; } }
+          { DWORD k; for(k=0;k<4;k++)if(sp[x+k]!=(BYTE)ss->key_src)dp[x+k]=sp[x+k]; } }
+        for(;x<n;x++)if(sp[x]!=(BYTE)ss->key_src)dp[x]=sp[x];
+      } else for(x=0;x<n;x++){ BYTE px=sp[x];
         if(keysrc&&px==(BYTE)ss->key_src)continue;
         if(keydst&&dp[x]!=(BYTE)s->key_dst)continue;
         dp[x]=px; }
@@ -1148,7 +1219,8 @@ static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
   Surface *back=s->attached;
   dg_flip++; ring(6,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,back?back->w:0,0,0,0,0); logmsg("Surf_Flip\n");
   dg_cmd_n[3]++; dg_cmd_px[3]+=s->w*s->h;
-  if(back&&back->pixels&&s->pixels&&!gpu_copy(back,s,0,0,0,0,s->w,s->h)){
+  if(back&&back->pixels&&s->pixels&&ring_blit(back,s,0,0,s->w,s->h,0,0,s->w,s->h,0)){ /* 入列，present 前 flush */ }
+  else if(back&&back->pixels&&s->pixels&&!gpu_copy(back,s,0,0,0,0,s->w,s->h)){
     /* 主表面與後緩衝尺寸／pitch 不同（切解析度中）時逐列複製，整塊複製會錯列 */
     DWORD y,rows=s->h<back->h?s->h:back->h,row=s->pitch<back->pitch?s->pitch:back->pitch;
     DWORD wb=(s->w<back->w?s->w:back->w)*(s->bpp/8); if(row>wb)row=wb;
@@ -1623,7 +1695,7 @@ static HRESULT WINAPI Dev_EnumTextureFormats(void*self,void*cb,void*ctx){
 static HRESULT WINAPI Dev_BeginScene(void*self){Dev*d=self;
   d->inScene=1; logmsg("Dev_BeginScene\n"); return DD_OK;}
 static HRESULT WINAPI Dev_EndScene(void*self){Dev*d=self;
-  d->inScene=0; logmsg("Dev_EndScene\n"); return DD_OK;}
+  d->inScene=0; ring_flush(); logmsg("Dev_EndScene\n"); return DD_OK;}
 static HRESULT WINAPI Dev_GetDirect3D(void*self,void**out){(void)self;
   if(!out)return DDERR_INVALIDPARAMS;
   if(g_d3d)g_d3d->ref++; *out=g_d3d; return DD_OK;}
@@ -2291,6 +2363,7 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     { DWORD set=d->tss[0][11]&0xFFFF,w=set<8?d->rs[128+set]:0; /* WRAP0..7：該貼圖座標組的 unwrap 旗標 */
       g_rp[76]=TEXWRAP_MAGIC|(w&3)|(!d->rs[4]?4:0); }
     if(g_rsetup)return 1;
+    ring_flush();
     g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1;
     for(i=0;i<3;i++){ float*f=(float*)&g_rp[24+i*6]; f[0]=q[i]->x; f[1]=q[i]->y; f[2]=q[i]->z; g_rp[24+i*6+3]=q[i]->c;
       f[4]=q[i]->tu[0]; f[5]=q[i]->tv[0]; g_rp[43+i]=q[i]->sp; ((float*)g_rp)[72+i]=sane_iw(q[i]->iw); }
@@ -2735,6 +2808,23 @@ static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,i
   if(vp[2]&&vp[3]){ vx=(float)vp[0]; vy=(float)vp[1]; vw=(float)vp[2]; vh=(float)vp[3]; minz=((float*)d->viewport)[4]; maxz=((float*)d->viewport)[5]; }
   host_xform(d,g_rp+58,vx,vy,vw,vh,minz,maxz);
   g_rp[69]=(DWORD)d->mats[4]; g_rp[70]=(DWORD)d->mats[2]; g_rp[71]=(DWORD)d->mats[3];
+  /* ring 入列：先預檢貼圖座標範圍（宿主超限回 FFFFFFFF 要客體走通用路徑，延後就無法重演） */
+  if(ring_on()&&count<=(1u<<20)){
+    int bad=0;
+    if(g_rp[8]&&toff>=0){ DWORD tw=g_rp[9],th=g_rp[10],fl=(g_rp[76]>>8)==(TEXWRAP_MAGIC>>8)?g_rp[76]&7:0;
+      float lim=(fl&3)?(float)(16000-(tw>th?tw:th)):16000.0f; DWORD vi;
+      for(vi=0;vi<count;vi++){ float u=*(float*)(v+vi*stride+toff)*(float)tw, vv=*(float*)(v+vi*stride+toff+4)*(float)th;
+        if(!(u>-lim&&u<lim&&vv>-lim&&vv<lim)){ bad=1; break; } } }
+    if(!bad){
+      DWORD need=count*(DWORD)stride+(idx?n*2:0)+192;
+      DWORD *e=ring_entry(1,need);
+      if(e){ int wi; BYTE *ar;
+        for(wi=0;wi<77;wi++)e[wi]=g_rp[wi];
+        ar=ring_arena(count*(DWORD)stride); memcpy_(ar,v,count*(DWORD)stride); e[46]=(DWORD)ar;
+        if(idx){ ar=ring_arena(n*2); memcpy_(ar,idx,n*2); e[49]=(DWORD)ar; }
+        for(wi=0;wi<3;wi++){ ar=ring_arena(64); memcpy_(ar,(void*)g_rp[69+wi],64); e[69+wi]=(DWORD)ar; }
+        return 1; } } }
+  ring_flush();
   r=HOST_CALL(BATCH_MAGIC,g_rp);
   if(r==0xFFFFFFFFu)FALL(12);   /* 貼圖座標超出定點範圍，宿主沒畫 */
   d->px+=r; return 1;
@@ -2783,7 +2873,8 @@ static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
     lognum("Dev_Clear color=",(LONG)color); }
   if(s&&s->pixels&&(flags&1)){ /* D3DCLEAR_TARGET */
     DWORD c=surf_color(s,color),i,cnt=(rects&&n)?n:1; LONG all[4]={0,0,(LONG)s->w,(LONG)s->h}; LONG*r=(rects&&n)?(LONG*)rects:all;
-    for(i=0;i<cnt;i++)if(!(s->bpp>8&&gpu_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,c,r[i*4],r[i*4+1],r[i*4+2],r[i*4+3]))){
+    for(i=0;i<cnt;i++)if(!(s->bpp>8&&(ring_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,c,r[i*4],r[i*4+1],r[i*4+2],r[i*4+3])
+        ||gpu_clear(1,s->pixels,s->w,s->h,s->pitch,s->bpp,c,r[i*4],r[i*4+1],r[i*4+2],r[i*4+3])))){
       gpu_sync(s); surf_fill_rect(s,r[i*4],r[i*4+1],r[i*4+2],r[i*4+3],color); }
     d->px+=s->w*s->h; }
   if(s&&(flags&2)){ float*zb=dev_zbuf(d,s); /* D3DCLEAR_ZBUFFER */
@@ -2793,7 +2884,7 @@ static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
         if(x1<0)x1=0; if(y1<0)y1=0;
         if(x2>(LONG)s->w)x2=(LONG)s->w;
         if(y2>(LONG)s->h)y2=(LONG)s->h;
-        if(x2<=x1||y2<=y1||gpu_clear(2,zb,s->w,s->h,s->w*4,32,zv.u,x1,y1,x2,y2))continue;
+        if(x2<=x1||y2<=y1||ring_clear(2,zb,s->w,s->h,s->w*4,32,zv.u,x1,y1,x2,y2)||gpu_clear(2,zb,s->w,s->h,s->w*4,32,zv.u,x1,y1,x2,y2))continue;
         for(y=y1;y<y2;y++)fill_dw(zb+y*s->w+x1,zv.u,x2-x1); } } }
   if(s&&(flags&4)){ BYTE*sb=dev_sbuf(d,s); /* D3DCLEAR_STENCIL */
     if(sb){ BYTE v=(BYTE)(stencil&255);

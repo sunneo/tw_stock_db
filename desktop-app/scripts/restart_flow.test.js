@@ -71,11 +71,12 @@ const R = new Function(src.slice(s0, s1) + '\nreturn { faRestartPlan, faRestartC
   ok(R.faWineRelaunchAdvice(null, 5).suggest === false, '量不到 heap（非 Chromium）：不建議');
 
   // 12. Wine 結束後自動回收 renderer：以程序工作集／私有記憶體為準（JS heap 量不到 worker wasm）
-  ok(R.faWineRecycleDecision({ wsMB: 2375, privMB: 2200, wineRunsActive: 0 }).recycle === true, '關遊戲後程序仍 2375 MB：自動回收');
+  ok(R.faWineRecycleDecision({ wsMB: 2375, privMB: 2200, wineRunsActive: 0 }).recycle === false, 'v860 收緊：關遊戲後 2375 MB 不自動回收 renderer（只回收 worker）');
+  ok(R.faWineRecycleDecision({ wsMB: 2600, privMB: 2500, wineRunsActive: 0 }).recycle === true, '極端殘留 2600 MB：才回收');
   ok(R.faWineRecycleDecision({ wsMB: 263, privMB: 179, wineRunsActive: 0 }).recycle === false, '閒置約 263 MB：不回收');
   ok(R.faWineRecycleDecision({ wsMB: 2375, privMB: 2200, wineRunsActive: 1 }).recycle === false, '還有 Wine 在跑：不回收');
   ok(R.faWineRecycleDecision({ wsMB: null, privMB: null, heapMB: 2000, wineRunsActive: 0 }).recycle === false, '量不到程序記憶體：不自動回收（退回 heap 建議）');
-  ok(R.faWineRecycleDecision({ wsMB: 300, privMB: 1500, wineRunsActive: 0 }).recycle === true, '私有記憶體高（工作集被換出）：回收');
+  ok(R.faWineRecycleDecision({ wsMB: 300, privMB: 1500, wineRunsActive: 0 }).recycle === false, 'v860 收緊：私有 1500 MB 不自動回收');
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);

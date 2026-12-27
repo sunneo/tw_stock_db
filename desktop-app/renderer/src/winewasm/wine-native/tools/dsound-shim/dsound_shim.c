@@ -505,10 +505,17 @@ static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
     }
     if(painted && painted<b->size){
       DWORD a=align_down(b,abs_pos(b)), p=a%b->size, end=((p2&&b2)?b2:(DWORD)((BYTE*)p1-b->data)+b1)%b->size;
+      DWORD startOff=(DWORD)((BYTE*)p1-b->data)%b->size;
+      DWORD spanStart=a+(startOff+b->size-p)%b->size;
       b->painted=1; b->paintAbs=a+(end+b->size-p)%b->size;
       b->lastEmit=p; b->hasEmit=1; b->lastEmitTick=GetTickCount();
-      if(p1&&b1) send_scaled(b,(const BYTE*)p1,b1);
-      if(p2&&b2) send_scaled(b,(const BYTE*)p2,b2);
+      /* v860 FT 首次聲音重複：Play 時 guessed cursorMode 已用 emit_lead 提前送出 LEAD_MS，
+         之後判定其實是 paint-ahead 改走 paint 路徑時，同一段會再送一次（第一次聲音不停重複，
+         重載存檔重建 buffer 才正常）。已送到的 emitAbs 之前的部分修剪掉，不重送。 */
+      { DWORD skip=0;
+        if((LONG)(b->emitAbs-spanStart)>0){ skip=b->emitAbs-spanStart; if(skip>painted) skip=painted; }
+        if(p1&&b1){ DWORD n=b1>skip?b1-skip:0; if(n) send_scaled(b,(const BYTE*)p1+skip,n); skip=skip>b1?skip-b1:0; }
+        if(p2&&b2){ DWORD n=b2>skip?b2-skip:0; if(n) send_scaled(b,(const BYTE*)p2+skip,n); } }
       return DS_OK;
     }
     advance_emit(b);

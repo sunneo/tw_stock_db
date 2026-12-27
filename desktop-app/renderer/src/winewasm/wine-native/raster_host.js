@@ -22,6 +22,8 @@ const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標�
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
 const TEXWRAP_MAGIC = 0x46525700;   // 參數 76 的高 24 位元；低位元旗標：1＝WRAPU unwrap、2＝WRAPV unwrap、4＝TEXTUREPERSPECTIVE 關（仿射）。舊轉接層沒填時當 0
 const BLENDX_MAGIC = 0x42415852, BLENDX_FLAG_ADDR = 0x00f011bc;   // 'RXAB'：混合欄位可以是 0x100｜來源係數<<4｜目的係數（D3DBLEND 1..10）
+const RING_MAGIC = 0x47415253, RING_FLAG_ADDR = 0x00f011c0;   // 'SRAG'：客體 ring 累積多批（D3D batch／2D blit／clear）一次敲門
+// ring 版面（與 ddraw_shim.c 一致）：header 4 字組 [count, arenaUsed, 0, 0]，其後每 entry 80 字組：[0]=種類（1 batch、2 blit、3 clear）[1..]=該指令參數區原樣
 const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射／邊框定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
 
 const T5 = new Uint8Array(32); for (let i = 0; i < 32; i++) T5[i] = (i * 255 / 31) | 0;
@@ -270,7 +272,7 @@ function prepare(buffer, base, paramPtr) {
     VC[i] = co >= 0 ? u32[p + (co >> 2)] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + (so >> 2)] & 0xFFFFFF : 0;
     if (to >= 0) { VX[o + 3] = f32[p + (to >> 2)]; VX[o + 4] = f32[p + (to >> 2) + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
   }
-  if (g_kind) for (let i = 0; i < n; i++) {
+  if (g_kind && to >= 0) for (let i = 0; i < n; i++) {
     const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
     const u = VX[k * 6 + 3] * g_tw, v = VX[k * 6 + 4] * g_th;
     // unwrap 最多再平移 1.0（一個貼圖寬），預留空間，超出就整批退回通用路徑
@@ -329,7 +331,9 @@ function collect(buffer, base, paramPtr, single) {
   /* 顯示卡路徑：WRAPU／V unwrap 是逐三角形的，共享頂點做不到，展開成每三角形 3 個頂點再 unwrap；
    * TEXTUREPERSPECTIVE 關（仿射）把 iw 全設 1，著色器的透視校正就退化成仿射（同軟體 persp=0）。 */
   if (g_texflags && d.nt > 0) {
-    const nv = d.nt * 3, vx = new Float32Array(nv * 6), vc = new Uint32Array(nv), vs = new Uint32Array(nv), ti = new Uint32Array(nv);
+    const nv = d.nt * 3;
+    if (nv > xcap) { xcap = nv * 2; xvx = new Float32Array(xcap * 6); xvc = new Uint32Array(xcap); xvs = new Uint32Array(xcap); xti = new Uint32Array(xcap); }
+    const vx = xvx, vc = xvc, vs = xvs, ti = xti;
     for (let t = 0; t < d.nt; t++) {
       const a = d.ti[t * 3] * 6, au = d.vx[a + 3], av = d.vx[a + 4];
       for (let k = 0; k < 3; k++) {
@@ -345,6 +349,7 @@ function collect(buffer, base, paramPtr, single) {
   return d;
 }
 
+let xcap = 0, xvx, xvc, xvs, xti;
 /* ---- 頂點緩衝轉換（eax=PV_MAGIC）：與 ddraw_shim.c 的 vb_transform 一致 ----
  * 0 來源 1 來源步距 2 個數 3 目的 4 目的步距 5 來源顏色 6 來源鏡面 7 目的顏色 8 目的鏡面 9 來源貼圖 10 目的貼圖 11 貼圖浮點數 12..22 視埠與裁剪範圍 23..25 矩陣 */
 function pv(buffer, base, paramPtr) {
@@ -362,7 +367,7 @@ function pv(buffer, base, paramPtr) {
   return n;
 }
 
-const stats = { sync: {}, frames: 0, tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null, fallbacks: {} };   // fallbacks[原因]＝{ batches 整批退回次數, tris 其三角形數, slow 逐點畫的三角形數 }
+const stats = { sync: {}, frames: 0, tris: 0, batches: 0, pvVerts: 0, ms: 0, pixels: 0, errors: 0, lastError: null, fallbacks: {}, ringKnocks: 0, ringEntries: 0 };   // fallbacks[原因]＝{ batches 整批退回次數, tris 其三角形數, slow 逐點畫的三角形數 }
 
 /* ---- 顯示卡（預設關閉）：WINE_RASTER_GL=1 每次繪圖後讀回；=lazy 只在客體敲門（FLUSH_MAGIC）時讀回，需要轉接層配合 ---- */
 let gpu, gpuDraws = 0;
@@ -472,6 +477,7 @@ function attach(cpu) {
   const flag = () => {
     if (!cpu.dv || cpu.dv.byteLength <= BLENDX_FLAG_ADDR + 4) return;
     cpu.dv.setUint32(FLAG_ADDR, MAGIC, true); cpu.dv.setUint32(BATCH_FLAG_ADDR, BATCH_MAGIC, true); cpu.dv.setUint32(WHY_FLAG_ADDR, WHY_MAGIC, true); cpu.dv.setUint32(BLENDX_FLAG_ADDR, BLENDX_MAGIC, true);
+    cpu.dv.setUint32(RING_FLAG_ADDR, RING_MAGIC, true);
     cpu.dv.setUint32(FLUSH_FLAG_ADDR, gpu && gpu.mode === 'lazy' ? FLUSH_MAGIC : 0, true);   // 轉接層看到 FLUSH 旗標才敲 SRAY 等指令
     if (conv) cpu.dv.setUint32(CONV_FLAG_ADDR, CONV_MAGIC, true);
     if (gpu) gpu.strict = cpu.dv.getUint32(SYNC_FLAG_ADDR, true) !== SYNC_MAGIC;   // 舊轉接層不會敲門：每次繪圖後讀回
@@ -505,6 +511,26 @@ function attach(cpu) {
       }
       cpu.S[0] = r; return undefined;
     }
+    if (vec === 0xfa && op === RING_MAGIC) {
+      // 客體 ring：多批 D3D batch／2D blit／clear 累積後一次敲門，逐 entry 照原路徑執行（順序不變）
+      const head = cpu.S[3] >>> 0, count = cpu.dv.getUint32(head, true);
+      const t0 = performance.now(); let total = 0;
+      stats.ringKnocks++; stats.ringEntries += count;
+      try {
+        for (let i = 0; i < count; i++) {
+          const e = head + 16 + i * 320, kind = cpu.dv.getUint32(e, true), pp = e + 4;
+          if (kind === 1) {
+            const g = gpu ? gpuDraw(cpu.dv.buffer, cpu.dv.byteOffset, pp, false) : null;
+            const n = g !== null ? g : batch(cpu.dv.buffer, cpu.dv.byteOffset, pp);
+            stats.batches++; if (n !== 0xFFFFFFFF) { total += n; stats.pixels += n; }
+          } else if (kind === 2 || kind === 3) {
+            if (gpu) { const r = command(kind === 2 ? BLIT_MAGIC : CLEAR_MAGIC, cpu.dv.buffer, cpu.dv.byteOffset, pp); total += r; }
+          }
+        }
+      } catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host ring: ' + stats.lastError); }
+      stats.ms += performance.now() - t0;
+      cpu.S[0] = total; return undefined;
+    }
     if (vec === 0xfa && op === WHY_MAGIC) {
       const p = cpu.S[3] >>> 0, id = WHY[cpu.dv.getUint32(p, true)] || '其他', f = stats.fallbacks[id] || (stats.fallbacks[id] = { batches: 0, tris: 0, slow: 0 });
       if (cpu.dv.getUint32(p + 4, true)) { f.batches++; f.tris += cpu.dv.getUint32(p + 8, true); } else f.slow++;
@@ -528,4 +554,4 @@ function attach(cpu) {
   if (rs) cpu.runSlice = (eip, budget) => { flag(); if (globalThis.__wineRasterTick) globalThis.__wineRasterTick(stats); return rs(eip, budget); };
 }
 
-module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, collect, texel, scan: () => scan, stats, MAGIC, FLAG_ADDR, PARAM_WORDS };
+module.exports = { attach, useConv, present565, CONV_MAGIC, CONV_FLAG_ADDR, useKernel, draw, batch, pv, collect, texel, scan: () => scan, stats, MAGIC, FLAG_ADDR, PARAM_WORDS, RING_MAGIC, RING_FLAG_ADDR };
