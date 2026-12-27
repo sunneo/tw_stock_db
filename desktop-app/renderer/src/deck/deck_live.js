@@ -171,9 +171,9 @@
       ? '<path d="M56 96 Q78 76 112 84 L100 72 Q72 70 60 84 Q54 90 56 96Z" fill="#bf360c"/><path d="M189 96 Q167 76 133 84 L145 72 Q173 70 185 84 Q191 90 189 96Z" fill="#bf360c"/>'
       : '<path d="' + brow + '" stroke="#333" stroke-width="5" fill="none" stroke-linecap="round"/>';
     return '<svg viewBox="0 0 245 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="主播">'
-      + '<path d="M35 300 Q45 215 122 208 Q200 215 210 300 Z" fill="' + suit + '"/>' // 西裝
+      + '<path d="M35 300 Q45 215 122 208 Q200 215 210 300 Z" fill="' + suit + '" stroke="#222" stroke-width="3.5"/>' // 西裝
       + '<path d="M105 212 L122 252 L140 212 L132 208 L122 224 L113 208 Z" fill="#fff"/><path d="M118 224 h9 l-2 34 h-5 Z" fill="#c0392b"/>' // 襯衫領帶
-      + '<ellipse cx="122" cy="118" rx="72" ry="82" fill="#f2c9a0"/>'
+      + '<ellipse cx="122" cy="120" rx="76" ry="78" fill="#f2c9a0" stroke="#333" stroke-width="3.5"/>' // 圓潤臉型+粗線條(森氣樓/鳥山明式簡潔風格方向,原創角色)
       + hair
       + '<g>' + browTwitch + browSvg + '</g>'
       + (blink ? '<path d="' + eye + '" stroke="#222" stroke-width="4" fill="none" stroke-linecap="round"/>'
