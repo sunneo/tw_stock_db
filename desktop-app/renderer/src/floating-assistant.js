@@ -163165,35 +163165,64 @@ ${sourceTool.handlerScript}
         };
     }
     // Wine 編譯/轉換忙碌狀態（標題列）：worker 每 250ms 送原始計數（JIT 批次佇列、tcache 預編進度、
-    // 背景暖機佇列、累計編譯毫秒），這裡做狀態機：忙→（閒置寬限，免得批次之間閃爍）→就緒（停留數秒）→消失。
-    // 標籤更新節流 ≤4Hz；fps 階段紀錄（冷啟動編譯期 vs 暖機）留 entries 供效能分析。o 可注入 now 與門檻供測試。
+    // 背景暖機佇列、累計編譯毫秒、程式總量分母 progBytes 與累計編譯量 scanBytes），這裡做狀態機：
+    // 忙→（真正閒置滿 6 秒才轉就緒，編譯爆發的約 1 秒空檔不印「忙碌結束」）→就緒（停留數秒）→消失。
+    // 有界量化：編譯量最差不應超過程式總量（主程式＋DLL＋patch）；標籤顯示已編/總量與百分比，
+    // 超過 100% 即重複編譯/快取失效/條目膨脹，直接揭露不掩蓋。標籤更新節流 ≤4Hz；
+    // fps 階段紀錄（冷啟動編譯期 vs 暖機）留 entries 供效能分析。o 可注入 now 與門檻供測試。
     _wineBusyStatus(o = {}) {
-        const now = o.now || (() => Date.now()), throttleMs = o.throttleMs ?? 250, readyHoldMs = o.readyHoldMs ?? 3000, idleGraceMs = o.idleGraceMs ?? 750, compileBusyMs = o.compileBusyMs ?? 50, staleMs = o.staleMs ?? 4000;
+        const now = o.now || (() => Date.now()), throttleMs = o.throttleMs ?? 250, readyHoldMs = o.readyHoldMs ?? 3000, idleGraceMs = o.idleGraceMs ?? 6000, compileBusyMs = o.compileBusyMs ?? 50, staleMs = o.staleMs ?? 4000;
         const t0 = now(), entries = [];
-        let phase = 'idle', last = {}, lastCompileMs = null, lastSampleAt = null, compiling = false, idleSince = null, busySince = null, readyAt = null, firstReadyMs = null, busyTotalMs = 0, peakQueue = 0, everBusy = false, lastEmitAt = -Infinity, lastLabel = null, pendingTransition = null;
+        let phase = 'idle', last = {}, lastCompileMs = null, lastSampleAt = null, compiling = false, idleSince = null, busySince = null, lastBusyAt = null, readyAt = null, firstReadyMs = null, busyTotalMs = 0, episodeBusyMs = 0, episodes = 0, peakQueue = 0, everBusy = false, lastEmitAt = -Infinity, lastLabel = null, pendingTransition = null, progBytes = 0, peakOverRatio = 0, lastProgressAt = null, lastProgressKey = '';
         const num = (v) => Math.max(0, Number(v) || 0);
         const queueOf = (m) => num(m.jitQueue) + num(m.preQueue) + num(m.preActive) + num(m.warmPending);
+        // 預編完成數以「總量－佇列－進行中」計：tcache 的 preDone 只計真正填入 mod 者，
+        // 已被同步編譯填好/被淘汰/失敗而略過的條目永遠不進 preDone，照它顯示分母永遠到不了。
+        const preEffOf = (m) => { const total = num(m.preTotal); return total ? Math.max(0, Math.min(total, total - num(m.preQueue) - num(m.preActive))) : 0; };
+        const overRatio = () => progBytes > 0 ? num(last.scanBytes) / progBytes : 0;
+        const mb1 = (v) => Math.round(num(v) / 104857.6) / 10;
+        const boundLabel = () => {
+            if (!(progBytes > 0) || !num(last.scanBytes)) return '';
+            const pct = Math.round(overRatio() * 100);
+            return '已編 ' + mb1(last.scanBytes) + '/' + mb1(progBytes) + ' MB（' + pct + '%' + (pct > 100 ? '，超過程式總量' : '') + '）';
+        };
         const labelOf = () => {
-            if (phase === 'ready') return '就緒';
+            if (phase === 'ready') return overRatio() > 1 ? '就緒（編譯量 ' + Math.round(overRatio() * 100) + '%，超過程式總量）' : '就緒';
             if (phase !== 'busy') return '';
             const parts = [];
-            if (last.preloading) parts.push('載入快取中');
-            if (num(last.preQueue) + num(last.preActive) > 0) parts.push('預編 ' + num(last.preDone) + '/' + num(last.preTotal));
+            if (last.preloading) parts.push('載入快取中' + (num(last.tcEntries) ? ' ' + num(last.tcEntries) + ' 條' : ''));
+            if (num(last.preQueue) + num(last.preActive) > 0) {
+                const skipped = Math.max(0, preEffOf(last) - num(last.preDone));
+                parts.push('預編 ' + preEffOf(last) + '/' + num(last.preTotal) + (skipped ? '（略過 ' + skipped + '）' : ''));
+            }
             if (num(last.jitQueue) > 0 || compiling) parts.push('編譯中' + (num(last.jitQueue) ? ' ' + num(last.jitQueue) : ''));
             if (num(last.warmPending) > 0) parts.push('轉換中 ' + num(last.warmPending));
+            const bound = boundLabel(); if (bound) parts.push(bound);
+            // 佇列還在但計數長時間不動（如 batch 佇列等客體重入才 flush、客體閒置不重入）：
+            // 明示未進展秒數，不讓「忙碌」看起來像一直在編。
+            if (queueOf(last) > 0 && lastProgressAt !== null && lastSampleAt !== null && lastSampleAt - lastProgressAt >= 5000)
+                parts.push('佇列未進展 ' + Math.round((lastSampleAt - lastProgressAt) / 1000) + ' 秒');
             return parts.join(' · ') || '編譯中';
         };
         const evaluate = (t) => {
             const busyNow = queueOf(last) > 0 || !!last.preloading || compiling;
             if (busyNow) {
-                idleSince = null;
-                if (phase !== 'busy') { phase = 'busy'; busySince = t; everBusy = true; pendingTransition = 'busy'; }
+                idleSince = null; lastBusyAt = t;
+                if (phase !== 'busy') { phase = 'busy'; busySince = t; everBusy = true; episodes++; pendingTransition = 'busy'; }
             } else if (phase === 'busy') {
                 if (idleSince === null) idleSince = t;
-                if (t - idleSince >= idleGraceMs) { phase = 'ready'; readyAt = t; busyTotalMs += t - busySince; if (firstReadyMs === null) firstReadyMs = t - t0; pendingTransition = 'ready'; }
+                // 真正閒置滿 idleGraceMs（預設 6 秒）才轉就緒：編譯爆發常以約 1 秒間隔出現，
+                // 寬限太短會在每個空檔印一次「忙碌結束」。busyMs 只計本段（忙碌起訖），不含寬限、非累計。
+                if (t - idleSince >= idleGraceMs) { phase = 'ready'; readyAt = t; episodeBusyMs = Math.max(0, (lastBusyAt === null ? busySince : lastBusyAt) - busySince); busyTotalMs += episodeBusyMs; if (firstReadyMs === null) firstReadyMs = t - t0; pendingTransition = 'ready'; }
             } else if (phase === 'ready' && t - readyAt >= readyHoldMs) { phase = 'idle'; pendingTransition = 'idle'; }
             const label = labelOf(), emit = label !== lastLabel && t - lastEmitAt >= throttleMs;
-            const r = { emit, label, phase, busy: phase === 'busy', queue: queueOf(last), transition: emit ? pendingTransition : null, busyMs: phase === 'busy' ? t - busySince : busyTotalMs };
+            const r = { emit, label, phase, busy: phase === 'busy', queue: queueOf(last), transition: emit ? pendingTransition : null,
+                busyMs: phase === 'busy' ? t - busySince : episodeBusyMs,
+                busyTotalMs: busyTotalMs + (phase === 'busy' ? t - busySince : 0), episodes,
+                progBytes, scanBytes: num(last.scanBytes), wasmBytes: num(last.wasmBytes), overRatio: overRatio(),
+                compiled: num(last.compiled), liveBlocks: num(last.liveBlocks), flushes: num(last.flushes), evicted: num(last.evicted),
+                tcHits: num(last.tcHits), tcMiss: num(last.tcMiss), tcEntries: num(last.tcEntries), tcBytes: num(last.tcBytes),
+                preDone: preEffOf(last), preTotal: num(last.preTotal), preSkipped: Math.max(0, preEffOf(last) - num(last.preDone)) };
             if (emit) { lastEmitAt = t; lastLabel = label; pendingTransition = null; }
             return r;
         };
@@ -163203,17 +163232,21 @@ ${sourceTool.handlerScript}
                 const t = now(), cm = num(m.compileMs);
                 compiling = lastCompileMs !== null && cm - lastCompileMs >= compileBusyMs;   // 同步 JIT 爆發沒有佇列可看，靠編譯毫秒增量
                 lastCompileMs = cm; last = m; lastSampleAt = t; peakQueue = Math.max(peakQueue, queueOf(m));
+                if (num(m.progBytes) > 0) progBytes = num(m.progBytes);
+                peakOverRatio = Math.max(peakOverRatio, overRatio());
+                const key = [num(m.compiled), cm, preEffOf(m), queueOf(m), num(m.tcEntries), num(m.scanBytes)].join(':');
+                if (key !== lastProgressKey) { lastProgressKey = key; lastProgressAt = t; }
                 return evaluate(t);
             },
-            tick() { const t = now(); compiling = false; if (lastSampleAt !== null && t - lastSampleAt > staleMs) last = {}; return evaluate(t); },   // worker 閒置後不再送（或客體阻塞等待送不出）：靠 tick 走完寬限/就緒停留，逾 staleMs 無回報視為閒置免得標籤卡住
+            tick() { const t = now(); compiling = false; if (lastSampleAt !== null && t - lastSampleAt > staleMs) last = { scanBytes: last.scanBytes, wasmBytes: last.wasmBytes, compiled: last.compiled, liveBlocks: last.liveBlocks, flushes: last.flushes, evicted: last.evicted, tcHits: last.tcHits, tcMiss: last.tcMiss, tcEntries: last.tcEntries, tcBytes: last.tcBytes, preDone: last.preDone, preTotal: last.preTotal }; return evaluate(t); },   // stale 只清佇列（視為閒置），保留有界量化快照供就緒標籤/結束訊息揭露超量   // worker 閒置後不再送（或客體阻塞等待送不出）：靠 tick 走完寬限/就緒停留，逾 staleMs 無回報視為閒置免得標籤卡住
             label: labelOf,
             logFps(fps) {
                 const t = now();
-                entries.push({ ms: Math.round(t - t0), fps: Math.round(num(fps)), phase: phase === 'busy' ? (firstReadyMs === null ? 'compile' : 'recompile') : (everBusy ? 'warm' : 'start'), queue: queueOf(last), compiled: num(last.compiled), compileMs: Math.round(num(last.compileMs)) });
+                entries.push({ ms: Math.round(t - t0), fps: Math.round(num(fps)), phase: phase === 'busy' ? (firstReadyMs === null ? 'compile' : 'recompile') : (everBusy ? 'warm' : 'start'), queue: queueOf(last), compiled: num(last.compiled), compileMs: Math.round(num(last.compileMs)), scanBytes: num(last.scanBytes), progBytes, overRatio: Math.round(overRatio() * 1000) / 1000, flushes: num(last.flushes), evicted: num(last.evicted), tcHits: num(last.tcHits), tcMiss: num(last.tcMiss) });
                 if (entries.length > 3600) entries.shift();
                 return entries[entries.length - 1];
             },
-            summary() { return { everBusy, firstReadyMs: firstReadyMs === null ? null : Math.round(firstReadyMs), busyTotalMs: Math.round(busyTotalMs + (phase === 'busy' ? now() - busySince : 0)), peakQueue, samples: entries.length }; },
+            summary() { return { everBusy, episodes, firstReadyMs: firstReadyMs === null ? null : Math.round(firstReadyMs), busyTotalMs: Math.round(busyTotalMs + (phase === 'busy' ? now() - busySince : 0)), peakQueue, samples: entries.length, progBytes, scanBytes: num(last.scanBytes), wasmBytes: num(last.wasmBytes), overRatio: Math.round(overRatio() * 1000) / 1000, peakOverRatio: Math.round(peakOverRatio * 1000) / 1000, compiled: num(last.compiled), liveBlocks: num(last.liveBlocks), flushes: num(last.flushes), evicted: num(last.evicted), tcHits: num(last.tcHits), tcMiss: num(last.tcMiss), tcEntries: num(last.tcEntries), tcBytes: num(last.tcBytes), preDone: preEffOf(last), preTotal: num(last.preTotal), preSkipped: Math.max(0, preEffOf(last) - num(last.preDone)) }; },
         };
     }
     async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec, exeAbs, onProc, onOut) {
@@ -163677,7 +163710,7 @@ ${sourceTool.handlerScript}
                 busy.logFps(topFps);   // fps 階段紀錄：session.wineBusyLog（compile/recompile/warm、佇列、累計編譯毫秒）
                 titleStatus();
             }, 1000);
-            busyTimer = setInterval(() => { const r = busy.tick(); if (!r.emit) return; titleStatus(); if (r.transition === 'ready' && r.busyMs >= 2000) w('[wine] 編譯/預編忙碌結束（約 ' + Math.round(r.busyMs / 100) / 10 + ' 秒），之後應為暖機速度\n'); }, 260);
+            busyTimer = setInterval(() => { const r = busy.tick(); if (!r.emit) return; titleStatus(); if (r.transition === 'ready' && r.busyMs >= 2000) w('[wine] 編譯/預編忙碌結束（本段約 ' + Math.round(r.busyMs / 100) / 10 + ' 秒' + (r.progBytes > 0 && r.scanBytes > 0 ? '；累計編譯量 ' + (r.scanBytes / 1048576).toFixed(1) + '/' + (r.progBytes / 1048576).toFixed(1) + ' MB（' + Math.round(r.overRatio * 100) + '%）' : '') + (r.overRatio > 1 ? '，已超過程式總量：重複編譯/快取失效/條目膨脹' : '') + '），之後應為暖機速度\n'); }, 260);
             beatAt = Date.now(); guiInputTimer = setInterval(() => { beat(); guiGate.poll(); drainWineInput(); }, 8);
             let transferred = false;
             const runOnce = () => new Promise((resolve) => {

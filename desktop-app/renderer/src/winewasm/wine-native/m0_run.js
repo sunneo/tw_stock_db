@@ -698,10 +698,15 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // §2.275 大複合區塊（>=250 指令）延後到 500 hits 才編，小區塊維持 50；M1_JIT_DEFER_INSTR=0 關閉 A/B。
   const JIT_DEFER_INSTR = opts.jitDeferInstr !== undefined ? +opts.jitDeferInstr : (process.env.M1_JIT_DEFER_INSTR !== undefined ? +process.env.M1_JIT_DEFER_INSTR : 250);
   const JIT_DEFER_THR = +(opts.jitDeferThreshold || process.env.M1_JIT_DEFER_THR || 500);
+  // §2.737 同步編譯預算（x86_subset tryCompile 閘）：每 33ms 窗口最多 6ms 花在
+  // 同步編譯，其餘延後續直譯/baseline，幀率不被編譯 churn 吃掉；0＝關（A/B）。
+  const JIT_COMPILE_BUDGET_MS = opts.jitCompileBudgetMs !== undefined ? +opts.jitCompileBudgetMs
+    : (process.env.M1_JIT_COMPILE_BUDGET_MS !== undefined ? +process.env.M1_JIT_COMPILE_BUDGET_MS : 6);
+  const JIT_COMPILE_BUDGET_WINDOW_MS = +(opts.jitCompileBudgetWindowMs || process.env.M1_JIT_COMPILE_BUDGET_WINDOW_MS || 33);
   // §2.294 BFS tune 定案：tiered 翻產品預設開（WinQuake §2.293 + Diablo town 交替 A/B busy/interp/median 全向好）；
   // opts.jitEnable / M1_JIT_ENABLE 可覆寫（空字串＝全關 A/B），其餘概念維持預設關逐項 tune。
   const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered,regpromo,lazyflags');   // §2.462 lazyflags 翻預設（Gage 2026-12-21 17:13 決定；暖跑兩場景≈compat、冷 compileMs +10% §2.457；jitEnable 入 tcache key，舊 compat 條目不串味、首次冷重編）
-  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
+  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, compileBudgetMs: JIT_COMPILE_BUDGET_MS, compileBudgetWindowMs: JIT_COMPILE_BUDGET_WINDOW_MS, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   // 獨立優化層（DESIGN.wine-opt-layer.md）：WINE_OPT 控制各項開關。要在任何翻譯之前掛上。
   cpu.opt = require('../opt_registry.js').createRegistry(process.env.WINE_OPT)
     .register({ id: 'op.search', kind: 'compute', site: 'loop', example: 'patterns/scan_fill' })

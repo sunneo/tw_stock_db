@@ -530,11 +530,27 @@ async function runConsole(msg, post) {
   // （無 IndexedDB 的環境 backend=null，退化為記憶體快取）；msg.tcacheImport（FAP/檔案帶回的
   // bundle bytes）整包匯入；結束時 msg.tcacheExport 則 post 回整包供宿主存 FAP。
   // 全部失敗只當冷啟，不擋執行（正確性不依賴快取）。
+  // 有界量化分母 progBytes＝主程式＋全部 DLL（內建/附帶，含 Wine PE）＋patch（shim）總量：
+  // 累計編譯量 scanBytes 最差不應超過它；tcache 記憶體/preload/預編亦以它為預算上限
+  // （2026-12-27 使用者定調），超過＝重複編譯/快取失效/條目膨脹，log 與忙碌狀態直接揭露。
+  const progBytes = (() => {
+    const seen = new Set(); let n = 0;
+    const add = (b) => { if (b && b.length && !seen.has(b)) { seen.add(b); n += b.length; } };
+    add(msg.exe);
+    for (const v of Object.values(A.dlls || {})) add(v);   // 含程式資料夾 extraDlls（上方已併入）
+    for (const v of Object.values(shimInj.files || {})) add(v);   // patch/轉接層
+    for (const [k, v] of Object.entries(gameTree || {})) if (/\.(exe|dll|snp)$/i.test(k)) add(v);
+    if (appMount) for (const name of appTop) if (name !== exeName && /\.(exe|dll|snp)$/i.test(name)) {
+      try { const s = appMount.provider.stat(name); if (s && s.size) n += s.size; } catch (_) { /* 讀不到就不計入分母 */ }
+    }
+    return n;
+  })();
   let tcache = null;
   if (msg.jit && msg.tcache !== false) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
       tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined,
+        programBytes: msg.tcacheProgramBytes || progBytes, preloadHotBytes: msg.tcachePreloadHotBytes || undefined,   // 總量有界：記憶體/preload/預編不超程式總量（msg.tcacheProgramBytes 可覆寫分母做 A/B）
         modPrecompile: msg.tcachePrecompile !== false, modPrecompileConcurrency: 8,   // 讓出改 MessageChannel 後每次只輪到一批回呼，併發 4 預編慢一倍（tools/yield_loop_test/tcache_bench.js）
         modPrecompileMaxBytes: msg.tcachePrecompileBytes || 64 * 1024 * 1024,   // 256 MB 預算的 RSS 約 +384 MB，連同 512 MB 快取本體逼近 900 MB；64 MB 只預編目前遊戲最熱的模組   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關
         backend: createIndexedDbBackend({}) });   // §2.300 512MB/32768 預設＋以 exeName 整包淘汰
@@ -543,7 +559,8 @@ async function runConsole(msg, post) {
       // §2.277 preload 背景化：先跑 guest，IndexedDB 全量讀（實測約 1.5-3.3 秒、利用率約 48%）
       // 不再擋啟動；preload 完成前 miss 先編譯 put，preload 不覆蓋同 key（tcache_store）。
       // msg.tcachePreloadBg=false 回舊 await 行為（A/B）。
-      const reportPre = (pre) => { const s = tcache.stats(); post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + ' preloadMs=' + s.preloadMs + '\n' }); };
+      const reportPre = (pre) => { const s = tcache.stats(); post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' candidate=' + s.preloadCandidateEntries + '/' + s.preloadCandidateBytes + ' selected=' + s.preloadSelectedEntries + '/' + s.preloadSelectedBytes + ' materialized=' + s.preloadMaterializedBytes + ' scanned=' + s.preloadScannedEntries + '/' + s.preloadScannedBytes + ' stale=' + s.preloadStaleEntries + ' other=' + s.preloadOtherEntries + '/' + s.preloadOtherBytes + ' skipped=' + s.preloadSkippedEntries + '/' + s.preloadSkippedBytes + ' preloadMs=' + s.preloadMs + '\n' });
+        if (tcache.preloadBackground) tcache.preloadBackground.then(() => { const b = tcache.stats(); post({ type: 'stderr', text: 'TCACHE preload-bg done preloaded=' + b.preloaded + ' entries=' + b.entries + ' bytes=' + b.bytes + '/' + b.budgetBytes + ' backgroundMs=' + b.preloadBackgroundMs + '\n' }); }); };
       if (msg.tcachePreloadBg === false) reportPre(await tcache.preload());
       else tcache.preload().then(reportPre, () => reportPre(0));
     } catch (e) { tcache = null; post({ type: 'stderr', text: 'TCACHE disabled: ' + String(e && e.message || e) + '\n' }); }
@@ -589,8 +606,16 @@ async function runConsole(msg, post) {
     busyTimer = setInterval(() => {
       try {
         const cpu = globalThis.__wineCpu, st = (cpu && cpu.stats) || {}, tc = tcache && tcache.busyStats ? tcache.busyStats() : {};
+        const ts = (() => { try { return tcache && tcache.stats ? tcache.stats() : {}; } catch (_) { return {}; } })();
+        const cp = st.compileParts || {};
         const m = { type: 'busy', jitQueue: cpu && cpu._batchQ ? cpu._batchQ.size : 0, compiled: st.compiled || 0, compileMs: Math.round(st.compileMs || 0),
+          progBytes, scanBytes: Math.round(st.scanBytes || 0), wasmBytes: Math.round(cp.bytes || 0),
+          liveBlocks: cpu && cpu.blocks ? cpu.blocks.size : 0, flushes: st.flushes || 0, evicted: st.evicted || 0,
+          tcHits: st.tcacheHits || 0, tcMiss: st.tcacheMisses || 0, smcCompiles: st.smcJitCompiles || 0,
+          tcEntries: ts.entries || 0, tcBytes: ts.bytes || 0, tcMaxEntries: ts.maxEntries || 0, tcMaxBytes: ts.maxBytes || 0,
+          preBytes: ts.modPrecompileBytes || 0, tcPuts: ts.puts || 0, tcEvicted: ts.evicted || 0,
           preQueue: tc.preQueue || 0, preActive: tc.preActive || 0, preDone: tc.preDone || 0, preTotal: tc.preTotal || 0, preloading: !!tc.preloading,
+          preLoadedBytes: tc.preLoadedBytes || 0, preTotalBytes: tc.preTotalBytes || 0, preCandidateBytes: tc.preCandidateBytes || 0,
           warmPending: modWarm && modWarm.pending ? modWarm.pending() : 0 };
         const busyNow = m.jitQueue + m.preQueue + m.preActive + m.warmPending > 0 || m.preloading || m.compileMs - lastCompileMs >= 25;
         lastCompileMs = m.compileMs;
@@ -699,7 +724,7 @@ async function runConsole(msg, post) {
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
       const s = tcache.stats();
-      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + ' puts=' + s.puts + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
+      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' puts=' + s.puts + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' candidateBytes=' + s.preloadCandidateBytes + ' materialized=' + s.preloadMaterializedBytes + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
       if (msg.tcacheExport) post({ type: 'tcache_export', bytes: tcache.exportBundle() });
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }

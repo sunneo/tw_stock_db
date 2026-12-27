@@ -6406,6 +6406,11 @@
         ranges.forEach(([a, b], i) => { flat[i * 2] = a; flat[i * 2 + 1] = b; sb += b - a; });
         meta.smcRanges = flat; meta.smcHash = h >>> 0; meta.smcBytes = sb; meta.entryEip = eip >>> 0; }
       meta.wasmBytes = bytes.length;
+      // §2.737 複合涵蓋的 guest 位元組（區塊 span 合計，含跨 entry 重疊）：
+      // wasmBytes/guestBytes＝膨脹倍率，累計 compiledGuestBytes 與程式總量比
+      // 可看出重疊/重編程度（x86_subset stats）。
+      meta.guestBytes = 0;
+      for (const sc of blocks.values()) meta.guestBytes += (sc.instrs[sc.instrs.length - 1].eip >>> 0) + sc.instrs[sc.instrs.length - 1].len - (sc.instrs[0].eip >>> 0);
       meta.nblocks = blocks.size;
       { let ni = 0; for (const sc of blocks.values()) ni += sc.instrs.length; meta.ninstr = ni; }
       // §2.154 pattern 量測（cpu.patternDiag 才開）：記錄複合區塊指令序列（op/kind/alu 正規化），
@@ -6466,6 +6471,8 @@
         out.set(ent.eip, fn);
         if (ent.eip !== ownEip) {   // own 由 tryCompile 計數（compileCount 本次已加、compiled 回傳後加）
           cpu.stats.compiled++;
+          cpu.stats.compiledBytes = (cpu.stats.compiledBytes || 0) + (ent.meta.wasmBytes || 0);   // §2.737 與 tryCompile 同口徑
+          cpu.stats.compiledGuestBytes = (cpu.stats.compiledGuestBytes || 0) + (ent.meta.guestBytes || 0);
           if (cpu.compileCount) cpu.compileCount.set(ent.eip, (cpu.compileCount.get(ent.eip) || 0) + 1);
         }
       };
@@ -6632,7 +6639,12 @@
                 accel: cpu.accel ? cpu.accel.map : null, smc: cpu.smcPages || null } : null,
           sbCondMin: cpu.sbCondMin, sbCondSkew: cpu.sbCondSkew, indGuard: cpu.indGuard, indRootMax: cpu.indRootMax, chainStats: !!cpu.chainStats, chainMask: (cpu.cacheEntries || 256) - 1 });   // §2.418
         if (cpu.jitRec) bytes = cpu.jitRec.instrument(bytes);
-        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt); } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
+        if (tc && tcKey) { const tp0 = nowMs(); try { tcPutEnt = { bytes, escRecs, reexec: lastReexec }; tc.put(tcKey, tcPutEnt);
+          // §2.737 tcache_store.put 把欄位複製進內部 rec，之後 tcPutEnt.mod=mod
+          // 只寫到副本、rec.mod 永遠 null，下次命中（flush/淘汰後重編）必同步
+          // new WebAssembly.Module。取回 rec 本體再掛 mod（get 順帶 touch LRU）。
+          const rec = tc.get && tc.get(tcKey); if (rec && rec.bytes) tcPutEnt = rec;
+        } catch (_) { /* 快取寫入失敗不影響執行 */ } tcMs += nowMs() - tp0; }
       }
       if (tc) cpu.stats.tcacheMs = (cpu.stats.tcacheMs || 0) + tcMs;
       // 逃脫登記（黑名單）：同一個 eip 只登記一次；命中次數在執行時累加（見 env.esc）

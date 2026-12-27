@@ -11,6 +11,15 @@ for (const [name, s] of Object.entries(SHIMS)) {
   assert.strictEqual(String.fromCharCode(b[0], b[1]), 'MZ', name + ' MZ');
   n += 3;
 }
+// 內嵌 ddraw 必須與原始碼同版：v856 改了 ddraw_shim.c（legacy 定址／WRAPU，參數 76 寫
+// TEXWRAP_MAGIC 0x46525700）卻忘了重建嵌入，實機跑的還是 rev24、影子修復沒生效。
+// 改 shim 原始碼後要跑 build_ddraw_shim.py + embed_one_shim.py，這條會擋下漏嵌入。
+{
+  const b = Buffer.from(shimBytes('ddraw.dll'));
+  assert.ok(b.includes(Buffer.from([0x00, 0x57, 0x52, 0x46])), 'ddraw.dll 含 TEXWRAP_MAGIC（漏重建嵌入？）');
+  assert.ok(SHIMS['ddraw.dll'].rev >= 25, 'ddraw rev >= 25');
+  n += 2;
+}
 // stale shim in appFiles is replaced and override added
 let r = injectHostShims({ 'ddraw.dll': new Uint8Array([1, 2]), 'data.mpq': new Uint8Array([9]) }, undefined, { builtin: false });
 assert.deepStrictEqual(r.replaced, ['ddraw.dll']); assert.strictEqual(r.files['ddraw.dll'].length, SHIMS['ddraw.dll'].size);

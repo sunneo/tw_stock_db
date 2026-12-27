@@ -12,21 +12,43 @@
 // 或無標籤 legacy 條目（無法歸屬）才退回逐條 LRU。
 // export/import：整包 bundle（magic FATC1）供宿主存進使用者提供的 FAP／檔案再帶回，
 // 版本不符或損壞整包拒絕（不部分匯入）。
+// 2026-12-27 總量有界（使用者定調）：編譯/預載/預編最差不應超過程式總量
+// （主程式＋實際載入的 DLL＋patches＋Wine PE，宿主以 opts.programBytes 傳入）。
+// 因此記憶體 Map、preload 選取、mod 預編三者都以 programBytes 為預算上限
+// （512MB/32768 只剩「跨 app 後端總量」上限）；超過預算的目前 app 冷條目在
+// preload 時就自後端淘汰，不再全載進 RAM 才逐條啃。preload 先掃 metadata
+// （key/app/大小/時間，不 materialize bytes）選熱條目，只 fetch 選中的 bytes：
+// 熱批（預設 16MB）先載、其餘選中條目背景限流分批載，未載到的 miss 照常即時
+// 編譯 put（正確性不依賴快取）。舊版/其他 app 條目不再把 bytes 讀進來才丟棄。
+// 後端 put/delete 改批次（一批一個 IndexedDB transaction），不再每條一個
+// transaction 與 preload 讀取、guest 編譯搶事件迴圈。
 
 const MAGIC = 'FATC1';
 
 function createTcache(opts = {}) {
   const version = opts.version | 0;
   const prefix = 'tc' + version + '-';
-  const maxBytes = opts.maxBytes || 512 * 1024 * 1024;   // §2.300 使用者定調（原 128MB，§2.216）
-  const maxEntries = opts.maxEntries || 32768;           // §2.300（原 8192）
+  const globalMaxBytes = opts.maxBytes || 512 * 1024 * 1024;   // §2.300 跨 app 後端總量上限
+  const globalMaxEntries = opts.maxEntries || 32768;           // §2.300
+  // 程式總量預算：宿主傳入時，記憶體/preload/預編都不得超過它（分母）。
+  const programBytes = opts.programBytes > 0 ? Math.floor(opts.programBytes) : 0;
+  const budgetBytes = programBytes ? Math.min(globalMaxBytes, programBytes) : globalMaxBytes;
+  const maxBytes = budgetBytes;   // 記憶體 Map 上限（stats.maxBytes＝有效預算）
+  // 條數預算：每 2KB 程式碼一條已很寬鬆（複合區塊平均遠大於此），下限 1024 條。
+  const maxEntries = programBytes
+    ? Math.min(globalMaxEntries, Math.max(1024, Math.ceil(programBytes / 2048)))
+    : globalMaxEntries;
+  const preloadMaxBytes = Math.min(budgetBytes, opts.preloadMaxBytes || budgetBytes);
+  const preloadHotBytes = Math.min(preloadMaxBytes, opts.preloadHotBytes || 16 * 1024 * 1024);
   const normApp = (a) => (typeof a === 'string' && a ? a.toLowerCase().slice(0, 128) : null);
   const appId = normApp(opts.appId);   // 目前遊戲/應用（worker_entry 以 exeName 傳入）；null＝未知，退回逐條 LRU
   const backend = opts.backend || null;
   const modPrecompileOn = opts.modPrecompile === true;   // §2.461 背景預編 Module（opt-in，宿主決定）
-  const modPrecompileMaxBytes = opts.modPrecompileMaxBytes || 64 * 1024 * 1024;   // 預編 bytes 預算（RSS 約 +1.5x）
+  const modPrecompileMaxBytes = Math.min(opts.modPrecompileMaxBytes || 64 * 1024 * 1024, budgetBytes);   // 預編亦受程式總量預算約束
   const modPrecompileConcurrency = Math.max(1, opts.modPrecompileConcurrency || 4);
   const now = opts.now || (() => Date.now());
+  const yieldFn = opts.yieldFn || (() => new Promise((r) => setTimeout(r, 0)));
+  const backgroundDelayMs = opts.backgroundDelayMs == null ? 10 : opts.backgroundDelayMs;
   const map = new Map();   // key -> {bytes, escRecs, reexec, lastUsed, app}；插入序＝LRU 序（舊→新）
   let totalBytes = 0;
   const agg = new Map();   // §2.300 app -> {entries, bytes, lastUsed} 增量聚合（evict 不掃全表；lastUsed 只增不減，刪條目後偏新＝保守保留）
@@ -35,13 +57,25 @@ function createTcache(opts = {}) {
   const aggRemove = (ent) => { if (!ent.app) return; const g = agg.get(ent.app); if (!g) return;
     g.entries--; g.bytes -= ent.bytes.length; if (g.entries <= 0) agg.delete(ent.app); };
   // preload 未載入的其他 app：只記 metadata（key/大小/時間），bytes 留在後端不占 RAM；
-  // 但後端總量仍受 maxBytes/maxEntries 約束，超量時整包淘汰價值最低者（§2.300）。
+  // 但後端總量仍受 globalMaxBytes/globalMaxEntries 約束，超量時整包淘汰價值最低者（§2.300）。
   const otherMeta = new Map();   // key -> {app, bytes, lastUsed}
   let otherBytes = 0;
   const otherAdd = (key, app, bytes, lastUsed) => { const o = otherMeta.get(key); if (o) otherBytes -= o.bytes; otherMeta.set(key, { app, bytes, lastUsed: lastUsed || 0 }); otherBytes += bytes; };
   const otherRemove = (key) => { const o = otherMeta.get(key); if (o) { otherBytes -= o.bytes; otherMeta.delete(key); } };
+  // 目前 app 已選取預算外、留在後端的冷條目（preloadMaxBytes < budgetBytes 時才有）；
+  // 計入後端總量，超量時逐條淘汰最冷者（不整包誤殺目前 app）。
+  const coldMeta = new Map();   // key -> {bytes, lastUsed}
+  let coldBytes = 0;
+  const coldAdd = (key, bytes, lastUsed) => { const o = coldMeta.get(key); if (o) coldBytes -= o.bytes; coldMeta.set(key, { bytes, lastUsed: lastUsed || 0 }); coldBytes += bytes; };
+  const coldRemove = (key) => { const o = coldMeta.get(key); if (o) { coldBytes -= o.bytes; coldMeta.delete(key); } };
   const pending = new Set();
-  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0 };   // §2.461
+  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0,
+    // 總量有界量測：分母 programBytes/budgetBytes，分子為各階段實際量。
+    programBytes, budgetBytes, preloadScannedEntries: 0, preloadScannedBytes: 0, preloadMaterializedBytes: 0,
+    preloadStaleEntries: 0, preloadStaleBytes: 0, preloadOtherEntries: 0, preloadOtherBytes: 0,
+    preloadCandidateEntries: 0, preloadCandidateBytes: 0, preloadSelectedEntries: 0, preloadSelectedBytes: 0,
+    preloadLoadedBytes: 0, preloadSkippedEntries: 0, preloadSkippedBytes: 0, preloadHotMs: 0, preloadBackgroundMs: 0,
+    backendPutBatches: 0, backendDelBatches: 0, backendPutRows: 0, backendDelRows: 0 };
 
   const track = (p) => {
     if (!p || typeof p.then !== 'function') return;
@@ -49,8 +83,49 @@ function createTcache(opts = {}) {
     pending.add(q);
     q.then(() => pending.delete(q));
   };
-  const backendPut = (key, ent) => { if (backend) { try { track(backend.put({ key, bytes: ent.bytes, escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed, app: ent.app || null })); } catch (_) { stats.backendErrors++; } } };
-  const backendDel = (key) => { if (backend) { try { track(backend.del(key)); } catch (_) { stats.backendErrors++; } } };
+  // 後端寫入批次化：put/delete/meta 先進佇列，滿批或逾時或 flush() 才落盤，
+  // 一批一個 transaction。guest 編譯尖峰每秒上千條 put 不再逐條開 transaction
+  // 與 preload 讀取互卡（IndexedDB 同 store 的 readwrite 會排在長 readonly 後）。
+  const putQueue = new Map(); let putQueueBytes = 0;
+  const delQueue = new Set();
+  const metaQueue = new Map();
+  let writeTimer = null;
+  function flushWrites() {
+    if (writeTimer) { clearTimeout(writeTimer); writeTimer = null; }
+    if (!backend) { putQueue.clear(); delQueue.clear(); metaQueue.clear(); putQueueBytes = 0; return; }
+    if (putQueue.size) {
+      const rows = [...putQueue.values()]; putQueue.clear(); putQueueBytes = 0;
+      stats.backendPutBatches++; stats.backendPutRows += rows.length;
+      try { track(typeof backend.putMany === 'function' ? backend.putMany(rows) : Promise.all(rows.map((r) => backend.put(r)))); }
+      catch (_) { stats.backendErrors++; }
+    }
+    if (metaQueue.size) {
+      const rows = [...metaQueue.values()]; metaQueue.clear();
+      try { if (typeof backend.putMetaMany === 'function') track(backend.putMetaMany(rows)); } catch (_) { stats.backendErrors++; }
+    }
+    if (delQueue.size) {
+      const keys = [...delQueue]; delQueue.clear();
+      stats.backendDelBatches++; stats.backendDelRows += keys.length;
+      try { track(typeof backend.delMany === 'function' ? backend.delMany(keys) : Promise.all(keys.map((k) => backend.del(k)))); }
+      catch (_) { stats.backendErrors++; }
+    }
+  }
+  const scheduleWrites = () => {
+    if (putQueue.size >= 128 || putQueueBytes >= 4 * 1024 * 1024 || delQueue.size >= 512) { flushWrites(); return; }
+    if (!writeTimer) { writeTimer = setTimeout(() => { writeTimer = null; flushWrites(); }, opts.writeBatchMs == null ? 50 : opts.writeBatchMs); if (writeTimer.unref) writeTimer.unref(); }
+  };
+  const backendPut = (key, ent) => { if (!backend) return;
+    delQueue.delete(key); metaQueue.delete(key);
+    const old = putQueue.get(key); if (old) putQueueBytes -= old.bytes.length;
+    putQueue.set(key, { key, bytes: ent.bytes, escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed, app: ent.app || null });
+    putQueueBytes += ent.bytes.length; scheduleWrites(); };
+  const backendDel = (key) => { if (!backend) return;
+    const old = putQueue.get(key); if (old) { putQueueBytes -= old.bytes.length; putQueue.delete(key); }
+    metaQueue.delete(key); delQueue.add(key); scheduleWrites(); };
+  // retag 只改 app 標籤：有 metadata 後端時不重寫整條 bytes。
+  const backendMeta = (key, ent) => { if (!backend) return;
+    if (typeof backend.putMetaMany !== 'function' || putQueue.has(key)) { backendPut(key, ent); return; }
+    metaQueue.set(key, { key, app: ent.app || '', bytes: ent.bytes.length, lastUsed: ent.lastUsed }); scheduleWrites(); };
 
   function evictOne(k) {
     aggRemove(map.get(k));
@@ -61,7 +136,11 @@ function createTcache(opts = {}) {
     backendDel(k);
   }
   function evict() {
-    while (map.size + otherMeta.size > maxEntries || totalBytes + otherBytes > maxBytes) {
+    // 兩道上限：記憶體 Map <= 程式總量預算；後端總量（Map＋未載入 metadata）
+    // <= 跨 app 全域上限。任一超限才淘汰。
+    while (map.size > maxEntries || totalBytes > maxBytes
+        || map.size + otherMeta.size + coldMeta.size > globalMaxEntries
+        || totalBytes + otherBytes + coldBytes > globalMaxBytes) {
       // §2.300 先找其他 app 整包：保留價值最低者整包淘汰（學習成本加權，見檔頭）。
       // 候選含已載入的（agg）與 preload 未載入只記 metadata 的（otherMeta，刪後端即可）。
       const groups = new Map();   // app -> {bytes, lastUsed}
@@ -83,6 +162,15 @@ function createTcache(opts = {}) {
         stats.evictedGroups++;
         continue;
       }
+      // 目前 app 留在後端的冷條目：逐條淘汰最冷（只在後端總量超限時走到這裡，
+      // 記憶體超限且無其他 app 時先啃 Map 最舊，冷條目不占 RAM 不必陪葬）。
+      if (coldMeta.size && map.size <= maxEntries && totalBytes <= maxBytes) {
+        let coldKey = null, coldT = Infinity;
+        for (const [k, o] of coldMeta) if (o.lastUsed < coldT) { coldT = o.lastUsed; coldKey = k; }
+        const o = coldMeta.get(coldKey);
+        stats.evicted++; stats.evictedBytes += o.bytes; coldRemove(coldKey); backendDel(coldKey);
+        continue;
+      }
       // 只剩目前 app／legacy 無標籤：逐條 LRU（Map 插入序最舊）
       const k = map.keys().next().value;
       if (k === undefined) break;
@@ -92,10 +180,11 @@ function createTcache(opts = {}) {
   function insert(key, ent, writeBackend, tagCurrent) {
     if (!key.startsWith(prefix) || !ent || !ent.bytes || !ent.bytes.length) return false;
     const bytes = ent.bytes instanceof Uint8Array ? ent.bytes : new Uint8Array(ent.bytes);
-    if (bytes.length > maxBytes) return false;   // 單條大於上限永遠放不下，不淘汰全表陪葬
+    if (bytes.length > maxBytes) return false;   // 單條大於預算永遠放不下，不淘汰全表陪葬
     const old = map.get(key);
     if (old) { aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
     otherRemove(key);   // 這條現在載入記憶體了，不再算未載入的其他 app
+    coldRemove(key);
     const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, lastUsed: ent.lastUsed || now(),
       mod: (typeof WebAssembly !== 'undefined' && ent.mod instanceof WebAssembly.Module) ? ent.mod : null,   // §2.460 預編 Module 只留記憶體，不入後端/bundle
       app: normApp(ent.app) || (tagCurrent ? appId : null) };   // §2.300 put/import 標目前 app；preload 保留後端標籤（legacy 無標籤＝null）
@@ -109,8 +198,9 @@ function createTcache(opts = {}) {
 
   // §2.461 背景預編：preload/import 後以 WebAssembly.compile 非同步編 ent.mod，
   // 命中時 x86_jit 跳過同步 new WebAssembly.Module（modMs）。優先目前 app、lastUsed 新者；
-  // bytes 預算控 RSS。失敗/被淘汰/已被同步編譯填 mod 皆無害，正確性不依賴預編。
+  // bytes 預算控 RSS，且不超過程式總量預算。失敗/被淘汰/已被同步編譯填 mod 皆無害。
   const modPreQueue = []; let modPreActive = 0, preloading = false;
+  let preloadBackground = null;   // 熱批之後的背景分批載入（Promise，宿主可等它印完成 log）
   const modPrePump = () => {
     while (modPreActive < modPrecompileConcurrency && modPreQueue.length) {
       const [key, ent] = modPreQueue.shift(); modPreActive++;
@@ -135,6 +225,99 @@ function createTcache(opts = {}) {
     stats.modPrecompileQueued += n; modPrePump(); return n;
   }
 
+  // preload 選取＋分批載入（metadata 路徑與全量 fallback 共用）：
+  // candidates 已分類為目前 app／legacy，每項 {key, bytesLen, lastUsed, app, row?}；
+  // row 有值＝bytes 已 materialize（fallback），無值＝只 fetch 選中者（loadOne）。
+  // 依 lastUsed 新→舊選到 preloadMaxBytes／條數預算為止；超過 budgetBytes 的
+  // 冷條目自後端淘汰（總量有界），預算內未選者留後端記 coldMeta。
+  // 熱批（preloadHotBytes）先載完才 return，其餘背景限流分批；期間 guest
+  // miss 即時編譯 put 的同 key 不覆蓋（§2.277）。
+  async function loadSelected(candidates) {
+    candidates.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+    stats.preloadCandidateEntries = candidates.length;
+    stats.preloadCandidateBytes = candidates.reduce((s, c) => s + c.bytesLen, 0);
+    // guest 已在背景 preload 期間編譯 put 的量占預算，選取只補剩餘額度。
+    let roomBytes = Math.max(0, preloadMaxBytes - totalBytes);
+    let roomEntries = Math.max(0, maxEntries - map.size);
+    const selected = [];
+    for (const c of candidates) {
+      if (map.has(c.key)) { stats.preloadSkippedEntries++; stats.preloadSkippedBytes += c.bytesLen; continue; }
+      if (c.bytesLen <= roomBytes && roomEntries > 0) {
+        selected.push(c); roomBytes -= c.bytesLen; roomEntries--;
+        stats.preloadSelectedEntries++; stats.preloadSelectedBytes += c.bytesLen;
+      } else if (stats.preloadSelectedBytes + c.bytesLen > budgetBytes || selected.length >= maxEntries) {
+        // 超過程式總量預算的冷條目：後端一併淘汰，不留膨脹存量下次再掃。
+        stats.preloadSkippedEntries++; stats.preloadSkippedBytes += c.bytesLen;
+        stats.evicted++; stats.evictedBytes += c.bytesLen;
+        backendDel(c.key);
+      } else {
+        stats.preloadSkippedEntries++; stats.preloadSkippedBytes += c.bytesLen;
+        coldAdd(c.key, c.bytesLen, c.lastUsed);
+      }
+    }
+    // 熱批切分：累計到 preloadHotBytes 為止（至少一條，避免單條大模組永遠背景化）。
+    let hotEnd = 0, hotBytes = 0;
+    while (hotEnd < selected.length && (hotEnd === 0 || hotBytes + selected[hotEnd].bytesLen <= preloadHotBytes)) {
+      hotBytes += selected[hotEnd].bytesLen; hotEnd++;
+    }
+    const loadBatch = async (rows) => {
+      let inserted = 0;
+      for (const c of [...rows].reverse()) {   // 批次內舊→新插入，LRU 序正確
+        if (map.has(c.key)) continue;   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新
+        let row = c.row || null;
+        if (!row) {
+          try { row = await backend.loadOne(c.key); } catch (_) { stats.backendErrors++; }
+          if (!row || !row.bytes) { backendDel(c.key); continue; }   // metadata 指向已消失的 bytes：清掉，下次不再掃
+          stats.preloadMaterializedBytes += row.bytes.length;
+        }
+        if (insert(c.key, row, false)) {
+          stats.preloaded++; stats.preloadLoadedBytes += c.bytesLen; inserted++;
+        }
+      }
+      return inserted;
+    };
+    const loadInBatches = async (rows, delayMs) => {
+      // 分批＋讓出事件迴圈：每批約 1MB/128 條，guest 切片與 IDB 回呼交錯，
+      // 不再一口氣把上百 MB structured clone 塞進事件迴圈。
+      let inserted = 0, i = 0;
+      while (i < rows.length) {
+        let j = i, batchBytes = 0;
+        while (j < rows.length && j - i < 128 && (j === i || batchBytes + rows[j].bytesLen <= 1024 * 1024)) {
+          batchBytes += rows[j].bytesLen; j++;
+        }
+        inserted += await loadBatch(rows.slice(i, j));
+        i = j;
+        if (i < rows.length) {
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+          else await yieldFn();
+        }
+      }
+      return inserted;
+    };
+    // 熱批先載、背景後載會打亂 Map 的 LRU 序（背景條目較冷卻較晚插入）：
+    // 每階段載完依 lastUsed 重排一次（guest 執行期 put/get 的 lastUsed 較新，自然排後）。
+    const sortMapByLastUsed = () => {
+      const rows = [...map.entries()].sort((a, b) => (a[1].lastUsed || 0) - (b[1].lastUsed || 0));
+      map.clear(); for (const [k, v] of rows) map.set(k, v);
+    };
+    const hotInserted = await loadInBatches(selected.slice(0, hotEnd), 0);
+    sortMapByLastUsed();
+    const rest = selected.slice(hotEnd);
+    if (rest.length) {
+      const bgT0 = now();
+      preloadBackground = loadInBatches(rest, backgroundDelayMs)
+        .catch(() => { stats.backendErrors++; })
+        .then(() => {
+          sortMapByLastUsed();
+          stats.preloadBackgroundMs = now() - bgT0;
+          precompileMods();
+          evict();
+        })
+        .finally(() => { preloading = false; preloadBackground = null; });
+    }
+    return hotInserted;
+  }
+
   return {
     // cpu.translationCache 同步介面
     get(key) {
@@ -142,48 +325,123 @@ function createTcache(opts = {}) {
       if (!ent) return null;
       map.delete(key); map.set(key, ent);   // touch：移到最新
       ent.lastUsed = now();
-      if (appId && ent.app !== appId) { aggRemove(ent); ent.app = appId; aggAdd(ent); backendPut(key, ent); }   // §2.300 命中 retag：共用/legacy 區塊歸目前 app，不被整包淘汰誤殺
+      if (appId && ent.app !== appId) { aggRemove(ent); ent.app = appId; aggAdd(ent); backendMeta(key, ent); }   // §2.300 命中 retag：共用/legacy 區塊歸目前 app，不被整包淘汰誤殺
       else if (ent.app) { const g = agg.get(ent.app); if (g && ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; }
       return ent;
     },
     put(key, ent) { stats.puts++; insert(key, ent, true, true); },
     precompileMods,   // §2.461 手動觸發背景預編（preload/import 已自動觸發）
-    busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading }; },   // 標題列忙碌狀態（worker 每 250ms 讀，須便宜：不建 groups）
+    // 標題列忙碌狀態（worker 每 250ms 讀，須便宜：不建 groups）。
+    // preLoadedBytes/preTotalBytes＝已載/程式總量預算（進度分母，分子不超分母）。
+    busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading,
+      preLoadedBytes: Math.min(totalBytes, budgetBytes), preTotalBytes: budgetBytes,
+      preCandidateBytes: stats.preloadCandidateBytes, programBytes }; },
+    get preloadBackground() { return preloadBackground; },
     // 啟動預載：只收現行版本、且只收目前 app 與無標籤條目進記憶體；其他遊戲的條目
-    // 留在後端不載入（上限 512 MB 全載進 RAM 是執行中記憶體的大頭之一，下次玩那款
-    // 再載）。共用 DLL 區塊若標在其他 app 名下，這次 miss 重編、put 時改標目前 app。
-    // 依 lastUsed 舊→新插入（LRU 序正確），超量淘汰最舊；舊版本條目順手刪。
-    // 後端支援 loadEach（IndexedDB cursor）時逐條串流，不把全部條目一次讀進記憶體。
+    // 留在後端不載入（下次玩那款再載）。共用 DLL 區塊若標在其他 app 名下，這次
+    // miss 重編、put 時改標目前 app。
+    // metadata 路徑（IndexedDB 後端）：先掃小 metadata 分類/選取，只 fetch 選中
+    // 熱條目的 bytes；舊版條目以 key cursor 清理，不 materialize bytes。
+    // fallback（無 metadata 的後端/舊存量首次）：全量掃描一次並回填 metadata，
+    // 之後走 metadata 路徑。回傳熱批載入條數；其餘選中條目背景分批載入
+    // （preloadBackground），未載到者 miss 即時編譯，正確性不依賴快取。
     async preload() {
       const t0 = now(); preloading = true;
+      let backgroundStarted = false;
       try {
         if (!backend) { stats.preloadMs = 0; return 0; }
-        const rows = [];
-        const consider = (r) => {
-          if (!r || typeof r.key !== 'string') return;
-          if (!r.key.startsWith(prefix)) { backendDel(r.key); return; }
-          const app = normApp(r.app);
-          if (appId && app && app !== appId) { otherAdd(r.key, app, r.bytes ? r.bytes.length : 0, r.lastUsed); return; }   // 其他 app：bytes 留在後端不占 RAM，只記 metadata 供總量淘汰
-          rows.push(r);
-        };
-        try {
-          if (typeof backend.loadEach === 'function') await backend.loadEach(consider);
-          else for (const r of (await backend.loadAll()) || []) consider(r);
-        } catch (_) { stats.backendErrors++; }
-        rows.sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
-        for (const r of rows) {
-          if (map.has(r.key)) continue;   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新，不覆蓋也不動 LRU 序
-          if (insert(r.key, r, false)) stats.preloaded++;
+        const candidates = [];
+        let metas = null;
+        if (typeof backend.loadMetaEach === 'function' && typeof backend.loadOne === 'function') {
+          try {
+            const rows = [];
+            await backend.loadMetaEach((m) => rows.push(m));
+            // metadata 與 bytes 存量差太多＝舊版存量未回填：全量掃一次回填，
+            // 否則舊條目永遠不可見、後端膨脹也量不到。
+            let partial = rows.length === 0;
+            if (!partial && typeof backend.counts === 'function') {
+              const c = await backend.counts();
+              if (c && c.entries > rows.length + Math.max(64, rows.length * 0.1)) partial = true;
+            }
+            if (!partial) metas = rows;
+          } catch (_) { stats.backendErrors++; }
         }
-        rows.length = 0;
+        if (metas) {
+          for (const m of metas) {
+            if (!m || typeof m.key !== 'string') continue;
+            const len = m.bytes | 0;
+            stats.preloadScannedEntries++; stats.preloadScannedBytes += len;
+            if (!m.key.startsWith(prefix)) {
+              stats.preloadStaleEntries++; stats.preloadStaleBytes += len;
+              if (typeof backend.cleanupStale !== 'function') backendDel(m.key);
+              continue;
+            }
+            const app = normApp(m.app);
+            if (appId && app && app !== appId) {
+              stats.preloadOtherEntries++; stats.preloadOtherBytes += len;
+              otherAdd(m.key, app, len, m.lastUsed);   // 其他 app：bytes 留後端，只記 metadata 供總量淘汰
+              continue;
+            }
+            candidates.push({ key: m.key, bytesLen: len, lastUsed: m.lastUsed || 0, app });
+          }
+          // 舊版存量（含無 metadata 者）以 key cursor 批次清理，不讀 bytes。
+          if (typeof backend.cleanupStale === 'function') {
+            try {
+              const stale = await backend.cleanupStale(prefix);
+              if (stale && stale.entries > stats.preloadStaleEntries) stats.preloadStaleEntries = stale.entries;
+            } catch (_) { stats.backendErrors++; }
+          }
+        } else {
+          const backfill = [];
+          const consider = (r) => {
+            if (!r || typeof r.key !== 'string') return;
+            const len = r.bytes ? r.bytes.length : 0;
+            stats.preloadScannedEntries++; stats.preloadScannedBytes += len;
+            stats.preloadMaterializedBytes += len;
+            if (!r.key.startsWith(prefix)) {
+              stats.preloadStaleEntries++; stats.preloadStaleBytes += len;
+              if (typeof backend.cleanupStale !== 'function') backendDel(r.key);
+              return;
+            }
+            const app = normApp(r.app);
+            backfill.push({ key: r.key, app: app || '', bytes: len, lastUsed: r.lastUsed || 0 });
+            if (appId && app && app !== appId) {
+              stats.preloadOtherEntries++; stats.preloadOtherBytes += len;
+              otherAdd(r.key, app, len, r.lastUsed);
+              return;
+            }
+            candidates.push({ key: r.key, bytesLen: len, lastUsed: r.lastUsed || 0, app, row: r });
+          };
+          try {
+            if (typeof backend.loadEachChunked === 'function') await backend.loadEachChunked(consider, prefix, yieldFn);
+            else if (typeof backend.loadEach === 'function') await backend.loadEach(consider, prefix);
+            else for (const r of (await backend.loadAll()) || []) consider(r);
+          } catch (_) { stats.backendErrors++; }
+          if (typeof backend.cleanupStale === 'function') {
+            try {
+              const stale = await backend.cleanupStale(prefix);
+              if (stale && stale.entries > stats.preloadStaleEntries) stats.preloadStaleEntries = stale.entries;
+            } catch (_) { stats.backendErrors++; }
+          }
+          // 回填 metadata（分批），下次 preload 只掃 metadata。
+          if (backfill.length && typeof backend.putMetaMany === 'function') {
+            for (let i = 0; i < backfill.length; i += 512) {
+              try { track(backend.putMetaMany(backfill.slice(i, i + 512))); } catch (_) { stats.backendErrors++; }
+            }
+          }
+        }
+        const hotInserted = await loadSelected(candidates);
+        backgroundStarted = !!preloadBackground;
         evict();   // 目前 app 沒載入任何條目時，也要執行後端總量上限
         stats.preloadMs = now() - t0;
-        precompileMods();   // §2.461
-        return stats.preloaded;
-      } finally { preloading = false; }
+        stats.preloadHotMs = stats.preloadMs;
+        precompileMods();   // §2.461 只預編已載入的熱條目，預算不超程式總量
+        return hotInserted;
+      } finally { if (!backgroundStarted) preloading = false; }
     },
     // 等待後端寫入落盤（有界；逾時不擋結束，快取遺失只是下次 miss）
     async flush(timeoutMs = 2000) {
+      flushWrites();
       if (!pending.size) return true;
       let timer = null;
       const timeout = new Promise((res) => { timer = setTimeout(() => res(false), timeoutMs); });
@@ -259,61 +517,150 @@ function createTcache(opts = {}) {
       for (const [a, g] of agg) groups[a] = { ...g };
       const legacyEntries = map.size - [...agg.values()].reduce((s, g) => s + g.entries, 0);
       if (legacyEntries > 0) groups['(legacy)'] = { entries: legacyEntries, bytes: totalBytes - [...agg.values()].reduce((s, g) => s + g.bytes, 0), lastUsed: 0 };
-      return { ...stats, entries: map.size, bytes: totalBytes, maxBytes, maxEntries, appId, groups, pending: pending.size, modPrecompileQueue: modPreQueue.length, modPrecompileActive: modPreActive, preloading };
+      return { ...stats, entries: map.size, bytes: totalBytes, maxBytes, maxEntries, globalMaxBytes, globalMaxEntries, preloadMaxBytes, preloadHotBytes, modPrecompileMaxBytes, otherEntries: otherMeta.size, otherBytes, coldEntries: coldMeta.size, coldBytes, appId, groups, pending: pending.size, modPrecompileQueue: modPreQueue.length, modPrecompileActive: modPreActive, preloading };
     },
   };
 }
 
 // IndexedDB 後端（瀏覽器 Worker 可用；Node 無 indexedDB 時回 null，呼叫端當無快取）。
-// 單一 object store 'tcache'，keyPath 'key'，值 {key, bytes(Uint8Array), escRecs, reexec, lastUsed}。
+// bytes 庫 'fa-wine-tcache' store 'tcache'，值 {key, bytes(Uint8Array), escRecs, reexec, lastUsed, app}；
+// metadata 庫 '<dbName>-meta' store 'meta'，值 {key, app, bytes(長度), lastUsed}——
+// preload 只掃 metadata 選熱條目，再以 loadOne 只 fetch 選中的 bytes，舊版/其他
+// app 的 bytes 不再 structured clone 進事件迴圈才丟棄。兩庫分開 transaction，
+// metadata 與 bytes 不一致時 preload 以 loadOne miss 清理，正確性不依賴快取。
 function createIndexedDbBackend(opts = {}) {
   const idb = opts.indexedDB || (typeof indexedDB !== 'undefined' ? indexedDB : null);
   if (!idb) return null;
   const dbName = opts.dbName || 'fa-wine-tcache';
-  let dbP = null;
-  const open = () => {
-    if (!dbP) {
-      dbP = new Promise((resolve, reject) => {
-        const req = idb.open(dbName, 1);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains('tcache')) db.createObjectStore('tcache', { keyPath: 'key' });
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    }
-    return dbP;
+  const openDb = (name, storeName) => {
+    let p = null;
+    return () => {
+      if (!p) {
+        p = new Promise((resolve, reject) => {
+          const req = idb.open(name, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(storeName)) db.createObjectStore(storeName, { keyPath: 'key' });
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+      return p;
+    };
   };
-  const tx = async (mode, fn) => {
+  const openBytes = openDb(dbName, 'tcache');
+  const openMeta = openDb(dbName + '-meta', 'meta');
+  const tx = async (open, storeName, mode, fn) => {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const t = db.transaction('tcache', mode);
-      const store = t.objectStore('tcache');
+      const t = db.transaction(storeName, mode);
+      const store = t.objectStore(storeName);
       let out;
       try { out = fn(store); } catch (e) { reject(e); return; }
-      t.oncomplete = () => resolve(out && out.result !== undefined ? out.result : out);
+      t.oncomplete = () => resolve(out && typeof out === 'object' && 'result' in out ? out.result : out);
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error || new Error('idb abort'));
     });
   };
+  const metaOf = (ent) => ({ key: ent.key, app: ent.app || '', bytes: ent.bytes ? ent.bytes.length : 0, lastUsed: ent.lastUsed || 0 });
+  const cursorEach = async (open, storeName, fn, range, keyOnly) => {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(storeName, 'readonly');
+      const store = t.objectStore(storeName);
+      const req = keyOnly && store.openKeyCursor ? store.openKeyCursor(range) : store.openCursor(range);
+      req.onsuccess = () => { const cur = req.result; if (!cur) return; try { fn(keyOnly ? cur.key : cur.value); } catch (_) { /* 單條壞掉不擋其餘 */ } cur.continue(); };
+      req.onerror = () => reject(req.error);
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('idb abort'));
+    });
+  };
+  const prefixRange = (prefix) => (prefix && typeof IDBKeyRange !== 'undefined'
+    ? IDBKeyRange.bound(prefix, prefix + '\uffff') : undefined);
+  // 分段 cursor：每段一個短 readonly transaction，段間讓出事件迴圈，
+  // 長 readonly transaction 不再擋住 guest 的 putMany readwrite 排隊。
+  const cursorChunk = async (open, storeName, range, limit, keyOnly) => {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(storeName, 'readonly');
+      const store = t.objectStore(storeName);
+      const req = keyOnly && store.openKeyCursor ? store.openKeyCursor(range) : store.openCursor(range);
+      const out = []; let lastKey = null;
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return;
+        out.push(keyOnly ? cur.key : cur.value); lastKey = cur.key;
+        if (out.length < limit) cur.continue();
+      };
+      req.onerror = () => reject(req.error);
+      t.oncomplete = () => resolve({ rows: out, lastKey, exhausted: out.length < limit });
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('idb abort'));
+    });
+  };
+  const putMany = async (rows) => {
+    await tx(openBytes, 'tcache', 'readwrite', (s) => { for (const r of rows) s.put(r); });
+    await tx(openMeta, 'meta', 'readwrite', (s) => { for (const r of rows) s.put(metaOf(r)); });
+  };
+  const delMany = async (keys) => {
+    await tx(openBytes, 'tcache', 'readwrite', (s) => { for (const k of keys) s.delete(k); });
+    await tx(openMeta, 'meta', 'readwrite', (s) => { for (const k of keys) s.delete(k); });
+  };
   return {
-    loadAll: () => tx('readonly', (s) => s.getAll()),
-    // 逐條串流（cursor）：preload 只留目前 app 的條目，其他遊戲的 bytes 不必整包進 RAM
-    loadEach: async (fn) => {
-      const db = await open();
-      return new Promise((resolve, reject) => {
-        const t = db.transaction('tcache', 'readonly');
-        const req = t.objectStore('tcache').openCursor();
-        req.onsuccess = () => { const cur = req.result; if (!cur) return; try { fn(cur.value); } catch (_) { /* 單條壞掉不擋其餘 */ } cur.continue(); };
-        req.onerror = () => reject(req.error);
-        t.oncomplete = () => resolve();
-        t.onerror = () => reject(t.error);
-        t.onabort = () => reject(t.error || new Error('idb abort'));
-      });
+    loadAll: () => tx(openBytes, 'tcache', 'readonly', (s) => s.getAll()),
+    // 逐條串流（cursor）：有 prefix 時以 key range 只掃現行版本，不 materialize
+    // 舊版 bytes（舊版由 cleanupStale 以 key cursor 清理）。
+    loadEach: (fn, prefix) => cursorEach(openBytes, 'tcache', fn, prefixRange(prefix), false),
+    // 分段版 loadEach（需 IDBKeyRange 才能 resume；無則退回單段 loadEach）
+    loadEachChunked: async (fn, prefix, yieldFn) => {
+      if (typeof IDBKeyRange === 'undefined' || !prefix) return cursorEach(openBytes, 'tcache', fn, prefixRange(prefix), false);
+      let range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+      for (;;) {
+        const { rows, lastKey, exhausted } = await cursorChunk(openBytes, 'tcache', range, 256, false);
+        for (const r of rows) { try { fn(r); } catch (_) { /* 單條壞掉不擋其餘 */ } }
+        if (exhausted || lastKey == null) return;
+        if (yieldFn) await yieldFn();
+        range = IDBKeyRange.bound(lastKey, prefix + '\uffff', true, false);
+      }
     },
-    put: (ent) => tx('readwrite', (s) => s.put(ent)),
-    del: (key) => tx('readwrite', (s) => s.delete(key)),
+    loadMetaEach: (fn) => cursorEach(openMeta, 'meta', fn, undefined, false),
+    loadOne: async (key) => (await tx(openBytes, 'tcache', 'readonly', (s) => s.get(key))) || null,
+    counts: async () => {
+      const entries = await tx(openBytes, 'tcache', 'readonly', (s) => s.count());
+      const metaEntries = await tx(openMeta, 'meta', 'readonly', (s) => s.count());
+      return { entries: entries | 0, metaEntries: metaEntries | 0 };
+    },
+    // 舊版清理：key cursor 只讀 key（不 materialize bytes），分批刪除兩庫。
+    cleanupStale: async (prefix) => {
+      let total = 0;
+      const scanKeys = async (open, storeName) => {
+        if (typeof IDBKeyRange === 'undefined') {
+          const stale = [];
+          await cursorEach(open, storeName, (k) => { if (typeof k === 'string' && !k.startsWith(prefix)) stale.push(k); }, undefined, true);
+          return stale;
+        }
+        const stale = []; let range = undefined;
+        for (;;) {
+          const { rows: keys, lastKey, exhausted } = await cursorChunk(open, storeName, range, 1024, true);
+          for (const k of keys) if (typeof k === 'string' && !k.startsWith(prefix)) stale.push(k);
+          if (exhausted || lastKey == null) return stale;
+          await new Promise((r) => setTimeout(r, 0));
+          range = IDBKeyRange.lowerBound(lastKey, true);
+        }
+      };
+      const stale = await scanKeys(openBytes, 'tcache');
+      const seen = new Set(stale);
+      for (const k of await scanKeys(openMeta, 'meta')) if (!seen.has(k)) stale.push(k);
+      for (let i = 0; i < stale.length; i += 512) { await delMany(stale.slice(i, i + 512)); total += Math.min(512, stale.length - i); }
+      return { entries: total };
+    },
+    putMany,
+    putMetaMany: (rows) => tx(openMeta, 'meta', 'readwrite', (s) => { for (const r of rows) s.put(r); }),
+    delMany,
+    put: (ent) => putMany([ent]),
+    del: (key) => delMany([key]),
   };
 }
 

@@ -597,6 +597,17 @@
       this.threshold = opts.threshold || 50;
       this.deferInstr = opts.deferInstr || 0;   // §2.275 大複合區塊延後編譯門檻（指令數，0=關）
       this.deferThreshold = opts.deferThreshold || 500;
+      // §2.737 同步編譯預算：tryCompile 在分派迴圈內同步跑 collect+translate+Module，
+      // 先前每幀無上限，閒置輪詢/新場景大量 entry 跨 threshold 就整幀被編譯吃掉
+      // （25fps→1-10fps）。compileBudgetMs>0 時每 compileBudgetWindowMs 窗口最多花
+      // 這麼多毫秒在編譯（第一份永遠放行保進度，超支記帳擋後續）；超預算走既有
+      // deferUntil 延後（tier baseline 由分派器還原續跑、一般 entry 續直譯），
+      // 不計 compileCount、不黑名單。裸 CPU 預設 0＝關（差分測試/sampler 不受影響），
+      // 產品路徑 m0_run 預設 6ms/33ms。
+      this.compileBudgetMs = opts.compileBudgetMs || 0;
+      this.compileBudgetWindowMs = opts.compileBudgetWindowMs || 33;
+      this._compileWindowStart = 0;
+      this._compileWindowMs = 0;
       // §2.435 profile 自動接線：superblock 熱方向拉直（§2.321）需 branchProfile、pgo 間接
       // guard（§2.406）需 indirectProfile，先前只有 sampler 會建立，正式宿主路徑（worker_entry/
       // m0_run）從未建立，兩功能在產品路徑等於沒開。用 setter 攔 jitEnable 設定（建構子 opts
@@ -1789,8 +1800,20 @@
       // 翻譯失敗的進入點列入黑名單：快取清空（flushCache）不會清掉它，之後一律交給直譯（直譯永遠正確，黑名單只影響速度）。
       if (!this.badEips) this.badEips = new Set();
       if (this.badEips.has(eip)) { this.blocks.set(eip, null); return; }
+      // §2.737 編譯預算閘（見建構子）：窗口內已花滿就延後 16 次分派再問，
+      // 閒置輪詢 hits 漲得快也只是便宜地重問，不同步編譯。
+      if (this.compileBudgetMs > 0) {
+        const nowB = Date.now();
+        if (nowB - this._compileWindowStart >= this.compileBudgetWindowMs) { this._compileWindowStart = nowB; this._compileWindowMs = 0; }
+        if (this._compileWindowMs >= this.compileBudgetMs) {
+          this.deferUntil.set(eip, (this.hits.get(eip) || 0) + 16);
+          this.stats.compileBudgetDeferred = (this.stats.compileBudgetDeferred || 0) + 1;
+          return;
+        }
+      }
       // 同一進入點翻太多次（例如自我修改碼或反覆清空）就永遠交給直譯，不會無限重翻
       const n = (this.compileCount.get(eip) || 0) + 1;
+      const wasCompiled = this.compileCount.has(eip);   // §2.737 容量淘汰退額度後 n 回到 1，仍算重編
       this.compileCount.set(eip, n);
       // SMC 生成碼會以不同變體反覆 patch 同一進入點（寬度/位址 imm），重編上限放寬；
       // 每次重編仍要先累積 threshold 次分派器進入，patch 太頻繁時自然退回直譯節奏。
@@ -1801,13 +1824,18 @@
         this.stats.failed.push({ eip: hex(eip), why: 'compile limit reached (' + compileCap + ')' });
         return;
       }
-      if (this.blocks.size >= this.maxCompiled) this.flushCache('maxCompiled');
+      if (this.blocks.size >= this.maxCompiled) this.evictCapacity();   // §2.737 部分淘汰取代全清（見 evictCapacity）
       try {
         const factory = this.jitFactory;
         if (!factory) throw new Error('no jit factory');
         const fn = factory(this, eip);
         this.blocks.set(eip, fn);
         this.stats.compiled++;
+        // §2.737 累計編譯量（進度分母用：與已載入模組總量比，超過程式總量
+        // 多倍＝複合重疊/baseline+optimizing 雙份/重編，recompiled* 分開計）：
+        this.stats.compiledBytes = (this.stats.compiledBytes || 0) + (fn.wasmBytes || 0);
+        this.stats.compiledGuestBytes = (this.stats.compiledGuestBytes || 0) + (fn.guestBytes || 0);
+        if (wasCompiled) { this.stats.recompiled = (this.stats.recompiled || 0) + 1; this.stats.recompiledBytes = (this.stats.recompiledBytes || 0) + (fn.wasmBytes || 0); }
       } catch (e) {
         if (e && e.jitDefer) {   // §2.275 大區塊延後：不黑名單、不計編譯次數，hits 到 deferThreshold 再編
           this.deferUntil.set(eip, e.jitDefer);
@@ -1815,6 +1843,7 @@
           this.stats.deferred = (this.stats.deferred || 0) + 1;
           this.stats.deferredInstr = (this.stats.deferredInstr || 0) + (e.jitDeferInstr || 0);
           this.stats.compileMs += Date.now() - t0;
+          this._compileWindowMs += Date.now() - t0;   // §2.737 defer 前的 collect 成本也記帳
           return;
         }
         this.blocks.set(eip, null);
@@ -1822,6 +1851,7 @@
         this.stats.failed.push({ eip: hex(eip), why: String(e && e.message || e), stack: String(e && e.stack || '').slice(0, 900) });   // §2.270 stack 供定位翻譯器拋錯（451 個 undefined length）
       }
       this.stats.compileMs += Date.now() - t0;
+      this._compileWindowMs += Date.now() - t0;   // §2.737
     }
 
     // 把 wasm 的 trap／越界轉成明確的客體錯誤（附近的 eip）。其他錯誤原樣丟出。
@@ -2031,6 +2061,39 @@
         evicted++;
       }
       this.stats.evicted = (this.stats.evicted || 0) + evicted;
+    }
+
+    // §2.737 容量淘汰：先前 blocks 滿 maxCompiled（8192）就 flushCache 全清＋
+    // hits 全清，累計 distinct entry 超過上限的長 session（選單→城鎮→新場景）
+    // 熱區塊全被丟、重累積 threshold 重編，baseline+optimizing 兩輪就把
+    // compileCount 上限 4 用完進黑名單永遠直譯（「就緒後比編譯前慢」）。
+    // 改淘汰最舊到 75%（插入序≈場景年齡；被淘汰的熱 entry 重編後排到最新，
+    // 自我刷新），即將升級的 baseline（hits>=deferThreshold）第一輪保護；
+    // hits 保留（下次分派立即有資格重編，不重累積）、compileCount 退 1
+    // （容量淘汰不是 SMC churn，不該耗黑名單額度；重編速率由編譯預算閘限流）。
+    evictCapacity() {
+      const target = Math.max(1, Math.floor(this.maxCompiled * 0.75));
+      let evicted = 0;
+      const drop = (eip) => {
+        this.blocks.delete(eip);
+        const cc = this.compileCount.get(eip) || 0;
+        if (cc > 0) this.compileCount.set(eip, cc - 1);
+        if (this.table) { const idx = this.slotIdx.get(eip); if (idx !== undefined) this.table.set(idx, null); }
+        const e = this.cacheSlot(eip);
+        if (this.dv.getUint32(e, true) === (eip >>> 0)) this.dv.setUint32(e, 0xffffffff, true);
+        evicted++;
+      };
+      for (const [eip, fn] of this.blocks) {
+        if (this.blocks.size <= target) break;
+        if (fn && fn.tierBaseline && (this.hits.get(eip) || 0) >= this.deferThreshold) continue;
+        drop(eip);
+      }
+      for (const eip of [...this.blocks.keys()]) {   // 全是受保護者仍須有界：最舊照淘汰
+        if (this.blocks.size <= target) break;
+        drop(eip);
+      }
+      this.stats.capacityEvicted = (this.stats.capacityEvicted || 0) + evicted;
+      if (!evicted) this.flushCache('maxCompiled');   // 理論上到不了的保底
     }
 
     // 丟掉所有翻譯結果（表、快取區、命中計數）。下次遇到熱區塊會重新翻。

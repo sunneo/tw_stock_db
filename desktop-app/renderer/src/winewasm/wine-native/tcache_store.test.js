@@ -61,8 +61,9 @@ test('preload：只收現行版、舊版刪後端、lastUsed 序', async () => {
   const tc = createTcache({ version: 2, maxBytes: 15, backend: be });
   const n = await tc.preload();
   await tc.flush();
-  assert.strictEqual(n, 2);
-  assert.strictEqual(tc.get('tc2-mid'), null, '超量淘汰較舊的 mid');
+  assert.strictEqual(n, 1, '總量有界：只選預算內的熱條目，不全載再淘汰');
+  assert.strictEqual(tc.get('tc2-mid'), null, '超預算冷條目不載入');
+  assert.ok(!be.m.has('tc2-mid'), '超預算冷條目自後端淘汰，不留膨脹存量');
   assert.ok(tc.get('tc2-new'));
   assert.ok(!be.m.has('tc1-old'), '舊版條目已刪');
 });
@@ -126,24 +127,32 @@ test('後端錯誤吞掉不擋 put/get', async () => {
   assert.ok(tc.stats().backendErrors >= 2);
 });
 
-// 最小 fake IndexedDB：open/upgrade/transaction/objectStore getAll/put/delete
+// 最小 fake IndexedDB：open/upgrade/transaction/objectStore getAll/get/count/put/delete/cursor/keyCursor，多 DB 分開
 function fakeIndexedDb() {
-  const stores = new Map();
+  const inRange = (k, range) => !range || ((range.lower == null || (range.lowerOpen ? k > range.lower : k >= range.lower))
+    && (range.upper == null || (range.upperOpen ? k < range.upper : k <= range.upper)));
+  const dbs = new Map();   // dbName -> Map(storeName -> Map(key -> value))
   return {
-    open() {
+    open(name) {
       const req = {};
       queueMicrotask(() => {
+        if (!dbs.has(name)) dbs.set(name, new Map());
+        const stores = dbs.get(name);
         const db = {
           objectStoreNames: { contains: (n) => stores.has(n) },
           createObjectStore: (n) => { stores.set(n, new Map()); },
-          transaction: (name) => {
-            const m = stores.get(name);
+          transaction: (storeName) => {
+            const m = stores.get(storeName);
             const t = {};
+            const done = () => queueMicrotask(() => t.oncomplete && t.oncomplete());
             t.objectStore = () => ({
-              getAll: () => { const r = { result: [...m.values()] }; queueMicrotask(() => t.oncomplete && t.oncomplete()); return r; },
-              openCursor: () => { const vals = [...m.values()]; let i = 0; const r = {}; const step = () => { r.result = i < vals.length ? { value: vals[i], continue: () => { i++; queueMicrotask(step); } } : null; if (r.onsuccess) r.onsuccess(); if (!r.result) queueMicrotask(() => t.oncomplete && t.oncomplete()); }; queueMicrotask(step); return r; },
-              put: (v) => { m.set(v.key, v); const r = { result: v.key }; queueMicrotask(() => t.oncomplete && t.oncomplete()); return r; },
-              delete: (k) => { m.delete(k); const r = { result: undefined }; queueMicrotask(() => t.oncomplete && t.oncomplete()); return r; },
+              getAll: () => { const r = { result: [...m.values()] }; done(); return r; },
+              get: (k) => { const r = { result: m.get(k) }; done(); return r; },
+              count: () => { const r = { result: m.size }; done(); return r; },
+              openCursor: (range) => { const vals = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : 1)).filter((v) => inRange(v.key, range)); let i = 0; const r = {}; const step = () => { let cont = false; r.result = i < vals.length ? { value: vals[i], key: vals[i].key, continue: () => { cont = true; i++; queueMicrotask(step); } } : null; if (r.onsuccess) r.onsuccess(); if (!r.result) done(); else queueMicrotask(() => { if (!cont) done(); }); }; queueMicrotask(step); return r; },
+              openKeyCursor: (range) => { const keys = [...m.keys()].sort().filter((k) => inRange(k, range)); let i = 0; const r = {}; const step = () => { let cont = false; r.result = i < keys.length ? { key: keys[i], continue: () => { cont = true; i++; queueMicrotask(step); } } : null; if (r.onsuccess) r.onsuccess(); if (!r.result) done(); else queueMicrotask(() => { if (!cont) done(); }); }; queueMicrotask(step); return r; },
+              put: (v) => { m.set(v.key, v); const r = { result: v.key }; done(); return r; },
+              delete: (k) => { m.delete(k); const r = { result: undefined }; done(); return r; },
             });
             return t;
           },
@@ -276,6 +285,147 @@ test('§2.461 modPrecompile：preload 後背景預編填 ent.mod、壞 bytes 計
   const tc4 = createTcache({ version: 1, backend: be2, modPrecompile: true, appId: 'diablo.exe' });
   await tc4.preload();
   assert.strictEqual(tc4.stats().modPrecompileQueued, 1, '只預編目前 app，其他 app 不占 RSS');
+});
+
+
+test('總量有界：programBytes 約束記憶體/條數/預編，512MB 只剩跨 app 後端上限', async () => {
+  let t = 0;
+  const tc = createTcache({ version: 1, appId: 'game.exe', programBytes: 100, modPrecompile: true, now: () => ++t });
+  const s0 = tc.stats();
+  assert.strictEqual(s0.maxBytes, 100, '記憶體預算＝程式總量');
+  assert.strictEqual(s0.globalMaxBytes, 512 * 1024 * 1024, '跨 app 後端上限不變');
+  assert.strictEqual(s0.maxEntries, 1024, '條數預算下限');
+  assert.strictEqual(s0.modPrecompileMaxBytes, 100, '預編預算不超程式總量');
+  assert.strictEqual(tc.busyStats().preTotalBytes, 100, '進度分母＝程式總量');
+  tc.put('tc1-a', ent(40)); tc.put('tc1-b', ent(40)); tc.put('tc1-c', ent(40));   // 120 > 100
+  assert.ok(tc.stats().bytes <= 100, 'Map bytes 不超程式總量');
+  assert.strictEqual(tc.get('tc1-a'), null, '超預算逐條 LRU 淘汰');
+  assert.ok(tc.busyStats().preLoadedBytes <= tc.busyStats().preTotalBytes, '已載不超分母');
+});
+
+test('metadata preload：只 fetch 選中熱條目、冷條目淘汰、其他 app/舊版不 materialize', async () => {
+  const rows = new Map();
+  const metas = new Map();
+  const add = (key, n, lastUsed, app) => {
+    rows.set(key, { key, bytes: new Uint8Array(n).fill(1), escRecs: [], reexec: false, lastUsed, app });
+    metas.set(key, { key, app: app || '', bytes: n, lastUsed });
+  };
+  add('tc2-hot1', 40, 300, 'game.exe');
+  add('tc2-hot2', 40, 200, 'game.exe');
+  add('tc2-cold', 40, 100, 'game.exe');        // 候選 120 > 預算 100，冷條目淘汰
+  add('tc2-other', 5000, 400, 'other.exe');    // 其他 app 不 fetch
+  add('tc1-stale', 5000, 400, 'game.exe');     // 舊版不 fetch、清理
+  const fetched = [];
+  const be = {
+    loadMetaEach: async (fn) => { for (const m of metas.values()) fn(m); },
+    loadOne: async (k) => { fetched.push(k); return rows.get(k) || null; },
+    counts: async () => ({ entries: rows.size, metaEntries: metas.size }),
+    cleanupStale: async (prefix) => { let n = 0; for (const k of [...rows.keys()]) if (!k.startsWith(prefix)) { rows.delete(k); metas.delete(k); n++; } return { entries: n }; },
+    putMany: async (rs) => { for (const r of rs) { rows.set(r.key, r); metas.set(r.key, { key: r.key, app: r.app || '', bytes: r.bytes.length, lastUsed: r.lastUsed }); } },
+    putMetaMany: async (rs) => { for (const r of rs) metas.set(r.key, r); },
+    delMany: async (ks) => { for (const k of ks) { rows.delete(k); metas.delete(k); } },
+    put: async () => { throw new Error('應走批次 putMany'); },
+    del: async () => { throw new Error('應走批次 delMany'); },
+  };
+  const tc = createTcache({ version: 2, appId: 'game.exe', programBytes: 100, backend: be, backgroundDelayMs: 0 });
+  const n = await tc.preload();
+  await tc.flush();
+  assert.strictEqual(n, 2, '只載預算內熱條目');
+  assert.deepStrictEqual(fetched.sort(), ['tc2-hot1', 'tc2-hot2'], '只 fetch 選中者 bytes');
+  assert.ok(!rows.has('tc2-cold'), '超預算冷條目自後端淘汰');
+  assert.ok(rows.has('tc2-other'), '其他 app 留後端');
+  assert.ok(!rows.has('tc1-stale'), '舊版清理');
+  const s = tc.stats();
+  assert.strictEqual(s.preloadCandidateBytes, 120);
+  assert.strictEqual(s.preloadSelectedBytes, 80);
+  assert.strictEqual(s.preloadMaterializedBytes, 80, 'materialize 只有選中 bytes，不是掃描總量');
+  assert.strictEqual(s.preloadOtherBytes, 5000);
+  assert.strictEqual(s.preloadStaleEntries, 1);
+  assert.ok(s.bytes <= s.budgetBytes, '載入不超分母');
+  // miss fallback：未載入條目即時編譯 put 照常可用
+  assert.strictEqual(tc.get('tc2-cold'), null);
+  tc.put('tc2-cold', ent(10, 9));
+  assert.strictEqual(tc.get('tc2-cold').bytes[0], 9);
+});
+
+test('preload 熱批先行：熱批 return 後其餘背景分批載入，不擋進入', async () => {
+  const be = fakeBackend([
+    { key: 'tc2-a', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 300, app: 'game.exe' },
+    { key: 'tc2-b', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 200, app: 'game.exe' },
+    { key: 'tc2-c', bytes: new Uint8Array(40), escRecs: [], reexec: false, lastUsed: 100, app: 'game.exe' },
+  ]);
+  const tc = createTcache({ version: 2, appId: 'game.exe', programBytes: 1000, preloadHotBytes: 40, backend: be, backgroundDelayMs: 0 });
+  const n = await tc.preload();
+  assert.strictEqual(n, 1, '熱批只載最熱一條即 return');
+  assert.ok(tc.get('tc2-a'), '熱條目已可用');
+  assert.ok(tc.preloadBackground, '其餘背景載入中');
+  await tc.preloadBackground;
+  assert.ok(tc.get('tc2-b') && tc.get('tc2-c'), '背景分批載完');
+  assert.strictEqual(tc.stats().preloaded, 3);
+  assert.strictEqual(tc.busyStats().preloading, false);
+});
+
+test('後端寫入批次化：多條 put/delete 合併為少數批次，flush 落盤', async () => {
+  let putBatches = 0, delBatches = 0;
+  const m = new Map();
+  const be = {
+    loadAll: async () => [...m.values()],
+    putMany: async (rs) => { putBatches++; for (const r of rs) m.set(r.key, r); },
+    delMany: async (ks) => { delBatches++; for (const k of ks) m.delete(k); },
+    put: async () => { throw new Error('應走批次'); },
+    del: async () => { throw new Error('應走批次'); },
+  };
+  const tc = createTcache({ version: 1, maxBytes: 100000, backend: be, writeBatchMs: 60000 });
+  for (let i = 0; i < 50; i++) tc.put('tc1-k' + i, ent(10));
+  assert.strictEqual(putBatches, 0, '未滿批不落盤');
+  await tc.flush();
+  assert.strictEqual(putBatches, 1, '50 條 put 合併一批');
+  assert.strictEqual(m.size, 50);
+  assert.strictEqual(tc.stats().backendPutRows, 50);
+});
+
+test('IndexedDB metadata 路徑：put 後 preload 只 fetch 選中、舊版 key 清理（fake idb）', async () => {
+  const idb = fakeIndexedDb();
+  const be1 = createIndexedDbBackend({ indexedDB: idb });
+  const tc1 = createTcache({ version: 5, appId: 'game.exe', backend: be1 });
+  tc1.put('tc5-hot', ent(40, 3));
+  tc1.put('tc5-cold', ent(40, 4));
+  assert.strictEqual(await tc1.flush(1000), true);
+  // 塞一條舊版存量（直接寫後端，含 metadata）
+  await be1.putMany([{ key: 'tc4-stale', bytes: new Uint8Array(5000), escRecs: [], reexec: false, lastUsed: 1, app: 'game.exe' }]);
+  const tc2 = createTcache({ version: 5, appId: 'game.exe', programBytes: 50, backend: createIndexedDbBackend({ indexedDB: idb }), backgroundDelayMs: 0 });
+  const n = await tc2.preload();
+  await tc2.flush();
+  assert.strictEqual(n, 1, '預算 50 只載一條 40');
+  assert.ok(tc2.stats().bytes <= 50);
+  assert.strictEqual(tc2.stats().preloadStaleEntries, 1, '舊版以 key 清理');
+  const be2 = createIndexedDbBackend({ indexedDB: idb });
+  assert.strictEqual(await be2.loadOne('tc4-stale'), null, '舊版 bytes 已刪');
+  assert.strictEqual((await be2.counts()).entries, 1, '冷條目淘汰後後端只剩選中者');
+});
+
+
+test('IndexedDB 分段 cursor：loadEachChunked 只掃現行版、cleanupStale 分段清理（fake idb+keyRange）', async () => {
+  global.IDBKeyRange = {
+    bound: (lower, upper, lowerOpen, upperOpen) => ({ lower, upper, lowerOpen: !!lowerOpen, upperOpen: !!upperOpen }),
+    lowerBound: (lower, lowerOpen) => ({ lower, upper: null, lowerOpen: !!lowerOpen, upperOpen: false }),
+  };
+  try {
+    const idb = fakeIndexedDb();
+    const be = createIndexedDbBackend({ indexedDB: idb });
+    const rows = [];
+    for (let i = 0; i < 600; i++) rows.push({ key: 'tc5-k' + String(i).padStart(4, '0'), bytes: new Uint8Array(4), escRecs: [], reexec: false, lastUsed: i, app: 'game.exe' });
+    for (let i = 0; i < 50; i++) rows.push({ key: 'tc4-old' + i, bytes: new Uint8Array(4), escRecs: [], reexec: false, lastUsed: i, app: 'game.exe' });
+    await be.putMany(rows);
+    const seen = [];
+    let yields = 0;
+    await be.loadEachChunked((r) => seen.push(r.key), 'tc5-', async () => { yields++; });
+    assert.strictEqual(seen.length, 600, '只掃現行版 600 條，舊版不 materialize');
+    assert.ok(yields >= 2, '分段讓出事件迴圈（256/段）');
+    const stale = await be.cleanupStale('tc5-');
+    assert.strictEqual(stale.entries, 50, '舊版 50 條清理');
+    assert.strictEqual((await be.counts()).entries, 600);
+  } finally { delete global.IDBKeyRange; }
 });
 
 (async () => {
