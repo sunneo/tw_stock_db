@@ -193,6 +193,71 @@
       + (museC ? '<text x="34" y="66" font-size="18" fill="#ffd54f">✦</text><text x="198" y="92" font-size="14" fill="#2aa198">✦</text>' : '')
       + '</svg>';
   }
+
+  // ---- 3D avatar:可載入人型模組(glTF/VRM)或人臉轉貼圖套上去,共用 expression/mouth 介面 ----
+  // VRM blendshape preset 對應:表情->preset,mouth 0..1->母音 aa(可依 TTS 音素切 ih/ou/ee/oh)
+  var EXPRESSION_BLEND = { neutral:{}, smile:{happy:1}, serious:{angry:0.6}, surprise:{surprised:1},
+    think:{}, thinking:{}, 'rate-limited':{sad:0.7}, error:{sad:1} };
+  function parseAvatarModel(url) { // 依副檔名判型:.vrm(VRM 人型)/.glb/.gltf
+    var u = clean(url); var m = /\.(vrm|glb|gltf)(\?|#|$)/i.exec(u);
+    return m ? { url: u, format: m[1].toLowerCase(), humanoid: m[1].toLowerCase() === 'vrm' } : null;
+  }
+  // 人臉照片 -> 貼圖:裁橢圓臉區、羽化邊緣,回傳 canvas(可當 texture);無 DOM 時回 null
+  function faceToTexture(img, size) {
+    if (typeof document === 'undefined' || !img) return null;
+    size = size || 512; var c = document.createElement('canvas'); c.width = c.height = size;
+    var x = c.getContext('2d'); x.fillStyle = '#f2c9a0'; x.fillRect(0, 0, size, size);
+    x.save(); x.beginPath(); x.ellipse(size/2, size/2, size*0.36, size*0.46, 0, 0, Math.PI*2); x.clip();
+    x.drawImage(img, size*0.14, size*0.04, size*0.72, size*0.92); x.restore(); return c;
+  }
+  // 把人臉貼圖套到模組臉部材質(名稱含 face/head/skin 者);model 為 three Object3D
+  function applyFaceTexture(model, texture) {
+    var applied = 0; if (!model || !texture) return 0;
+    model.traverse(function (o) { var mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+      mats.forEach(function (mt) { if (/face|head|skin/i.test(mt.name || o.name || '')) { mt.map = texture; mt.needsUpdate = true; applied++; } }); });
+    return applied;
+  }
+  // 建立 3D avatar:opt={modelUrl, faceImage, three}(three 可注入;未注入且無全域 THREE 時回 fallback 用 SVG)
+  // 回傳 {setExpression,setMouth,setBlink,wait,dispose,ready:Promise,fallback}
+  function createAvatar3D(container, opt) {
+    opt = opt || {}; var info = parseAvatarModel(opt.modelUrl || '');
+    var state = { expression: 'neutral', mouth: 0, blink: false };
+    var api = { fallback: true, info: info, state: state,
+      setExpression: function (e) { state.expression = e; apply(); },
+      setMouth: function (m) { state.mouth = Math.max(0, Math.min(1, m || 0)); apply(); },
+      setBlink: function (b) { state.blink = !!b; apply(); },
+      wait: function (phase) { state.waitPhase = phase; if (phase) api.setExpression('rate-limited'); },
+      dispose: function () { if (api._renderer) api._renderer.dispose && api._renderer.dispose(); },
+      ready: Promise.resolve(false) };
+    var vrm = null;
+    function apply() { // 共用介面:expression/mouth/blink -> VRM blendshape(無 vrm 時只記 state)
+      if (!vrm || !vrm.expressionManager) return;
+      var blend = EXPRESSION_BLEND[state.expression] || {};
+      ['happy','angry','sad','surprised'].forEach(function (k) { vrm.expressionManager.setValue(k, blend[k] || 0); });
+      vrm.expressionManager.setValue('aa', state.mouth);
+      vrm.expressionManager.setValue('blink', state.blink ? 1 : 0);
+    }
+    var THREE = opt.three || (typeof window !== 'undefined' && window.THREE);
+    if (!info || !THREE || !container) return api; // 無模組/無 three:呼叫端 fallback SVG avatarSvg
+    api.ready = (async function () {
+      var GLTFLoader = THREE.GLTFLoader || (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader;
+      var loader = new GLTFLoader();
+      if (info.format === 'vrm' && THREE.VRMLoaderPlugin) loader.register(function (p) { return new THREE.VRMLoaderPlugin(p); });
+      var gltf = await loader.loadAsync(info.url);
+      vrm = gltf.userData && gltf.userData.vrm; var model = vrm ? vrm.scene : gltf.scene;
+      if (opt.faceImage) { var tex = new THREE.CanvasTexture(faceToTexture(opt.faceImage)); applyFaceTexture(model, tex); }
+      var renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true }); api._renderer = renderer;
+      renderer.setSize(container.clientWidth || 300, container.clientHeight || 360);
+      container.innerHTML = ''; container.appendChild(renderer.domElement);
+      var scene = new THREE.Scene(); scene.add(model);
+      var camera = new THREE.PerspectiveCamera(30, 0.83, 0.1, 20); camera.position.set(0, 1.45, 1.6); camera.lookAt(0, 1.35, 0);
+      scene.add(new THREE.DirectionalLight(0xffffff, 1.2));
+      (function loop() { if (api._disposed) return; requestAnimationFrame(loop); apply(); renderer.render(scene, camera); })();
+      api.fallback = false; return true;
+    })().catch(function () { api.fallback = true; return false; });
+    var origDispose = api.dispose; api.dispose = function () { api._disposed = true; origDispose(); };
+    return api;
+  }
   // ---- 畫面 ----
   function mount(container, opt) {
     opt = opt || {}; var doc = container.ownerDocument;
@@ -304,5 +369,6 @@
       insertFact: function (f) { return insertFact(session, f); }, pasteMaterial: function (m) { return pasteMaterial(session, m); } };
   }
   return { LAYOUTS: LAYOUTS, EXPRESSIONS: EXPRESSIONS, CHARACTERS: CHARACTERS, CHARACTER_LABELS: CHARACTER_LABELS, WAIT_TEMPLATES: WAIT_TEMPLATES, pickWaitTemplate: pickWaitTemplate, parseRequest: parseRequest, createSession: createSession,
-    planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount };
+    planNext: planNext, insertFact: insertFact, pasteMaterial: pasteMaterial, avatarSvg: avatarSvg, visualSvg: visualSvg, mount: mount,
+    EXPRESSION_BLEND: EXPRESSION_BLEND, parseAvatarModel: parseAvatarModel, faceToTexture: faceToTexture, applyFaceTexture: applyFaceTexture, createAvatar3D: createAvatar3D };
 });
