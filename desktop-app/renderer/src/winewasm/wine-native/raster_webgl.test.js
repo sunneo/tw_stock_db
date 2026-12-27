@@ -86,7 +86,7 @@ function scenario(fast, useScan) {
   const scan = useScan ? require('./mem_scan.js').forMemory(mem) : null;
   const gl = makeGL();
   const r = createRenderer({ gl, mode: 'lazy', host: { texel, scan: () => scan }, fast });
-  const p = new Int32Array(buffer, PARAM, 72);
+  const p = new Int32Array(buffer, PARAM, 80);
   const d = { nt: 2, nv: 4, ti: new Uint32Array([0, 1, 2, 0, 2, 3]), tb: new Int32Array([0, 64, 0, 64, 0, 64, 0, 64]),
     vx: new Float32Array([0, 0, 0.5, 0, 0, 64, 0, 0.5, 1, 0, 64, 64, 0.5, 1, 1, 0, 64, 0.5, 0, 1]),
     vc: new Uint32Array([0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]), vs: new Uint32Array(4) };
@@ -94,6 +94,7 @@ function scenario(fast, useScan) {
     p[0] = o.fb || FB; p[1] = 1600; p[2] = 16; p[3] = o.z === 0 ? 0 : Z; p[4] = o.zfn || 4; p[5] = o.zwr === 0 ? 0 : 1;
     p[6] = o.tex || 0; p[7] = 256; p[8] = o.tex ? 1 : 0; p[9] = 128; p[10] = 128;
     p[11] = 1; p[12] = 1; p[13] = o.linear || 0; p[14] = o.tex ? 1 : 0; p[16] = o.blend || 0;
+    if (o.ver !== undefined) { p[72] = o.ver; p[73] = 0x56524554; }
     p[17] = o.atest || 0; p[18] = o.aref || 0; p[19] = 8; p[42] = 800; p[57] = 600;
     assert.strictEqual(r.draw(buffer, 0, PARAM, d, false), true); };
   for (let round = 0; round < 3; round++) {
@@ -124,6 +125,16 @@ function scenario(fast, useScan) {
   const perBatch = (gl._calls.length - c0) / 500;
   assert(perBatch < 8, '每批 GL 呼叫 ' + perBatch);
   assert(r.stats.stateSkips > 4000, '狀態快取有命中 ' + r.stats.stateSkips);
+  // texver：同序號跳過整張比對（內容偷改也不重傳，序號是客體的承諾）；換序號才比對+上傳改列
+  batch({ tex: TEX1, ver: 111 }); r.submit();
+  u8[TEX1 + 20 * 256] ^= 4;
+  let mark = gl._calls.length;
+  batch({ tex: TEX1, ver: 111 }); r.submit();
+  assert.strictEqual(gl._calls.slice(mark).filter((c) => c[0] === 'texSubImage2D').length, 0, '同 texver 不重傳');
+  mark = gl._calls.length;
+  batch({ tex: TEX1, ver: 112 }); r.submit();
+  assert.deepStrictEqual(gl._calls.slice(mark).filter((c) => c[0] === 'texSubImage2D'),
+    [['texSubImage2D', 0, 20, 128, 1]], '換 texver 只上傳改列');
   return { draws: gl._draws, perBatch,
     tex: gl._textures.filter((x) => x.w === 128 && x.h === 128).map((x) => Buffer.from(x.data).toString('hex')) };
 }

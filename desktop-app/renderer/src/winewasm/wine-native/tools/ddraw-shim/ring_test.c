@@ -89,6 +89,19 @@ int main(void) {
       ring_flush();
       CHECK(last_count == 3 && last_kinds[0] == 2 && last_kinds[1] == 3 && last_kinds[2] == 1, "blit/clear/batch order"); }
   }
+  /* texver：entry 參數 72/73 帶貼圖序號+魔數；Unlock 後序號換新；tl 不複製矩陣（arena 每批 144） */
+  { DWORD v0;
+    dev_batch(&d, &s, 4, 1, (BYTE *)verts, 32, 16, 24, 20, -1, 4, idx, 6);
+    CHECK(g_ring[4 + 73] == t.texver && g_ring[4 + 74] == 0x56524554u, "texver in ring entry");
+    CHECK(g_ring[4 + 70] == 0 && g_ring[4 + 71] == 0 && g_ring[4 + 72] == 0, "tl mats zero");
+    CHECK(g_ring_arena_used == 144, "tl arena no mats");
+    v0 = t.texver; Surf_Unlock(&t, NULL);
+    CHECK(t.texver != v0, "unlock bumps texver");
+    ring_flush();
+    dev_batch(&d, &s, 4, 1, (BYTE *)verts, 32, 16, 24, 20, -1, 4, idx, 6);
+    CHECK(g_ring[4 + 73] == t.texver, "new texver in entry");
+    ring_flush();
+  }
   /* ring 滿自動 flush */
   knocks_ring = 0;
   for (i = 0; i < RING_ENTRIES + 5; i++) ring_entry(3, 0);

@@ -194,7 +194,7 @@ function createRenderer(opts) {
   const syncPx = () => { submit(); invalidateGlState(); if (lastColor) { gl.bindFramebuffer(gl.FRAMEBUFFER, lastColor.fbo); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, onePx); stats.pxSyncs = (stats.pxSyncs || 0) + 1; } };
   const skipRead = (s) => { if (!exp.readMode) return false; s.gpu = null; if (exp.readMode === 'px') syncPx(); return true; };
   const now = () => performance.now();
-  const stats = { draws: 0, tris: 0, rejected: 0, texUploads: 0, texBytes: 0, colorUploads: 0, zUploads: 0, zClears: 0, colorClears: 0, presents: 0, copies: 0, submits: 0, colorReads: 0, zReads: 0, uploadRows: 0, readRows: 0,
+  const stats = { draws: 0, tris: 0, segs: 0, rejected: 0, texUploads: 0, texBytes: 0, colorUploads: 0, zUploads: 0, zClears: 0, colorClears: 0, presents: 0, copies: 0, submits: 0, colorReads: 0, zReads: 0, uploadRows: 0, readRows: 0,
     uploadMs: 0, drawMs: 0, readMs: 0, stateSkips: 0, texRows: 0, errors: 0, lastError: null, renderer: '' };
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   stats.renderer = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
@@ -222,7 +222,7 @@ function createRenderer(opts) {
   function drawProgram(zpos, st) {
     if (exp.trivial) return trivialProg || (trivialProg = program('#version 300 es\nlayout(location=0) in vec3 aPos; uniform vec2 uSize; void main(){ gl_Position=vec4(aPos.xy/uSize*2.0-1.0,0.0,1.0); }',
       '#version 300 es\nprecision mediump float; out vec4 o; void main(){ o=vec4(0.5); }'));
-    if (lastProg && lastProg.zpos === !!zpos && (!fast.spec || st.every((v, i) => v === lastProg.st[i]))) return lastProg.p;
+    if (lastProg && lastProg.zpos === !!zpos) { if (!fast.spec) return lastProg.p; let eq = true; for (let i = 0; i < 10; i++) if (st[i] !== lastProg.st[i]) { eq = false; break; } if (eq) return lastProg.p; }
     const key = (zpos ? 1 : 0) + (fast.spec ? ':' + st.join(',') : '');
     let p = programs.get(key);
     if (p) { lastProg = { zpos: !!zpos, st: st.slice(), p }; return p; }
@@ -267,9 +267,11 @@ function createRenderer(opts) {
   function invalidateGlState() { cs = null; }
   function submit() {
     if (!segs.length || !pi) { segs.length = 0; pv = pi = 0; return; }
-    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); // v861 always bind (multi-seg)
-    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(vdata, 0, pv * 32), gl.STREAM_DRAW);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata.subarray(0, pi), gl.STREAM_DRAW);
+    /* cs 非空＝上次 submit 後沒人改過 GL 狀態（改狀態的路徑都 invalidateGlState），VAO／緩衝綁定還在，不重綁 */
+    if (!cs) { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); }
+    gl.bufferData(gl.ARRAY_BUFFER, vdata, gl.STREAM_DRAW, 0, pv * 32);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata, gl.STREAM_DRAW, 0, pi);
+    stats.segs += segs.length;
     for (const d of segs) submitSeg(d);
     segs.length = 0; pv = pi = 0; stats.submits++;
   }
@@ -280,13 +282,17 @@ function createRenderer(opts) {
     if (!c || c.w !== d.w || c.h !== d.h) gl.viewport(0, 0, d.w, d.h); else skips++;
     const sameProg = c && c.prog === d.prog;
     if (!sameProg) gl.useProgram(d.prog.p); else skips++;
-    if (!sameProg || c.w !== d.w || c.h !== d.h) gl.uniform2f(u.uSize, d.w, d.h); else skips++;
-    if (u.uDim) { if (!sameProg || c.tw !== d.tw || c.th !== d.th) gl.uniform2i(u.uDim, d.tw, d.th); else skips++; }
-    if (u.uARef) { if (!sameProg || c.aref !== d.aref) gl.uniform1i(u.uARef, d.aref); else skips++; }
+    /* uniform 是每個 program 各自的狀態：切回舊 program 時它還記得上次的值，照 program 物件上記的值比對，
+     * 不要因為剛切換就全重設（混合狀態交替時每段省 3 次 uniform 呼叫） */
+    const pr = d.prog;
+    if (pr._szw !== d.w || pr._szh !== d.h) { gl.uniform2f(u.uSize, d.w, d.h); pr._szw = d.w; pr._szh = d.h; } else skips++;
+    if (u.uDim) { if (pr._tw !== d.tw || pr._th !== d.th) { gl.uniform2i(u.uDim, d.tw, d.th); pr._tw = d.tw; pr._th = d.th; } else skips++; }
+    if (u.uARef) { if (pr._aref !== d.aref) { gl.uniform1i(u.uARef, d.aref); pr._aref = d.aref; } else skips++; }
     if (!fast.spec) for (let i = 0; i < STATE_NAMES.length; i++) if (u[STATE_NAMES[i]]) {
-      if (!sameProg || c.st[i] !== d.st[i]) gl.uniform1i(u[STATE_NAMES[i]], d.st[i]); else skips++;
+      if (!pr._st || pr._st[i] !== d.st[i]) { gl.uniform1i(u[STATE_NAMES[i]], d.st[i]); (pr._st || (pr._st = []))[i] = d.st[i]; } else skips++;
     }
-    if (!c || c.tex !== d.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, d.tex); } else skips++;
+    /* cs 非空時作用中的貼圖單位必是 0（submit 只用 0；用到 1／2 的路徑都 invalidate），只換綁定 */
+    if (!c || c.tex !== d.tex) { if (!c) gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, d.tex); } else skips++;
     if (!c || c.sampler !== d.sampler) gl.bindSampler(0, d.sampler); else skips++;
     const blendKey = d.blend ? d.blend * 2 + (d.opaque ? 1 : 0) : 0;
     if (!c || c.blendKey !== blendKey) {
@@ -304,8 +310,7 @@ function createRenderer(opts) {
     if (!exp.noDraw) gl.drawElements(gl.TRIANGLES, d.count, gl.UNSIGNED_INT, d.start * 4);
     if (tq) { gl.endQuery(exp.timerExt.TIME_ELAPSED_EXT); (stats.queries || (stats.queries = [])).push(tq); }
     if (exp.scissor1) { gl.disable(gl.SCISSOR_TEST); cs = null; }
-    else cs = { fbo: d.fbo, w: d.w, h: d.h, prog: d.prog, tw: d.tw, th: d.th, aref: d.aref, tex: d.tex,
-      sampler: d.sampler, blendKey, zKey, st: fast.spec ? null : d.st.slice() };
+    else { const o = cs || (cs = {}); o.fbo = d.fbo; o.w = d.w; o.h = d.h; o.prog = d.prog; o.tw = d.tw; o.th = d.th; o.aref = d.aref; o.tex = d.tex; o.sampler = d.sampler; o.blendKey = blendKey; o.zKey = zKey; }
     stats.stateSkips += skips;
   }
 
@@ -316,6 +321,8 @@ function createRenderer(opts) {
     return t;
   }
   const colors = new Map(), depths = new Map(), textures = new Map(), fbos = new Map();
+  let colorsGen = 0; const texCand = new Map(); const texByAddr = new Map();   /* 位址→貼圖快取項，免每批組字串鍵 */   /* 貼圖與畫面重疊的候選清單快取，畫面集合變了（colorsGen）就失效 */
+  let lastTarget = null;
   const texFormat = fast.hwtex ? gl.RGBA8 : gl.RGBA8UI;
   const dummy = makeTex(texFormat, 1, 1);   // 沒貼圖時也要綁一張型別相符的貼圖（取樣器型別要相符，也避免綁到畫面本身）
 
@@ -495,7 +502,9 @@ function createRenderer(opts) {
       drop(map, k, s);     }
   }
   function drop(map, k, s) {
-    invalidateGlState(); gl.deleteTexture(s.tex); if (s.stage) gl.deleteTexture(s.stage);
+    invalidateGlState(); if (map === colors) colorsGen++;
+    if (lastTarget && (lastTarget.c === s || lastTarget.z === s)) lastTarget = null;
+    gl.deleteTexture(s.tex); if (s.stage) gl.deleteTexture(s.stage);
     for (const f of [s.fbo, s.packFbo]) if (f) gl.deleteFramebuffer(f);
     if (s.packTex) gl.deleteRenderbuffer(s.packTex);
     map.delete(k); if (lastColor === s) lastColor = null;
@@ -515,20 +524,20 @@ function createRenderer(opts) {
       && (exact ? lastColorSurf.h === h : lastColorSurf.h >= h)) return lastColorSurf;
     const key = addr + '/' + w + '/' + pitch + '/' + bpp;
     let s = colors.get(key);
-    if (s && (exact ? s.h === h : s.h >= h)) return s;
+    if (s && (exact ? s.h === h : s.h >= h)) { lastColorSurf = s; return s; }
     evict(addr, pitch * h, null, buffer, base);
     s = newSurface('c', addr, w, h, pitch); s.bpp = bpp;
     s.tex = makeTex(bpp === 16 ? gl.RGB565 : gl.RGBA8, w, h);
     s.fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('畫面緩衝不完整');
-    colors.set(key, s); lastColorSurf = s; return s;
+    colors.set(key, s); colorsGen++; lastColorSurf = s; return s;
   }
   function depthSurface(buffer, base, addr, w, h, exact) {
     if (lastDepthSurf && lastDepthSurf.addr === addr && lastDepthSurf.w === w && (exact ? lastDepthSurf.h === h : lastDepthSurf.h >= h)) return lastDepthSurf;
     const key = addr + '/' + w;
     let s = depths.get(key);
-    if (s && (exact ? s.h === h : s.h >= h)) return s;
+    if (s && (exact ? s.h === h : s.h >= h)) { lastDepthSurf = s; return s; }
     evict(addr, w * 4 * h, null, buffer, base);
     s = newSurface('z', addr, w, h, w * 4);
     s.tex = makeTex(gl.DEPTH_COMPONENT32F, w, h); s.stage = makeTex(gl.R32F, w, h);
@@ -542,15 +551,16 @@ function createRenderer(opts) {
   }
   function target(c, z) {
     if (!z) return c.fbo;
+    if (lastTarget && lastTarget.c === c && lastTarget.z === z) return lastTarget.fbo;
     const key = c.addr + '/' + c.w + '/' + c.h + '/' + c.rowBytes + ':' + z.addr + '/' + z.w + '/' + z.h;
     let f = fbos.get(key);
-    if (f && f.c === c && f.z === z) return f.fbo;
+    if (f && f.c === c && f.z === z) { lastTarget = f; return f.fbo; }
     f = { c, z, fbo: gl.createFramebuffer() };
     invalidateGlState(); gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, c.tex, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, z.tex, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('畫面＋深度緩衝不完整');
-    fbos.set(key, f); return f.fbo;
+    fbos.set(key, f); lastTarget = f; return f.fbo;
   }
 
   function same(a, b) {
@@ -581,23 +591,38 @@ function createRenderer(opts) {
     return y0 < 0 ? null : [y0, y1];
   }
   let lastTex = null;
-  function texture(mem, buffer, base, addr, pitch, kind, w, h) {
+  /* ver＝客體轉接層的貼圖內容序號（全域遞增，表面被寫過就換新號；undefined＝舊轉接層沒給，照舊整張比對）。
+   * 序號相同＝內容沒變，跳過整張 memcmp（500 批／幀時這是宿主最大的單項成本）。 */
+  function texture(mem, buffer, base, addr, pitch, kind, w, h, ver) {
     const len = pitch * h;
-    for (const s of colors.values()) if (s.gpu && overlaps(s, addr, len)) { clipGpu(s, addr, len); readColor(s, buffer, base); }   // 拿畫過的畫面當貼圖
+    { let cand = texCand.get(addr);
+      if (!cand || cand.gen !== colorsGen || cand.len !== len) { const list = []; for (const s of colors.values()) if (overlaps(s, addr, len)) list.push(s);
+        if (texCand.size > 4096) texCand.clear(); cand = { gen: colorsGen, len, list }; texCand.set(addr, cand); }
+      for (const s of cand.list) if (s.gpu) { clipGpu(s, addr, len); readColor(s, buffer, base); } }   // 拿畫過的畫面當貼圖
     let t, key;
-    if (lastTex && lastTex.addr === addr && lastTex.pitch === pitch && lastTex.kind === kind && lastTex.w === w && lastTex.h === h && textures.get(lastTex.key) === lastTex.t) { t = lastTex.t; key = lastTex.key; }
+    const byAddr = texByAddr.get(addr);
+    if (byAddr && byAddr.pitch === pitch && byAddr.kind === kind && byAddr.w === w && byAddr.h === h && textures.get(byAddr.key) === byAddr) {
+      if (ver !== undefined && byAddr.ver === ver) {   // 序號命中：不組鍵、不動 LRU（64 次命中才刷新一次，熱貼圖不會被擠掉）
+        if (((byAddr.hits = (byAddr.hits || 0) + 1) & 63) === 0) { textures.delete(byAddr.key); textures.set(byAddr.key, byAddr); }
+        return byAddr.tex;
+      }
+      t = byAddr; key = byAddr.key;
+    }
+    else if (lastTex && lastTex.addr === addr && lastTex.pitch === pitch && lastTex.kind === kind && lastTex.w === w && lastTex.h === h && textures.get(lastTex.key) === lastTex.t) { t = lastTex.t; key = lastTex.key; }
     else { key = addr + '/' + pitch + '/' + kind + '/' + w + '/' + h; t = textures.get(key); }
-    if (t) { textures.delete(key); textures.set(key, t); lastTex = { addr, pitch, kind, w, h, key, t }; }   // LRU 刷新
+    if (t) { textures.delete(key); textures.set(key, t);
+      if (!lastTex) lastTex = {}; lastTex.addr = addr; lastTex.pitch = pitch; lastTex.kind = kind; lastTex.w = w; lastTex.h = h; lastTex.key = key; lastTex.t = t; }   // LRU 刷新
+    if (t && ver !== undefined && t.ver === ver) return t.tex;
     const cur = new Uint32Array(mem.buffer, mem.byteOffset + addr, len >>> 2);
     const sc = host.scan && host.scan() || null, ga = cur.byteOffset, bytes = cur.length * 4;   // 比對與副本優先放 wasm（mem_scan.js）
     let rows = null;
     if (t) {
-      if (t.at ? sc !== null && sc.same(ga, t.at, bytes) : jsSame(cur, t.shadow)) return t.tex;
+      if (t.at ? sc !== null && sc.same(ga, t.at, bytes) : jsSame(cur, t.shadow)) { t.ver = ver; return t.tex; }
       rows = texDiffRows(t, cur, ga, pitch, h, sc) || [0, h];
     } else {
-      if (textures.size >= 2048) { const [k, v] = textures.entries().next().value; invalidateGlState(); gl.deleteTexture(v.tex); textures.delete(k); if (v.at) v.sc.free(v.at, v.bytes); }
+      if (textures.size >= 2048) { const [k, v] = textures.entries().next().value; invalidateGlState(); gl.deleteTexture(v.tex); textures.delete(k); if (texByAddr.get(v.addr) === v) texByAddr.delete(v.addr); if (v.at) v.sc.free(v.at, v.bytes); }
       const at = sc && sc.memory.buffer === mem.buffer ? sc.alloc(bytes) : 0;
-      t = { tex: makeTex(texFormat, w, h), sc, at, bytes, shadow: at ? null : new Uint32Array(cur.length) }; textures.set(key, t);
+      t = { tex: makeTex(texFormat, w, h), sc, at, bytes, shadow: at ? null : new Uint32Array(cur.length), addr, pitch, kind, w, h, key }; textures.set(key, t); texByAddr.set(addr, t);
       rows = [0, h];
     }
     /* 待送出的繪圖若取樣這張貼圖，必須先送出才可覆寫；取樣別張的不必（順序由下一次 submit 維持），
@@ -612,19 +637,21 @@ function createRenderer(opts) {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.tex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, w, y1 - y0, fast.hwtex ? gl.RGBA : gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, out);
     if (cs) gl.bindTexture(gl.TEXTURE_2D, cs.tex); else invalidateGlState();   // 還原綁定，狀態快取繼續有效
-    stats.texUploads++; stats.texBytes += out.length; stats.texRows += y1 - y0;
+    stats.texUploads++; stats.texBytes += out.length; stats.texRows += y1 - y0; t.ver = ver; if (t.addr === addr) texByAddr.set(addr, t);
     return t.tex;
   }
 
-  const wantScratch = {};
+  const wantScratch = {}; const stScratch = new Array(10);
   /** buffer/base＝客體記憶體；d＝raster_host.collect() 的結果；paramPtr 同軟體路徑。畫好回 true，不支援回 null（未改任何像素）。 */
   function draw(buffer, base, paramPtr, d, single) {
     if (gl.isContextLost()) return null;
-    const p = new Int32Array(buffer, base + paramPtr, single ? 46 : 72);
+    const p = new Int32Array(buffer, base + paramPtr, single ? 46 : 77);
     const fb = p[0] >>> 0, pitch = p[1], bpp = p[2], zp = p[3] >>> 0, zfn = p[4], zwr = p[5], kind = p[8], tw = p[9], th = p[10], sw = p[42];
     if (!d.nt) return true;
-    let x0 = sw, y0 = 1 << 30, x1 = 0, y1 = 0;
-    for (let t = 0; t < d.nt * 4; t += 4) { if (d.tb[t] < x0) x0 = d.tb[t]; if (d.tb[t + 1] > x1) x1 = d.tb[t + 1]; if (d.tb[t + 2] < y0) y0 = d.tb[t + 2]; if (d.tb[t + 3] > y1) y1 = d.tb[t + 3]; }
+    let x0, y0, x1, y1;
+    if (d.bbox) { x0 = d.bbox[0]; y0 = d.bbox[1]; x1 = d.bbox[2]; y1 = d.bbox[3]; }
+    else { x0 = sw; y0 = 1 << 30; x1 = 0; y1 = 0;
+      for (let t = 0; t < d.nt * 4; t += 4) { if (d.tb[t] < x0) x0 = d.tb[t]; if (d.tb[t + 1] > x1) x1 = d.tb[t + 1]; if (d.tb[t + 2] < y0) y0 = d.tb[t + 2]; if (d.tb[t + 3] > y1) y1 = d.tb[t + 3]; } }
     if (x0 >= x1 || y0 >= y1) return true;
     const h = single ? y1 : p[57];
     if ((bpp !== 16 && bpp !== 32) || pitch <= 0 || (pitch & 3) || pitch < sw * (bpp >>> 3) || sw <= 0 || sw > maxTex || h <= 0 || h > maxTex
@@ -637,7 +664,7 @@ function createRenderer(opts) {
     if (z && z.h < c.h) { stats.rejected++; return null; }
     uploadColor(c, mem); if (z) uploadDepth(z, mem);
     lastColor = c;
-    const tex = kind && !exp.noUpload ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th) : null;
+    const tex = kind && !exp.noUpload ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th, !single && p[73] === 0x56524554 ? p[72] >>> 0 : undefined) : null;   // 72＝貼圖序號、73＝'VERV' 魔數（客體轉接層填）
     const fbo = target(c, z);
     stats.uploadMs += now() - t0; t0 = now();
 
@@ -647,8 +674,9 @@ function createRenderer(opts) {
     if (fast.zpos && !zpos) stats.zFallbacks++;
     // 特化時把沒作用的狀態歸零，減少變體數
     const textured = p[14] !== 0 && kind !== 0, hw = fast.hwtex;
-    const st = [textured ? 1 : 0, textured ? p[11] : 0, textured ? p[12] : 0, textured && !hw ? p[13] : 0,
-      p[14], p[14] ? p[15] : 0, p[16] > 255 ? 4 : p[16], p[17] ? 1 : 0, p[17] ? p[19] : 0, bpp];
+    const st = stScratch;
+    st[0] = textured ? 1 : 0; st[1] = textured ? p[11] : 0; st[2] = textured ? p[12] : 0; st[3] = textured && !hw ? p[13] : 0;
+    st[4] = p[14]; st[5] = p[14] ? p[15] : 0; st[6] = p[16] > 255 ? 4 : p[16]; st[7] = p[17] ? 1 : 0; st[8] = p[17] ? p[19] : 0; st[9] = bpp;
     if (!fast.spec) { st[0] = kind; st[1] = p[11]; st[2] = p[12]; st[3] = p[13]; st[5] = p[15]; st[7] = p[17]; st[8] = p[19]; }
     const prog = drawProgram(zpos, st);
     const want = wantScratch;
@@ -658,7 +686,7 @@ function createRenderer(opts) {
     if (segs.length && (pv + d.nv > MAX_PEND_VERTS || segs.length >= 1024)) submit();
     let seg = segs[segs.length - 1];
     if (!seg || opts.noMerge || !same(seg, want)) {
-      seg = { fbo, prog, st, w: c.w, h: c.h, tw: want.tw, th: want.th, aref: want.aref, tex: want.tex, sampler: want.sampler,
+      seg = { fbo, prog, st: st.slice(), w: c.w, h: c.h, tw: want.tw, th: want.th, aref: want.aref, tex: want.tex, sampler: want.sampler,
         blend: p[16], opaque: want.opaque, z, zfn, zwr, start: pi, count: 0 };
       segs.push(seg);
     }
@@ -830,6 +858,8 @@ function createRenderer(opts) {
   }
   function loadState(buffer, base, d) {
     submit(); for (const map of [colors, depths]) for (const [k, s] of [...map]) drop(map, k, s);
+    for (const t of textures.values()) { gl.deleteTexture(t.tex); if (t.at) t.sc.free(t.at, t.bytes); }
+    textures.clear(); lastTex = null; texCand.clear(); texByAddr.clear();
     for (const t of byteTex.values()) gl.deleteTexture(t); byteTex.clear();
     for (const [addr, w, h, pitch, bpp] of d.colors) if (fits(buffer, base, addr, pitch * h)) colorSurface(buffer, base, addr, w, h, pitch, bpp, true);
     for (const [addr, w, h] of d.depths) if (fits(buffer, base, addr, w * 4 * h)) depthSurface(buffer, base, addr, w, h, true);

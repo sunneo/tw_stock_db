@@ -171,7 +171,10 @@ typedef struct Surface {
   void **tvt; /* IDirect3DTexture2 子物件：介面指標＝&tvt */
   int lockn; HDC cdc; HANDLE cdib, cold; /* cdc 非 0：pixels 就是 565 點陣區本身（GetDC 免複製） */
   DWORD pixcap; /* pixels 可寫的位元組數（不含 guard）；改尺寸時據此決定要不要重配置，放在最後不動舊欄位位置 */
+  DWORD texver; /* 內容序號：全域遞增，表面被寫過就換新號。宿主貼圖快取照序號判斷要不要整張比對（raster_webgl.js texture） */
 } Surface;
+static DWORD g_texver_seq;
+#define TEXVER_BUMP(s) do{ if(s)(s)->texver=++g_texver_seq; }while(0)
 #ifndef HOST_CALL
 static DWORD host_call(DWORD op,DWORD*p){ DWORD r; __asm__ volatile("int $0xfa":"=a"(r):"a"(op),"b"(p):"memory","cc"); return r; }
 #define HOST_CALL(op,p) host_call(op,p)
@@ -339,7 +342,7 @@ static HRESULT surf_resize(Surface*s,DWORD nw,DWORD nh,DWORD npitch,BYTE*ext,int
     if(has_ext&&ext==s->pixels&&s->cdc)has_ext=0; /* 指標是點陣區本身：照自己的緩衝改，內容逐列保留 */
     if(s->pixcap<opitch*oh||s->pixcap>0x4000000u)s->pixcap=opitch*oh; /* 舊存檔的表面沒有 pixcap 欄位：不合理的值照舊尺寸算 */
     if(nw==ow&&nh==oh&&npitch==opitch&&!has_ext&&need<=s->pixcap)return DD_OK;
-    gpu_sync(s); gpu_discard(s->pixels,opitch*oh);
+    gpu_sync(s); TEXVER_BUMP(s); gpu_discard(s->pixels,opitch*oh);
     surf_drop_dc(s);
     if(has_ext&&ext!=s->pixels){
       surf_drop_dib(s,0);
@@ -1108,7 +1111,7 @@ static HRESULT WINAPI Surf_PageLock(void*self,DWORD f){(void)f; ((Surface*)self)
 static HRESULT WINAPI Surf_PageUnlock(void*self,DWORD f){Surface*s=self;(void)f;
   if(!s->pagelocks)return DDERR_NOTPAGELOCKED; s->pagelocks--; return DD_OK;}
 static HRESULT WINAPI Surf_Blt(void*self,RECT_*dst,void*src,RECT_*srcrect,DWORD flags,void*fx){
-  Surface*s=self; Surface*ss=src;
+  Surface*s=self; Surface*ss=src; TEXVER_BUMP(s);
   dg_blt++; dg_blt_flags=flags;
   ring((flags&DDBLT_COLORFILL)?11:2,(DWORD)__builtin_return_address(0),
     dst?dst->left:0,dst?dst->top:0,dst?dst->right:s->w,dst?dst->bottom:s->h,
@@ -1215,7 +1218,7 @@ static HRESULT WINAPI Surf_BltFast(void*self,DWORD dx,DWORD dy,void*src,RECT_*sr
   return Surf_Blt(self,&dst,src,srcrect,(trans&1)?0x8000:0,NULL); /* DDBLTFAST_SRCCOLORKEY */
 }
 static HRESULT WINAPI Surf_Flip(void*self,void*target,DWORD flags){
-  Surface*s=self;(void)target;(void)flags;
+  Surface*s=self;(void)target;(void)flags; TEXVER_BUMP(s);
   Surface *back=s->attached;
   dg_flip++; ring(6,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,back?back->w:0,0,0,0,0); logmsg("Surf_Flip\n");
   dg_cmd_n[3]++; dg_cmd_px[3]+=s->w*s->h;
@@ -1272,7 +1275,7 @@ static HRESULT WINAPI Surf_GetDC(void*self,HDC*out){
   *out=s->dc; return DD_OK;
 }
 static HRESULT WINAPI Surf_ReleaseDC(void*self,HDC dc){
-  Surface*s=self;(void)dc; dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
+  Surface*s=self;(void)dc; TEXVER_BUMP(s); dg_reldc++; ring(8,(DWORD)__builtin_return_address(0),s->w,s->h,s->caps,0,0,0,0,0); logmsg("Surf_ReleaseDC\n");
   dg_cmd_n[6]++; dg_cmd_px[6]+=s->w*s->h;
   if(g_lazy==s)g_lazy=NULL; else gpu_sync(s);   /* GetDC 與這裡之間若畫過圖或呈現過，重新標記讓寫入的列會再上傳 */
   if(!s->dc&&s->cdc){ RestoreDC(s->cdc,-1); SaveDC(s->cdc); /* 下次 GetDC 拿到和新裝置內容一樣的初始狀態 */
@@ -1342,7 +1345,7 @@ static HRESULT WINAPI Surf_Lock(void*self,RECT_*rc,void*desc,DWORD flags,HANDLE 
   { DWORD ca=(DWORD)__builtin_return_address(0); int ci,seen=0;
     for(ci=0;ci<3;ci++) if(dg_lock_caller[ci]==ca)seen=1;
     if(!seen) for(ci=0;ci<3;ci++) if(!dg_lock_caller[ci]){dg_lock_caller[ci]=ca;break;} } if(rc){dg_lock_rc[0]=rc->left;dg_lock_rc[1]=rc->top;dg_lock_rc[2]=rc->right;dg_lock_rc[3]=rc->bottom;}
-  gpu_sync(s);
+  gpu_sync(s); TEXVER_BUMP(s);
   s->lockn++;
   fill_desc(s,desc); return DD_OK;
 }
@@ -1352,7 +1355,7 @@ static HRESULT WINAPI Surf_SetPalette(void*self,void*pal){Surface*s=self; int ot
   if(other&&g_dd&&s==g_dd->primary)palette_changed(pal); return DD_OK;}
 static HRESULT WINAPI Surf_Unlock(void*self,void*rc){
   lognum("Surf_Unlock caps=",(LONG)((Surface*)self)->caps);
-  Surface*s=self;(void)rc; if(s->lockn)s->lockn--; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
+  Surface*s=self;(void)rc; TEXVER_BUMP(s); if(s->lockn)s->lockn--; stack_snap(5); dg_unlock++; dg_unlock_caller=(DWORD)__builtin_return_address(0);
   if(s->caps&DDSCAPS_PRIMARYSURFACE)present(s);
   return DD_OK;
 }
@@ -1421,7 +1424,7 @@ static HRESULT WINAPI Surf_FreePrivateData(void*self,const void*tag){
 static HRESULT WINAPI Surf_GetUniqueness(void*self,DWORD*out){
   Surface*s=self; if(out)*out=s->uniq?s->uniq:1; return DD_OK;}
 static HRESULT WINAPI Surf_ChangeUniqueness(void*self){
-  Surface*s=self; s->uniq=(s->uniq?s->uniq:1)+1; return DD_OK;}
+  Surface*s=self; TEXVER_BUMP(s); s->uniq=(s->uniq?s->uniq:1)+1; return DD_OK;}
 static HRESULT WINAPI Surf_SetPriority(void*self,DWORD p){((Surface*)self)->priority=p;return DD_OK;}
 static HRESULT WINAPI Surf_GetPriority(void*self,DWORD*p){if(p)*p=((Surface*)self)->priority;return DD_OK;}
 static HRESULT WINAPI Surf_SetLOD(void*self,DWORD lod){((Surface*)self)->lod=lod;return DD_OK;}
@@ -1454,7 +1457,7 @@ static void *surf_vt[]={
 static void *tex2_vt[];
 static Surface *new_surface(DWORD w,DWORD h,DWORD bpp,DWORD caps){
   Surface*s=alloc(sizeof(Surface)); if(!s)return NULL; memset_(s,0,sizeof(*s));
-  s->vt=surf_vt; s->tvt=tex2_vt; s->gvt=gam_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps;
+  s->vt=surf_vt; s->tvt=tex2_vt; s->gvt=gam_vt; s->ref=1; s->w=w; s->h=h; s->bpp=bpp; s->caps=caps; s->texver=++g_texver_seq;
   /* pitch = row bytes (640 for 640x480x8). A/B 2026-12-18: pitch 768
    * (padded) and 640 both striped under 8bpp present; stripes were
    * the GDI 8bpp StretchDIBits path, not pitch (see present()). */
@@ -2362,6 +2365,9 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     g_rp[42]=s->w;
     { DWORD set=d->tss[0][11]&0xFFFF,w=set<8?d->rs[128+set]:0; /* WRAP0..7：該貼圖座標組的 unwrap 旗標 */
       g_rp[76]=TEXWRAP_MAGIC|(w&3)|(!d->rs[4]?4:0); }
+    /* 整批參數 72＝貼圖內容序號、73＝魔數（單一三角形路徑隨後覆寫 72..75 成 iw）。
+     * extmem 表面是呼叫端自己的記憶體，可能不經 Lock 直接寫，不給序號、宿主照舊比對。 */
+    g_rp[72]=kind&&t?t->texver:0; g_rp[73]=kind&&t&&!t->extmem?0x56524554u:0;
     if(g_rsetup)return 1;
     ring_flush();
     g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1;
@@ -2816,13 +2822,14 @@ static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,i
       for(vi=0;vi<count;vi++){ float u=*(float*)(v+vi*stride+toff)*(float)tw, vv=*(float*)(v+vi*stride+toff+4)*(float)th;
         if(!(u>-lim&&u<lim&&vv>-lim&&vv<lim)){ bad=1; break; } } }
     if(!bad){
-      DWORD need=count*(DWORD)stride+(idx?n*2:0)+192;
+      DWORD need=count*(DWORD)stride+(idx?n*2:0)+(tl?0:192);   /* 已轉換頂點不用矩陣，省每批 192 位元組 arena 複製 */
       DWORD *e=ring_entry(1,need);
       if(e){ int wi; BYTE *ar;
         for(wi=0;wi<77;wi++)e[wi]=g_rp[wi];
         ar=ring_arena(count*(DWORD)stride); memcpy_(ar,v,count*(DWORD)stride); e[46]=(DWORD)ar;
         if(idx){ ar=ring_arena(n*2); memcpy_(ar,idx,n*2); e[49]=(DWORD)ar; }
-        for(wi=0;wi<3;wi++){ ar=ring_arena(64); memcpy_(ar,(void*)g_rp[69+wi],64); e[69+wi]=(DWORD)ar; }
+        if(tl){ e[69]=e[70]=e[71]=0; }
+        else for(wi=0;wi<3;wi++){ ar=ring_arena(64); memcpy_(ar,(void*)g_rp[69+wi],64); e[69+wi]=(DWORD)ar; }
         return 1; } } }
   ring_flush();
   r=HOST_CALL(BATCH_MAGIC,g_rp);
@@ -2834,7 +2841,7 @@ static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,i
 }
 static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
     WORD*idx,DWORD icount){
-  Surface*s=(Surface*)d->surf; int stride,coff,tl,toff,soff,noff;
+  Surface*s=(Surface*)d->surf; int stride,coff,tl,toff,soff,noff; TEXVER_BUMP(s);
   DWORD i,n=idx?icount:count;
   if(!s||!s->pixels||!v)return;
   d->curFvf=fvf;
@@ -2866,7 +2873,7 @@ static void dev_raster(Dev*d,DWORD t,DWORD fvf,BYTE*v,DWORD count,
       rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i]:i),
       rvtx_at(d,s,tl,v,stride,coff,toff,soff,noff,idx?idx[i+1]:i+1)); } }
 static HRESULT WINAPI Dev_Clear(void*self,DWORD n,void*rects,DWORD flags,
-    DWORD color,float z,DWORD stencil){Dev*d=self; Surface*s=(Surface*)d->surf;
+    DWORD color,float z,DWORD stencil){Dev*d=self; Surface*s=(Surface*)d->surf; TEXVER_BUMP(s);
 
   if(d->clears<4||(d->clears&1023)==0){
     lognum("Dev_Clear n=",(LONG)n); lognum("Dev_Clear flags=",(LONG)flags);

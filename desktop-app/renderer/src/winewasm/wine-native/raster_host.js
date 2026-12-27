@@ -256,6 +256,7 @@ function xform(x, y, z) {   // 結果放 ox oy oz ow（ow＝1/w）；在視點�
   return true;
 }
 let cap = 0, VX, VC, VS, VO, TI, TB, tcap = 0;
+let prepNv = 0; const prepBBox = [0, 0, 0, 0];   /* prepare 順手算的頂點數上限與外框，collect／顯示卡路徑免再掃一遍 */
 /* 整批的前半段（轉換頂點、剔除、外框），軟體與顯示卡共用。回傳三角形數（TI＝頂點索引三個一組、TB＝x0 x1 y0 y1），-1＝貼圖座標超出範圍 */
 function prepare(buffer, base, paramPtr) {
   views(buffer, base); const q = paramPtr >>> 2; setup(q);
@@ -266,21 +267,28 @@ function prepare(buffer, base, paramPtr) {
   if (ip) { nmax = 0; for (let i = 0; i < n; i++) { const k = u16[ip + i]; if (k >= nmax) nmax = k + 1; } }
   if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 6); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); }   // VX 每頂點 x y z u v iw
   if (!tl) loadXform(q + 58, u32[q + 69], u32[q + 70], u32[q + 71]);
+  const coW = co >> 2, soW = so >> 2, toW = to >> 2;
+  /* 非索引時引用到的就是全部頂點，UV 範圍檢查併進下面迴圈免再掃一遍；索引時引用子集，維持分開檢查 */
+  const checkUV = !ip && g_kind && to >= 0;
+  const limUV = checkUV ? ((g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000) : 0;
   for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
-    if (tl) { VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VX[o + 5] = saneIw(f32[p + 3]); VO[i] = f32[p + 3] < 0 ? 0 : 1; }
-    else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VX[o + 5] = saneIw(ow); VO[i] = 1; } else VO[i] = 0;
-    VC[i] = co >= 0 ? u32[p + (co >> 2)] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + (so >> 2)] & 0xFFFFFF : 0;
-    if (to >= 0) { VX[o + 3] = f32[p + (to >> 2)]; VX[o + 4] = f32[p + (to >> 2) + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
+    if (tl) { const iw = f32[p + 3]; VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VX[o + 5] = iw > 0 && iw < 1e30 ? iw : 1; VO[i] = iw < 0 ? 0 : 1; }
+    else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VX[o + 5] = ow > 0 && ow < 1e30 ? ow : 1; VO[i] = 1; } else VO[i] = 0;
+    VC[i] = co >= 0 ? u32[p + coW] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + soW] & 0xFFFFFF : 0;
+    if (to >= 0) { VX[o + 3] = f32[p + toW]; VX[o + 4] = f32[p + toW + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
+    if (checkUV && VO[i]) { const u = VX[o + 3] * g_tw, v = VX[o + 4] * g_th; if (!(u > -limUV && u < limUV && v > -limUV && v < limUV)) return -1; }
   }
-  if (g_kind && to >= 0) for (let i = 0; i < n; i++) {
-    const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
-    const u = VX[k * 6 + 3] * g_tw, v = VX[k * 6 + 4] * g_th;
+  if (ip && g_kind && to >= 0) {
     // unwrap 最多再平移 1.0（一個貼圖寬），預留空間，超出就整批退回通用路徑
-    const lim = (g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000;
-    if (!(u > -lim && u < lim && v > -lim && v < lim)) return -1;
+    const lim = (g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000, tw = g_tw, th = g_th;
+    for (let i = 0; i < n; i++) {
+      const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
+      const u = VX[k * 6 + 3] * tw, v = VX[k * 6 + 4] * th;
+      if (!(u > -lim && u < lim && v > -lim && v < lim)) return -1;
+    }
   }
   if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
-  let nt = 0; const step = type === 4 ? 3 : 1;
+  let nt = 0, nvMax = 0, bx0 = 1 << 30, by0 = 1 << 30, bx1 = 0, by1 = 0; const step = type === 4 ? 3 : 1;
   for (let i = 0; i + 2 < n; i += step) {
     let a = i, b = i + 1, c = i + 2;
     if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
@@ -293,7 +301,10 @@ function prepare(buffer, base, paramPtr) {
     const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
     if (x0 >= x1 || y0 >= y1) continue;
     TI[nt * 3] = a; TI[nt * 3 + 1] = b; TI[nt * 3 + 2] = c; TB[nt * 4] = x0; TB[nt * 4 + 1] = x1; TB[nt * 4 + 2] = y0; TB[nt * 4 + 3] = y1; nt++;
+    const m = a > b ? (a > c ? a : c) : (b > c ? b : c); if (m >= nvMax) nvMax = m + 1;
+    if (x0 < bx0) bx0 = x0; if (x1 > bx1) bx1 = x1; if (y0 < by0) by0 = y0; if (y1 > by1) by1 = y1;
   }
+  prepNv = nvMax; prepBBox[0] = bx0; prepBBox[1] = by0; prepBBox[2] = bx1; prepBBox[3] = by1;
   return nt;
 }
 function batch(buffer, base, paramPtr) {
@@ -319,8 +330,7 @@ function collect(buffer, base, paramPtr, single) {
   if (!single) {
     const nt = prepare(buffer, base, paramPtr);
     if (nt < 0) return null;
-    let nv = 0; for (let i = 0; i < nt * 3; i++) if (TI[i] >= nv) nv = TI[i] + 1;
-    d = { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };   // vx 每頂點 6 個：x y z u v iw
+    d = { q, nt, nv: prepNv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS, bbox: nt ? prepBBox : null };   // vx 每頂點 6 個：x y z u v iw
   } else {
     setup(q);
     const vx = new Float32Array(18), vc = new Uint32Array(3), vs = new Uint32Array(3);
@@ -344,7 +354,7 @@ function collect(buffer, base, paramPtr, single) {
         if (g_texflags & 4) vx[o + 5] = 1;
       }
     }
-    return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs };
+    return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs, bbox: d.bbox };
   }
   return d;
 }
