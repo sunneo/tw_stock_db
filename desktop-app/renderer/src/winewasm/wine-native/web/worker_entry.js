@@ -582,6 +582,24 @@ async function runConsole(msg, post) {
       onReady = () => { stateSlots = slots; post({ type: 'state', op: 'ready', supported: true, dir: 'wine-states/' + fp, compat: { format: require('../savestate.js').VERSION, host, abi: require('../savestate.js').SHIM_ABI } }); };
     } catch (e) { onReady = () => post({ type: 'state', op: 'ready', supported: false, reason: '這個瀏覽器不能存放狀態存檔（' + String((e && e.message) || e) + '）' }); }
   }
+  // 編譯/轉換忙碌狀態回報（標題列）：每 250ms 送原始計數，頁面做狀態機與節流；閒置不送，只補送一次閒置讓頁面轉就緒。WINE_BUSY=0 關。
+  let busyTimer = null;
+  if (!(msg.env && String(msg.env.WINE_BUSY) === '0')) {
+    let lastCompileMs = 0, postedBusy = false;
+    busyTimer = setInterval(() => {
+      try {
+        const cpu = globalThis.__wineCpu, st = (cpu && cpu.stats) || {}, tc = tcache && tcache.busyStats ? tcache.busyStats() : {};
+        const m = { type: 'busy', jitQueue: cpu && cpu._batchQ ? cpu._batchQ.size : 0, compiled: st.compiled || 0, compileMs: Math.round(st.compileMs || 0),
+          preQueue: tc.preQueue || 0, preActive: tc.preActive || 0, preDone: tc.preDone || 0, preTotal: tc.preTotal || 0, preloading: !!tc.preloading,
+          warmPending: modWarm && modWarm.pending ? modWarm.pending() : 0 };
+        const busyNow = m.jitQueue + m.preQueue + m.preActive + m.warmPending > 0 || m.preloading || m.compileMs - lastCompileMs >= 25;
+        lastCompileMs = m.compileMs;
+        if (busyNow || postedBusy) post(m);
+        postedBusy = busyNow;
+      } catch (_) { /* 狀態回報失敗不影響執行 */ }
+    }, 250);
+    if (busyTimer && busyTimer.unref) busyTimer.unref();
+  }
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
@@ -674,6 +692,7 @@ async function runConsole(msg, post) {
     if (!m) throw e;
     r = { exitCode: +m[1] };
   }
+  if (busyTimer) clearInterval(busyTimer);
   stateSlots = null;
   { const c = con && conOf(); if (c && c.finish(r.exitCode)) post({ type: 'con_end', hwnd: c.hwnd }); }   // 主控台視窗留著，頁面等按鍵才關
   post({ type: 'gui_over' });   // 程式已結束：頁面先收視窗，後面的落盤與寫回不讓使用者等

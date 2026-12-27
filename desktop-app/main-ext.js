@@ -840,6 +840,32 @@ function installAppRestart(ctx, ipcMain) {
     setTimeout(() => { try { app.exit(0); } catch (_) { /* */ } }, 50);   // 先把 ok 回給渲染端，再退出
     return { ok: true };
   });
+  // Wine 結束後的記憶體釋放：renderer 程序保留的已提交頁面（客體 wasm 2052 MiB 等）
+  // 在同程序 reload 不會還給 OS，只有換新 renderer 程序才降。rendererMemory 量呼叫端
+  // 程序本身的工作集／私有記憶體（getAppMetrics，單位 KB）；recycleRenderer 讓該
+  // 程序結束並在新程序 reload 同一頁（等同手動 Ctrl+R＋換程序，不重啟整個桌面版）。
+  ipcMain.handle("fa:app:rendererMemory", async (evt) => {
+    try {
+      const pid = evt && evt.sender && typeof evt.sender.getOSProcessId === "function" ? evt.sender.getOSProcessId() : 0;
+      const rows = typeof app.getAppMetrics === "function" ? app.getAppMetrics() : [];
+      const row = rows.find((r) => r && r.pid === pid) || rows.find((r) => r && r.type === "Tab") || null;
+      if (!row || !row.memory) return null;
+      return {
+        pid: row.pid,
+        workingSetMB: Math.round((Number(row.memory.workingSetSize) || 0) / 1024),
+        privateMB: Math.round((Number(row.memory.privateBytes) || 0) / 1024),
+      };
+    } catch (_) { return null; }
+  });
+  ipcMain.handle("fa:app:recycleRenderer", async (evt) => {
+    const wc = evt && evt.sender;
+    if (!wc || typeof wc.forcefullyCrashRenderer !== "function") return { ok: false, error: "recycle unavailable" };
+    try {
+      wc.once("render-process-gone", () => { try { if (!wc.isDestroyed()) wc.reload(); } catch (_) { /* 視窗已關 */ } });
+      setTimeout(() => { try { wc.forcefullyCrashRenderer(); } catch (_) { /* 已結束 */ } }, 50);   // 先把 ok 回給渲染端
+      return { ok: true };
+    } catch (e) { return { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
+  });
   ipcMain.handle("fa:app:takeLanding", async () => {
     let v = null;
     try { v = JSON.parse(String(nodeFs.readFileSync(lf(), "utf8"))); } catch (_) { return null; }

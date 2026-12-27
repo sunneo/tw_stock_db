@@ -4,7 +4,7 @@
  * 沒給資料檔時只驗基本行為（覆蓋、混色、深度）。 */
 const assert = require('assert');
 const fs = require('fs');
-const { useKernel, draw, batch, pv, PARAM_WORDS } = require('./raster_host.js');
+const { useKernel, draw, batch, pv, collect, PARAM_WORDS } = require('./raster_host.js');
 
 // 基本行為：4×4 畫面、16 位元、不貼圖的全畫面三角形
 {
@@ -49,11 +49,12 @@ const { useKernel, draw, batch, pv, PARAM_WORDS } = require('./raster_host.js');
     if (rnd(2)) st[19] = 1 + rnd(8);
     if (!st[6]) { st[8] = 0; st[14] = 0; st[15] = 0; }
 
-    const q = PA / 4; I.fill(0, q, q + 72); st.forEach((x, i) => { I[q + i] = x; }); I[q + 42] = 64;
+    const q = PA / 4; I.fill(0, q, q + PARAM_WORDS); st.forEach((x, i) => { I[q + i] = x; }); I[q + 42] = 64;
+    U[q + 76] = 0x46525700 | rnd(8);   // WRAPU／V unwrap＋仿射旗標隨機：整批／單一／向量核心都要一致
     [VA, stride, nv, idx ? IA : 0, n, type, co, to, so, tl, cull, 64].forEach((x, i) => { I[q + 46 + i] = x; });
     [0, 0, 64, 64, 0, 1].forEach((x, i) => { F[q + 58 + i] = x; }); I[q + 64] = 1; [-1, 0.75, 2, 1.5].forEach((x, i) => { F[q + 65 + i] = x; });
     [MA, MA + 64, MA + 128].forEach((x, i) => { I[q + 69 + i] = x; });
-    const before = B8.slice(ZA, FBA + 16384), params = B8.slice(PA, PA + 288);
+    const before = B8.slice(ZA, FBA + 16384), params = B8.slice(PA, PA + PARAM_WORDS * 4);
     // 期望
     const get = (k) => { if (idx) k = W[IA / 2 + k]; const v = VA / 4 + k * 8; const p = tl ? (F[v + 3] < 0 ? null : [F[v], F[v + 1], F[v + 2], F[v + 3] > 0 ? F[v + 3] : 1]) : xf([F[v], F[v + 1], F[v + 2]]);
       return p && { p, c: U[v + co / 4], sp: so >= 0 ? U[v + so / 4] & 0xFFFFFF : 0, u: F[v + 6], w: F[v + 7] }; };
@@ -125,6 +126,43 @@ if (process.argv[2]) {
   }
 }
 console.log('raster_host.test.js OK' + (cases ? `：${cases} 組，${pxAll} 像素，超出容差 ${(100 * pxBad / pxAll).toFixed(4)}%` : ''));
+// CLAMP／WRAPU 單團與顯示卡 collect 展開（FT 影子）：64x64 畫面、16x16 貼圖、白團跨接縫
+{
+  const mem = new ArrayBuffer(65536), P = new Int32Array(mem), U = new Uint32Array(mem), F = new Float32Array(mem);
+  const TEXA = 8192, FBA = 16384;
+  const setupQuad = (clampu, flags) => {
+    P.fill(0, 0, PARAM_WORDS);
+    // fb pitch bpp, tex pitch kind tw th clampu clampv linear usetex amode
+    [FBA, 256, 32, 0, 4, 0, TEXA, 64, 4, 16, 16, clampu, clampu, 0, 2, 1].forEach((x, i) => { P[i] = x; });
+    P[20] = 0; P[21] = 64; P[22] = 0; P[23] = 64; P[42] = 64; U[75] = 0x49415253; U[76] = 0x46525700 | flags;
+    for (let i = 0; i < 64 * 64; i++) U[FBA / 4 + i] = 0xFF000000;
+  };
+  const tri = (pts) => {   // pts: [x,y,u,v,iw] x3, single-triangle draw
+    pts.forEach((p, i) => { const o = 24 + i * 6; F[o] = p[0]; F[o + 1] = p[1]; F[o + 2] = 0; U[o + 3] = 0xFFFFFFFF; F[o + 4] = p[2]; F[o + 5] = p[3]; F[72 + i] = p[4] || 1; });
+    draw(mem, 0, 0);
+  };
+  const quad = (u0, u1) => { tri([[0, 0, u0, 0], [64, 0, u1, 0], [64, 64, u1, 1]]); tri([[0, 0, u0, 0], [64, 64, u1, 1], [0, 64, u0, 1]]); };
+  const runs = () => { let r = 0, inn = false; for (let x = 0; x < 64; x++) { const w = (U[FBA / 4 + 32 * 64 + x] & 0xFFFFFF) === 0xFFFFFF; if (w && !inn) r++; inn = w; } return r; };
+  const px = (x) => U[FBA / 4 + 32 * 64 + x] & 0xFFFFFF;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) U[TEXA / 4 + y * 16 + x] = 0xFF000000 | ((x < 2 || x >= 14) ? 0xFFFFFF : 0);
+  setupQuad(0, 0); quad(0.9, 0.1);
+  assert.strictEqual(runs(), 2, 'no WRAPU: seam blob splits (control)');
+  setupQuad(0, 1); quad(0.9, 0.1);
+  assert.strictEqual(runs(), 1, 'WRAPU: single blob'); assert.strictEqual(px(32), 0xFFFFFF);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) U[TEXA / 4 + y * 16 + x] = 0xFF000000 | (x === 0 ? 0xFF0000 : x === 15 ? 0x0000FF : (x >= 6 && x < 10) ? 0xFFFFFF : 0);
+  setupQuad(0, 0); quad(-0.5, 0.5);
+  assert.strictEqual(runs(), 2, 'WRAP: blob repeats (control)');
+  setupQuad(1, 0); quad(-0.5, 0.5);
+  assert.strictEqual(runs(), 1, 'CLAMP: single blob'); assert.strictEqual(px(2), 0xFF0000, 'CLAMP: edge stretched');
+  // collect（WebGL 路徑）：展開後 unwrap、仿射 iw=1
+  setupQuad(0, 1 | 4);
+  tri([[0, 0, 0.75, 0, 0.5], [64, 0, 0.25, 0, 2], [64, 64, 0.25, 1, 1]]);   // 先畫一次確認不炸
+  const d = collect(mem, 0, 0, true);
+  assert.strictEqual(d.nv, 3);
+  assert.ok(Math.abs(d.vx[9] - 1.25) < 1e-6, 'collect unwrap bu 0.25->1.25, got ' + d.vx[9]);
+  assert.deepStrictEqual([d.vx[5], d.vx[11], d.vx[17]], [1, 1, 1], 'collect affine iw=1');
+  console.log('CLAMP/WRAPU single-blob + collect OK');
+}
 { // 客體位址上的宿主旗標不可共用（顯示卡旗標曾和影片解碼器撞在 0x00f011a4，影片因此不播）
   const fs = require('fs'), path = require('path'), at = new Map();
   for (const f of ['raster_host.js', 'indeo_host.js', '../gfx-idiom/gl_forward.js', '../gfx-idiom/glide_forward.js'])

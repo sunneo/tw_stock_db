@@ -6,7 +6,7 @@ const { rangeCheck } = require('../opt_registry.js');
  * 參數區版面要和 tools/ddraw-shim/ddraw_shim.c 的 dev_tri_host 一致；演算法同該檔的 dev_tri_fast。 */
 const MAGIC = 0x46415253;   // 'SRAF'
 const FLAG_ADDR = 0x00f0119c;
-const PARAM_WORDS = 76;   // 0..45 單一三角形、46..71 整批、72..74 單一三角形的 iw（rhw）、75＝IW_MAGIC（舊轉接層沒填時 iw 當 1）
+const PARAM_WORDS = 77;   // 0..45 單一三角形、46..71 整批、72..74 單一三角形的 iw（rhw）、75＝IW_MAGIC（舊轉接層沒填時 iw 當 1）、76＝TEXWRAP_MAGIC｜旗標
 const IW_MAGIC = 0x49415253;   // 'SRAI'
 const BATCH_MAGIC = 0x42415253, PV_MAGIC = 0x56415253;   // 'SRAB'、'SRAV'：整批三角形、頂點緩衝轉換
 const FLUSH_MAGIC = 0x59415253;   // 'SRAY'：客體要讀寫畫面／深度緩衝前敲門（只有顯示卡的 lazy 模式需要）
@@ -20,6 +20,7 @@ const CONV_MAGIC = 0x45415253, CONV_FLAG_ADDR = 0x00f011b4;   // 'SRAE'
 const FLUSH_FLAG_ADDR = 0x00f011b0;   // 0x00f011a4 是 indeo_host.js 的旗標，不可共用（曾經蓋掉它，影片就不播）
 
 const WHY_MAGIC = 0x57415253, WHY_FLAG_ADDR = 0x00f011ac;   // 'SRAW'：轉接層回報「為什麼沒走整批／快速路徑」
+const TEXWRAP_MAGIC = 0x46525700;   // 參數 76 的高 24 位元；低位元旗標：1＝WRAPU unwrap、2＝WRAPV unwrap、4＝TEXTUREPERSPECTIVE 關（仿射）。舊轉接層沒填時當 0
 const BLENDX_MAGIC = 0x42415852, BLENDX_FLAG_ADDR = 0x00f011bc;   // 'RXAB'：混合欄位可以是 0x100｜來源係數<<4｜目的係數（D3DBLEND 1..10）
 const WHY = ['', '測試關閉', '畫面格式', '模板', '霧', '第二層貼圖', '顏色運算', '透明度運算', '頂點色加貼圖透明度', '貼圖格式', '鏡射／邊框定址', '貼圖非二次方', '貼圖座標過大', '混合模式', '深度比較', '圖元種類或舊宿主', '裁切面', '頂點格式', '打光或座標產生'];
 
@@ -42,7 +43,7 @@ function texel(kind, u16, u32, idx16, idx32) {
 
 /* 繪圖狀態與記憶體視圖放模組層：整批三角形共用一次設定 */
 let vBuf = null, vBase = -1, u16, u32, i32, f32;
-let g_fb, g_pitch, g_bpp, g_zp, g_zfn, g_zwr, g_tex, g_tpitch, g_kind, g_tw, g_th, g_clampu, g_clampv, g_linear, g_usetex, g_amode, g_blend, g_atest, g_aref, g_afunc, g_sw, g_um, g_vm;
+let g_fb, g_pitch, g_bpp, g_zp, g_zfn, g_zwr, g_tex, g_tpitch, g_kind, g_tw, g_th, g_clampu, g_clampv, g_linear, g_usetex, g_amode, g_blend, g_atest, g_aref, g_afunc, g_sw, g_um, g_vm, g_texflags = 0;
 function views(buffer, base) {
   if (buffer === vBuf && base === vBase) return;   // 記憶體長大會換 buffer
   const n = buffer.byteLength - base;
@@ -55,6 +56,7 @@ function setup(q) {   // q＝參數區的字組索引
   g_tex = u32[q + 6]; g_tpitch = i32[q + 7]; g_kind = i32[q + 8]; g_tw = i32[q + 9]; g_th = i32[q + 10]; g_clampu = i32[q + 11]; g_clampv = i32[q + 12]; g_linear = i32[q + 13];
   g_usetex = i32[q + 14]; g_amode = i32[q + 15]; g_blend = i32[q + 16]; g_atest = i32[q + 17]; g_aref = i32[q + 18]; g_afunc = i32[q + 19];
   g_sw = i32[q + 42]; g_um = g_tw - 1; g_vm = g_th - 1;
+  g_texflags = (u32[q + 76] >>> 8) === (TEXWRAP_MAGIC >>> 8) ? u32[q + 76] & 7 : 0;
 }
 
 /** 單一三角形（舊介面，int 0xfa eax=MAGIC）。 */
@@ -79,9 +81,14 @@ function useKernel(memory) {
 
 /* aiw/biw/ciw＝頂點 rhw（1/w）。屬性（顏色、鏡面、貼圖座標）照 D3D 做透視校正：內插 attr*iw 與 iw，逐像素相除；
  * 三個 iw 相同時退回原本的定點仿射（逐位元組不變）。深度 z 是螢幕空間量，維持線性內插。 */
+/* WRAPU／WRAPV unwrap：把座標整數平移到離第一個頂點最近（跨 1.0／0.0 接縫走最短路徑），同轉接層 tex_unwrap。
+ * 已 unwrap 過的輸入再做一次不動（單一三角形路徑轉接層已處理、整批路徑在這裡處理）。 */
+const unwrap1 = (ref, v) => { const df = ref - v; return df > -16 && df < 16 ? v + Math.floor(df + 0.5) : v; };
 function tri(x0, x1, y0, y1, ax, ay, az, ac, au, av, as, bx, by, bz, bc, bu, bv, bs, cx, cy, cz, cc, cu, cv, cs, aiw, biw, ciw) {
   aiw = saneIw(aiw); biw = saneIw(biw); ciw = saneIw(ciw);
-  const persp = !(aiw === biw && biw === ciw) && (g_kind && (g_usetex || g_amode) || ac !== bc || bc !== cc || (as | bs | cs) !== 0);
+  if (g_texflags & 1) { bu = unwrap1(au, bu); cu = unwrap1(au, cu); }
+  if (g_texflags & 2) { bv = unwrap1(av, bv); cv = unwrap1(av, cv); }
+  const persp = !(g_texflags & 4) && !(aiw === biw && biw === ciw) && (g_kind && (g_usetex || g_amode) || ac !== bc || bc !== cc || (as | bs | cs) !== 0);
   const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
   if (!area) return 0;
   const B0 = (by - cy) / area, B1 = (cy - ay) / area, B2 = -B0 - B1;
@@ -266,7 +273,9 @@ function prepare(buffer, base, paramPtr) {
   if (g_kind) for (let i = 0; i < n; i++) {
     const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
     const u = VX[k * 6 + 3] * g_tw, v = VX[k * 6 + 4] * g_th;
-    if (!(u > -16000 && u < 16000 && v > -16000 && v < 16000)) return -1;
+    // unwrap 最多再平移 1.0（一個貼圖寬），預留空間，超出就整批退回通用路徑
+    const lim = (g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000;
+    if (!(u > -lim && u < lim && v > -lim && v < lim)) return -1;
   }
   if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
   let nt = 0; const step = type === 4 ? 3 : 1;
@@ -304,17 +313,36 @@ function batch(buffer, base, paramPtr) {
 /* ---- 顯示卡（raster_webgl.js）：把一次繪圖整理成「頂點陣列＋三角形清單＋狀態字組」 ---- */
 function collect(buffer, base, paramPtr, single) {
   views(buffer, base); const q = paramPtr >>> 2;
+  let d;
   if (!single) {
     const nt = prepare(buffer, base, paramPtr);
     if (nt < 0) return null;
     let nv = 0; for (let i = 0; i < nt * 3; i++) if (TI[i] >= nv) nv = TI[i] + 1;
-    return { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };   // vx 每頂點 6 個：x y z u v iw
+    d = { q, nt, nv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS };   // vx 每頂點 6 個：x y z u v iw
+  } else {
+    setup(q);
+    const vx = new Float32Array(18), vc = new Uint32Array(3), vs = new Uint32Array(3);
+    const hasIw = u32[q + 75] === IW_MAGIC;
+    for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5], hasIw ? saneIw(f32[q + 72 + i]) : 1], i * 6); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
+    d = { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs };
   }
-  setup(q);
-  const vx = new Float32Array(18), vc = new Uint32Array(3), vs = new Uint32Array(3);
-  const hasIw = u32[q + 75] === IW_MAGIC;
-  for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5], hasIw ? saneIw(f32[q + 72 + i]) : 1], i * 6); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
-  return { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs };
+  /* 顯示卡路徑：WRAPU／V unwrap 是逐三角形的，共享頂點做不到，展開成每三角形 3 個頂點再 unwrap；
+   * TEXTUREPERSPECTIVE 關（仿射）把 iw 全設 1，著色器的透視校正就退化成仿射（同軟體 persp=0）。 */
+  if (g_texflags && d.nt > 0) {
+    const nv = d.nt * 3, vx = new Float32Array(nv * 6), vc = new Uint32Array(nv), vs = new Uint32Array(nv), ti = new Uint32Array(nv);
+    for (let t = 0; t < d.nt; t++) {
+      const a = d.ti[t * 3] * 6, au = d.vx[a + 3], av = d.vx[a + 4];
+      for (let k = 0; k < 3; k++) {
+        const s = d.ti[t * 3 + k], o = (t * 3 + k) * 6;
+        vx.set(d.vx.subarray(s * 6, s * 6 + 6), o); vc[t * 3 + k] = d.vc[s]; vs[t * 3 + k] = d.vs[s]; ti[t * 3 + k] = t * 3 + k;
+        if (g_texflags & 1) vx[o + 3] = unwrap1(au, vx[o + 3]);
+        if (g_texflags & 2) vx[o + 4] = unwrap1(av, vx[o + 4]);
+        if (g_texflags & 4) vx[o + 5] = 1;
+      }
+    }
+    return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs };
+  }
+  return d;
 }
 
 /* ---- 頂點緩衝轉換（eax=PV_MAGIC）：與 ddraw_shim.c 的 vb_transform 一致 ----

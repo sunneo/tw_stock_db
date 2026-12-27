@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   app: {
     relaunch: (opts) => ipcRenderer.invoke("fa:app:relaunch", { landing: opts && typeof opts.landing === "string" ? opts.landing : "" }),
     takeLanding: () => ipcRenderer.invoke("fa:app:takeLanding"),
+    // Wine 結束後釋放記憶體（main-ext.js installAppRestart）：量 renderer 程序記憶體／回收 renderer 程序換新程序 reload
+    rendererMemory: () => ipcRenderer.invoke("fa:app:rendererMemory"),
+    recycleRenderer: () => ipcRenderer.invoke("fa:app:recycleRenderer"),
   },
   // WebNN 開關（實驗，預設關）：get 回傳 { setting, activeThisRun }；set 寫進 desktop-settings.json，下次啟動生效（見 main-ext.js installWebnn）
   webnn: {

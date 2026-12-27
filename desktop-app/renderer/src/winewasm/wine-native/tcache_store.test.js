@@ -80,6 +80,23 @@ test('preload 背景化：不覆蓋執行期已 put 的同 key', async () => {
   assert.strictEqual(tc.get('tc2-b').bytes[0], 2);
 });
 
+test('preload 只載目前 app：其他遊戲條目留在後端不占 RAM、不刪', async () => {
+  const be = fakeBackend([
+    { key: 'tc2-mine', bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed: 100, app: 'ft.exe' },
+    { key: 'tc2-other', bytes: new Uint8Array(500), escRecs: [], reexec: false, lastUsed: 200, app: 'diablo.exe' },
+    { key: 'tc2-legacy', bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed: 150 },
+  ]);
+  const tc = createTcache({ version: 2, backend: be, appId: 'ft.exe' });
+  const n = await tc.preload();
+  await tc.flush();
+  assert.strictEqual(n, 2, '只載目前 app＋無標籤');
+  assert.strictEqual(tc.stats().bytes, 20, '其他遊戲的 500 bytes 不進記憶體');
+  assert.strictEqual(tc.get('tc2-other'), null);
+  assert.ok(be.m.has('tc2-other'), '其他遊戲條目仍留在後端，下次玩再載');
+  const tc2 = createTcache({ version: 2, backend: be });   // 不知 app 時照舊全載
+  assert.strictEqual(await tc2.preload(), 3);
+});
+
 test('export/import 整包往返＋損壞/版本不符拒絕', async () => {
   const a = createTcache({ version: 3 });
   a.put('tc3-1111', ent(64, 7)); a.put('tc3-2222', ent(32, 9));
@@ -124,6 +141,7 @@ function fakeIndexedDb() {
             const t = {};
             t.objectStore = () => ({
               getAll: () => { const r = { result: [...m.values()] }; queueMicrotask(() => t.oncomplete && t.oncomplete()); return r; },
+              openCursor: () => { const vals = [...m.values()]; let i = 0; const r = {}; const step = () => { r.result = i < vals.length ? { value: vals[i], continue: () => { i++; queueMicrotask(step); } } : null; if (r.onsuccess) r.onsuccess(); if (!r.result) queueMicrotask(() => t.oncomplete && t.oncomplete()); }; queueMicrotask(step); return r; },
               put: (v) => { m.set(v.key, v); const r = { result: v.key }; queueMicrotask(() => t.oncomplete && t.oncomplete()); return r; },
               delete: (k) => { m.delete(k); const r = { result: undefined }; queueMicrotask(() => t.oncomplete && t.oncomplete()); return r; },
             });
@@ -187,8 +205,10 @@ test('§2.300 學習成本加權：同齡小包先淘汰、老的大包可先於
   const tc = createTcache({ version: 1, maxBytes: 115, appId: 'cur.exe', backend: be, now: () => t0 });
   await tc.preload();   // 110 <= 115
   tc.put('tc1-cur', ent(20));   // 130 > 115：價值低的 big.exe（9 < 20）整包先走，small 保留
+  await tc.flush();
   assert.strictEqual(tc.get('tc1-big-old'), null, '老的大包價值低，先淘汰');
-  assert.ok(tc.get('tc1-small-new'), '新的小包保留（學習成本加權非純 LRU/純大小）');
+  assert.ok(!be.m.has('tc1-big-old'), 'big.exe 整包自後端刪除');
+  assert.ok(be.m.has('tc1-small-new'), '新的小包保留在後端（學習成本加權非純 LRU/純大小；未載入 RAM）');
   assert.ok(tc.get('tc1-cur'));
 });
 

@@ -34,6 +34,12 @@ function createTcache(opts = {}) {
     g.entries++; g.bytes += ent.bytes.length; if (ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; agg.set(ent.app, g); };
   const aggRemove = (ent) => { if (!ent.app) return; const g = agg.get(ent.app); if (!g) return;
     g.entries--; g.bytes -= ent.bytes.length; if (g.entries <= 0) agg.delete(ent.app); };
+  // preload 未載入的其他 app：只記 metadata（key/大小/時間），bytes 留在後端不占 RAM；
+  // 但後端總量仍受 maxBytes/maxEntries 約束，超量時整包淘汰價值最低者（§2.300）。
+  const otherMeta = new Map();   // key -> {app, bytes, lastUsed}
+  let otherBytes = 0;
+  const otherAdd = (key, app, bytes, lastUsed) => { const o = otherMeta.get(key); if (o) otherBytes -= o.bytes; otherMeta.set(key, { app, bytes, lastUsed: lastUsed || 0 }); otherBytes += bytes; };
+  const otherRemove = (key) => { const o = otherMeta.get(key); if (o) { otherBytes -= o.bytes; otherMeta.delete(key); } };
   const pending = new Set();
   const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0 };   // §2.461
 
@@ -55,20 +61,25 @@ function createTcache(opts = {}) {
     backendDel(k);
   }
   function evict() {
-    while (map.size > maxEntries || totalBytes > maxBytes) {
-      // §2.300 先找其他 app 整包：保留價值最低者整包淘汰（學習成本加權，見檔頭）
-      let hasOther = false;
-      for (const app of agg.keys()) if (app !== appId) { hasOther = true; break; }
-      if (hasOther) {
+    while (map.size + otherMeta.size > maxEntries || totalBytes + otherBytes > maxBytes) {
+      // §2.300 先找其他 app 整包：保留價值最低者整包淘汰（學習成本加權，見檔頭）。
+      // 候選含已載入的（agg）與 preload 未載入只記 metadata 的（otherMeta，刪後端即可）。
+      const groups = new Map();   // app -> {bytes, lastUsed}
+      for (const [app, g] of agg) if (app !== appId) groups.set(app, { bytes: g.bytes, lastUsed: g.lastUsed });
+      for (const o of otherMeta.values()) {
+        const g = groups.get(o.app) || { bytes: 0, lastUsed: 0 };
+        g.bytes += o.bytes; if (o.lastUsed > g.lastUsed) g.lastUsed = o.lastUsed; groups.set(o.app, g);
+      }
+      if (groups.size) {
         const tNow = now();
         let victim = null, victimValue = Infinity;
-        for (const [app, g] of agg) {
-          if (app === appId) continue;
+        for (const [app, g] of groups) {
           const ageDays = Math.max(0, tNow - g.lastUsed) / 86400000;
           const value = g.bytes / (1 + ageDays);   // 學習成本（bytes）× 再用機率衰減
           if (value < victimValue) { victimValue = value; victim = app; }
         }
         for (const k of [...map.keys()]) if (map.get(k).app === victim) evictOne(k);
+        for (const [k, o] of [...otherMeta]) if (o.app === victim) { stats.evicted++; stats.evictedBytes += o.bytes; otherRemove(k); backendDel(k); }
         stats.evictedGroups++;
         continue;
       }
@@ -84,6 +95,7 @@ function createTcache(opts = {}) {
     if (bytes.length > maxBytes) return false;   // 單條大於上限永遠放不下，不淘汰全表陪葬
     const old = map.get(key);
     if (old) { aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
+    otherRemove(key);   // 這條現在載入記憶體了，不再算未載入的其他 app
     const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, lastUsed: ent.lastUsed || now(),
       mod: (typeof WebAssembly !== 'undefined' && ent.mod instanceof WebAssembly.Module) ? ent.mod : null,   // §2.460 預編 Module 只留記憶體，不入後端/bundle
       app: normApp(ent.app) || (tagCurrent ? appId : null) };   // §2.300 put/import 標目前 app；preload 保留後端標籤（legacy 無標籤＝null）
@@ -98,7 +110,7 @@ function createTcache(opts = {}) {
   // §2.461 背景預編：preload/import 後以 WebAssembly.compile 非同步編 ent.mod，
   // 命中時 x86_jit 跳過同步 new WebAssembly.Module（modMs）。優先目前 app、lastUsed 新者；
   // bytes 預算控 RSS。失敗/被淘汰/已被同步編譯填 mod 皆無害，正確性不依賴預編。
-  const modPreQueue = []; let modPreActive = 0;
+  const modPreQueue = []; let modPreActive = 0, preloading = false;
   const modPrePump = () => {
     while (modPreActive < modPrecompileConcurrency && modPreQueue.length) {
       const [key, ent] = modPreQueue.shift(); modPreActive++;
@@ -136,23 +148,39 @@ function createTcache(opts = {}) {
     },
     put(key, ent) { stats.puts++; insert(key, ent, true, true); },
     precompileMods,   // §2.461 手動觸發背景預編（preload/import 已自動觸發）
-    // 啟動預載：後端全部條目只收現行版本、依 lastUsed 舊→新插入（LRU 序正確），超量淘汰最舊。
-    // 舊版本條目順手刪（永遠不會命中，留著只佔配額）。
+    busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading }; },   // 標題列忙碌狀態（worker 每 250ms 讀，須便宜：不建 groups）
+    // 啟動預載：只收現行版本、且只收目前 app 與無標籤條目進記憶體；其他遊戲的條目
+    // 留在後端不載入（上限 512 MB 全載進 RAM 是執行中記憶體的大頭之一，下次玩那款
+    // 再載）。共用 DLL 區塊若標在其他 app 名下，這次 miss 重編、put 時改標目前 app。
+    // 依 lastUsed 舊→新插入（LRU 序正確），超量淘汰最舊；舊版本條目順手刪。
+    // 後端支援 loadEach（IndexedDB cursor）時逐條串流，不把全部條目一次讀進記憶體。
     async preload() {
-      const t0 = now();
-      if (!backend) { stats.preloadMs = 0; return 0; }
-      let rows = [];
-      try { rows = (await backend.loadAll()) || []; } catch (_) { stats.backendErrors++; }
-      rows.sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
-      for (const r of rows) {
-        if (!r || typeof r.key !== 'string') continue;
-        if (!r.key.startsWith(prefix)) { backendDel(r.key); continue; }
-        if (map.has(r.key)) continue;   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新，不覆蓋也不動 LRU 序
-        if (insert(r.key, r, false)) stats.preloaded++;
-      }
-      stats.preloadMs = now() - t0;
-      precompileMods();   // §2.461
-      return stats.preloaded;
+      const t0 = now(); preloading = true;
+      try {
+        if (!backend) { stats.preloadMs = 0; return 0; }
+        const rows = [];
+        const consider = (r) => {
+          if (!r || typeof r.key !== 'string') return;
+          if (!r.key.startsWith(prefix)) { backendDel(r.key); return; }
+          const app = normApp(r.app);
+          if (appId && app && app !== appId) { otherAdd(r.key, app, r.bytes ? r.bytes.length : 0, r.lastUsed); return; }   // 其他 app：bytes 留在後端不占 RAM，只記 metadata 供總量淘汰
+          rows.push(r);
+        };
+        try {
+          if (typeof backend.loadEach === 'function') await backend.loadEach(consider);
+          else for (const r of (await backend.loadAll()) || []) consider(r);
+        } catch (_) { stats.backendErrors++; }
+        rows.sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
+        for (const r of rows) {
+          if (map.has(r.key)) continue;   // §2.277 背景 preload：執行期已編譯 put 的同 key 較新，不覆蓋也不動 LRU 序
+          if (insert(r.key, r, false)) stats.preloaded++;
+        }
+        rows.length = 0;
+        evict();   // 目前 app 沒載入任何條目時，也要執行後端總量上限
+        stats.preloadMs = now() - t0;
+        precompileMods();   // §2.461
+        return stats.preloaded;
+      } finally { preloading = false; }
     },
     // 等待後端寫入落盤（有界；逾時不擋結束，快取遺失只是下次 miss）
     async flush(timeoutMs = 2000) {
@@ -231,7 +259,7 @@ function createTcache(opts = {}) {
       for (const [a, g] of agg) groups[a] = { ...g };
       const legacyEntries = map.size - [...agg.values()].reduce((s, g) => s + g.entries, 0);
       if (legacyEntries > 0) groups['(legacy)'] = { entries: legacyEntries, bytes: totalBytes - [...agg.values()].reduce((s, g) => s + g.bytes, 0), lastUsed: 0 };
-      return { ...stats, entries: map.size, bytes: totalBytes, maxBytes, maxEntries, appId, groups, pending: pending.size };
+      return { ...stats, entries: map.size, bytes: totalBytes, maxBytes, maxEntries, appId, groups, pending: pending.size, modPrecompileQueue: modPreQueue.length, modPrecompileActive: modPreActive, preloading };
     },
   };
 }
@@ -271,6 +299,19 @@ function createIndexedDbBackend(opts = {}) {
   };
   return {
     loadAll: () => tx('readonly', (s) => s.getAll()),
+    // 逐條串流（cursor）：preload 只留目前 app 的條目，其他遊戲的 bytes 不必整包進 RAM
+    loadEach: async (fn) => {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const t = db.transaction('tcache', 'readonly');
+        const req = t.objectStore('tcache').openCursor();
+        req.onsuccess = () => { const cur = req.result; if (!cur) return; try { fn(cur.value); } catch (_) { /* 單條壞掉不擋其餘 */ } cur.continue(); };
+        req.onerror = () => reject(req.error);
+        t.oncomplete = () => resolve();
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error || new Error('idb abort'));
+      });
+    },
     put: (ent) => tx('readwrite', (s) => s.put(ent)),
     del: (key) => tx('readwrite', (s) => s.delete(key)),
   };

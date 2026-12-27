@@ -2199,8 +2199,9 @@ static int fx_clamp255(int v){ v>>=16; return v<0?0:v>255?255:v; }
 #ifndef RASTER_HOSTFLAG
 #define RASTER_HOSTFLAG (*(volatile DWORD*)0x00f0119c)
 #endif
-static DWORD g_rp[76]; /* 0..45 單一三角形；46..71 整批（dev_batch）；72..74 單一三角形 iw、75＝IW_MAGIC */
+static DWORD g_rp[77]; /* 0..45 單一三角形；46..71 整批（dev_batch）；72..74 單一三角形 iw、75＝IW_MAGIC；76＝TEXWRAP_MAGIC｜旗標 */
 #define IW_MAGIC 0x49415253u /* 'SRAI'：宿主看到才讀 72..74，舊轉接層沒填時 iw 當 1 */
+#define TEXWRAP_MAGIC 0x46525700u /* 76 的高 24 位元；低位元旗標：1＝WRAPU unwrap、2＝WRAPV unwrap、4＝TEXTUREPERSPECTIVE 關（仿射內插）。舊轉接層沒填時宿主當 0 */
 static int g_rsetup;   /* 1＝dev_tri_fast 只把狀態填進 g_rp，不畫 */
 /* 整批介面另設旗標：遇到不懂的舊宿主就走逐個三角形的舊路 */
 #define BATCH_MAGIC 0x42415253u
@@ -2286,7 +2287,10 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
     g_rp[6]=kind?(DWORD)t->pixels:0; g_rp[7]=kind?t->pitch:0; g_rp[8]=kind; g_rp[9]=kind?t->w:0; g_rp[10]=kind?t->h:0;
     g_rp[11]=clampu; g_rp[12]=clampv; g_rp[13]=linear; g_rp[14]=usetex; g_rp[15]=amode; g_rp[16]=blend;
     g_rp[17]=d->rs[15]!=0; g_rp[18]=d->rs[24]&255; g_rp[19]=d->rs[25]?d->rs[25]:8;
-    g_rp[42]=s->w; if(g_rsetup)return 1;
+    g_rp[42]=s->w;
+    { DWORD set=d->tss[0][11]&0xFFFF,w=set<8?d->rs[128+set]:0; /* WRAP0..7：該貼圖座標組的 unwrap 旗標 */
+      g_rp[76]=TEXWRAP_MAGIC|(w&3)|(!d->rs[4]?4:0); }
+    if(g_rsetup)return 1;
     g_rp[20]=x0; g_rp[21]=x1; g_rp[22]=y0; g_rp[23]=y1;
     for(i=0;i<3;i++){ float*f=(float*)&g_rp[24+i*6]; f[0]=q[i]->x; f[1]=q[i]->y; f[2]=q[i]->z; g_rp[24+i*6+3]=q[i]->c;
       f[4]=q[i]->tu[0]; f[5]=q[i]->tv[0]; g_rp[43+i]=q[i]->sp; ((float*)g_rp)[72+i]=sane_iw(q[i]->iw); }
@@ -2319,7 +2323,7 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
       int cr,cg,cb,ca,dr,dg,db,da,U=0,V=0,dU=0,dV=0; float z=0,dz=0;
       int hasSp=(a->sp|b->sp|c->sp)!=0,sr=0,sg=0,sb=0,dsr=0,dsg=0,dsb=0;
       float aiw=sane_iw(a->iw),biw=sane_iw(b->iw),ciw=sane_iw(c->iw);
-      int persp=!(aiw==biw&&biw==ciw)&&((kind&&(usetex||amode))||a->c!=b->c||b->c!=c->c||hasSp);
+      int persp=d->rs[4]&&!(aiw==biw&&biw==ciw)&&((kind&&(usetex||amode))||a->c!=b->c||b->c!=c->c||hasSp); /* rs[4]＝TEXTUREPERSPECTIVE，關＝仿射 */
       float den=0,dden=0,nr=0,ng=0,nb=0,na=0,dnr=0,dng=0,dnb=0,dna=0,nsr=0,nsg=0,nsb=0,dnsr=0,dnsg=0,dnsb=0,nU=0,nV=0,dnU=0,dnV=0;
       BYTE*row=s->pixels+y*s->pitch;
 #define FX_AT(va,vb,vc) (w0*(va)+w1*(vb)+w2*(vc))
@@ -2399,8 +2403,20 @@ static int dev_tri_fast(Dev*d,Surface*s,const RVtx*a,const RVtx*b,const RVtx*c,f
         if(s->bpp==16)((WORD*)row)[x]=(WORD)(((r>>3)<<11)|((g>>2)<<5)|(bl>>3));
         else ((DWORD*)row)[x]=out; } } }
   return 1; }
+/* WRAPU／WRAPV（及 WRAP0..7）是「內插走最短路徑」：0.9 與 0.1 之間跨過 1.0／0.0 接縫，
+ * 不是定址模式。逐三角形把 b、c 的座標整數平移到離 a 最近的位置（unwrap），
+ * 之後照常依 ADDRESS 定址取樣（WRAP 取小數部分、CLAMP 夾邊）。影子 quad 的 UV 跨接縫時，
+ * 沒 unwrap 會穿過貼圖中央、裂成兩團。逐層依該層用的座標組（TEXCOORDINDEX 低位）查 rs[128+組]。 */
+static float tex_unwrap(float ref,float v){ float df=ref-v;
+  if(!(df>-16.0f&&df<16.0f))return v; /* NaN／過大：原樣（規格上 wrap 時座標應在 0..1） */
+  return v+(float)tex_floor(df+0.5f); }
+static void rvtx_unwrap(Dev*d,RVtx*a,RVtx*b,RVtx*c){ int k;
+  for(k=0;k<8;k++){ DWORD set=d->tss[k][11]&0xFFFF,w=set<8?d->rs[128+set]:0;
+    if(w&1){ b->tu[k]=tex_unwrap(a->tu[k],b->tu[k]); c->tu[k]=tex_unwrap(a->tu[k],c->tu[k]); }
+    if(w&2){ b->tv[k]=tex_unwrap(a->tv[k],b->tv[k]); c->tv[k]=tex_unwrap(a->tv[k],c->tv[k]); } } }
 static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   float minx=a.x,maxx=a.x,miny=a.y,maxy=a.y,area;
+  rvtx_unwrap(d,&a,&b,&c);
   if(!a.ok||!b.ok||!c.ok)return;
   int x0,x1,y0,y1,x,y,ns;
   if(b.x<minx)minx=b.x; if(c.x<minx)minx=c.x;
@@ -2425,8 +2441,8 @@ static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
     w1=((c.x-px)*(a.y-py)-(c.y-py)*(a.x-px))/area;
     w2=1.0f-w0-w1;
     if(w0<0||w1<0||w2<0)continue;
-    { float ai=sane_iw(a.iw),bi=sane_iw(b.iw),ci=sane_iw(c.iw);
-      float inv=1.0f/(w0*ai+w1*bi+w2*ci);   /* 透視校正：attr*iw 內插後除以 iw 內插 */
+    { float ai=d->rs[4]?sane_iw(a.iw):1.0f,bi=d->rs[4]?sane_iw(b.iw):1.0f,ci=d->rs[4]?sane_iw(c.iw):1.0f;
+      float inv=1.0f/(w0*ai+w1*bi+w2*ci);   /* 透視校正：attr*iw 內插後除以 iw 內插；TEXTUREPERSPECTIVE 關時 iw 全當 1（仿射） */
 #define P_AT(VA,VB,VC) ((w0*(VA)*ai+w1*(VB)*bi+w2*(VC)*ci)*inv)
     r=(DWORD)P_AT((float)((a.c>>16)&255),(float)((b.c>>16)&255),(float)((c.c>>16)&255));
     g=(DWORD)P_AT((float)((a.c>>8)&255),(float)((b.c>>8)&255),(float)((c.c>>8)&255));
@@ -2461,6 +2477,7 @@ static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
   for(j=1;j+1<n;j++)dev_tri_raw(d,s,poly[0],poly[j],poly[j+1]); }
 static void dev_line_raw(Dev*d,Surface*s,RVtx a,RVtx b){
   gpu_sync_all();
+  rvtx_unwrap(d,&a,&b,&b); /* 線段只 unwrap b（第二次呼叫同指標、已在 0.5 內不動） */
   float dx=b.x-a.x,dy=b.y-a.y; int steps,i;
   if(!a.ok||!b.ok)return;
   float adx=dx<0?-dx:dx,ady=dy<0?-dy:dy;
@@ -2469,7 +2486,7 @@ static void dev_line_raw(Dev*d,Surface*s,RVtx a,RVtx b){
     DWORD r=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
     DWORD g=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
     DWORD bl=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
-    { float ai=sane_iw(a.iw),bi=sane_iw(b.iw),inv=1.0f/((1.0f-t)*ai+t*bi);
+    { float ai=d->rs[4]?sane_iw(a.iw):1.0f,bi=d->rs[4]?sane_iw(b.iw):1.0f,inv=1.0f/((1.0f-t)*ai+t*bi);
 #define L_AT(VA,VB) (((1.0f-t)*(VA)*ai+t*(VB)*bi)*inv)
       DWORD al=(DWORD)L_AT((float)(a.c>>24),(float)(b.c>>24));
       float tu[8],tv[8]; int k;
@@ -2820,6 +2837,9 @@ static HRESULT WINAPI Dev_GetLight(void*self,DWORD i,void*l){Dev*d=self;
   if(l&&i<16)memcpy_(l,d->lights[i],104); return DD_OK;}
 static HRESULT WINAPI Dev_SetRenderState(void*self,DWORD s,DWORD v){
   Dev*d=self; if(s<256)d->rs[s]=v; if(s==14)d->zWriteSet=1;
+  /* WRAPU(5)／WRAPV(6) 是舊式寫法，等同 WRAP0(128) 的 bit0／bit1；兩邊互相同步，後寫者贏 */
+  if(s==5||s==6){ DWORD bit=(s==5)?1:2; if(v)d->rs[128]|=bit; else d->rs[128]&=~bit; }
+  if(s==128){ d->rs[5]=v&1; d->rs[6]=(v>>1)&1; }
   return DD_OK;}
 static HRESULT WINAPI Dev_GetRenderState(void*self,DWORD s,DWORD*out){
   Dev*d=self; if(out)*out=(s<256)?d->rs[s]:0; return DD_OK;}
@@ -2882,7 +2902,19 @@ static HRESULT WINAPI Dev_GetTextureStageState(void*self,DWORD stage,
 static HRESULT WINAPI Dev_SetTextureStageState(void*self,DWORD stage,
     DWORD type,DWORD v){Dev*d=self;
   if(!stage&&type>=1&&type<=6)d->tblend=0;
-  if(stage<8&&type<32)d->tss[stage][type]=v; return DD_OK;}
+  if(stage<8&&type<32){
+    /* ADDRESS(12) 同時定 U／V（取樣優先看 13／14，只寫 12 會被舊值蓋掉） */
+    if(type==12)d->tss[stage][12]=d->tss[stage][13]=d->tss[stage][14]=v;
+    else d->tss[stage][type]=v; }
+  if(!stage){ /* 與舊式 render state 同步，GetRenderState 讀到後寫者的值 */
+    if(type==12)d->rs[3]=d->rs[44]=d->rs[45]=v;
+    else if(type==13)d->rs[44]=v;
+    else if(type==14)d->rs[45]=v;
+    else if(type==15)d->rs[43]=v;                    /* BORDERCOLOR */
+    else if(type==16)d->rs[17]=(v==2)?2:1;           /* MAGFILTER -> TEXTUREMAG */
+    else if(type==17||type==18){ DWORD mn=d->tss[0][17],mp=d->tss[0][18];
+      d->rs[18]=(mp==2)?(mn==2?6:4):(mp==1)?(mn==2?5:3):(mn==2?2:1); } } /* MIN／MIP -> TEXTUREMIN */
+  return DD_OK;}
 static HRESULT WINAPI Dev_ValidateDevice(void*self,DWORD*passes){
   (void)self; if(passes)*passes=1; return DD_OK;}
 static HRESULT WINAPI Dev_LightEnable(void*self,DWORD i,DWORD on){
@@ -2971,7 +3003,11 @@ static HRESULT WINAPI D3D_CreateDevice(void*self,const void*clsid,
   d->rs[141]=1; /* COLORVERTEX default on */
   d->rs[22]=3; /* CULLMODE 預設 D3DCULL_CCW（背向鏡頭的面不畫） */
   { int st; for(st=0;st<8;st++){ d->tss[st][2]=2; d->tss[st][3]=1;
-      d->tss[st][5]=2; d->tss[st][6]=1; } } /* TEXTURE/CURRENT */
+      d->tss[st][5]=2; d->tss[st][6]=1;
+      d->tss[st][12]=d->tss[st][13]=d->tss[st][14]=1; /* ADDRESS 預設 WRAP */
+      d->tss[st][16]=d->tss[st][17]=1; } } /* MAG／MIN 預設 POINT；TEXTURE/CURRENT 同上 */
+  d->rs[4]=1; /* TEXTUREPERSPECTIVE 預設開（IDirect3DDevice3 起）；舊式定址／過濾預設同 tss[0] */
+  d->rs[3]=d->rs[44]=d->rs[45]=1; d->rs[17]=d->rs[18]=1;
   { float*mt=(float*)d->material; int j;
     for(j=0;j<4;j++){ mt[j]=1.0f; mt[4+j]=1.0f; } }
   *out=d; return DD_OK;

@@ -101,8 +101,9 @@ static HRESULT WINAPI Vp3_Transform(void*self,DWORD n,void*data,DWORD flags,DWOR
       inter&=c; uni|=c; }
     if(p[3]>0.000001f||p[3]<-0.000001f){ iw=1.0f/p[3]; }else iw=1.0f;
     nx=p[0]*iw; ny=p[1]*iw; vp_clip_ndc(d,&nx,&ny);
-    if(!c){ out[0]=vx+(nx+1.0f)*0.5f*vw; out[1]=vy+(1.0f-ny)*0.5f*vh; out[2]=minz+p[2]*iw*(maxz-minz); out[3]=iw;
-      if((LONG)out[0]<x0)x0=(LONG)out[0]; if((LONG)out[0]>x1)x1=(LONG)out[0];
+    /* 裁切到的頂點照寫輸出（遊戲拿它算 quad 角落，留舊值會讓影子之類的貼片歪掉）；範圍矩形只算未裁切的 */
+    out[0]=vx+(nx+1.0f)*0.5f*vw; out[1]=vy+(1.0f-ny)*0.5f*vh; out[2]=minz+p[2]*iw*(maxz-minz); out[3]=iw;
+    if(!c){ if((LONG)out[0]<x0)x0=(LONG)out[0]; if((LONG)out[0]>x1)x1=(LONG)out[0];
       if((LONG)out[1]<y0)y0=(LONG)out[1]; if((LONG)out[1]>y1)y1=(LONG)out[1]; } }
   if(!clip||!n)inter=0;
   t[7]=inter; t[8]=uni;
@@ -245,6 +246,18 @@ static HRESULT WINAPI Dev3_SetRenderState(void*self,DWORD st,DWORD v){Dev*d=self
     d->tss[0][4]=2; d->tss[0][5]=2;
     if(v==4)d->tss[0][4]=4,d->tss[0][5]=2,d->tss[0][6]=0;   /* MODULATEALPHA */
     d->tblend=v; legacy_tblend_alpha(d); }
+  /* 舊式貼圖狀態映射到第 0 層，與 SetTextureStageState 後寫者贏（取樣只看 tss，
+   * 先前 TEXTUREADDRESS 等被忽略，影子 quad 跨界被當 WRAP 裂成兩團）：
+   * TEXTUREADDRESS(3)／ADDRESSU(44)／ADDRESSV(45) -> ADDRESS／U／V(12/13/14)、
+   * BORDERCOLOR(43) -> 15、TEXTUREMAG(17)／TEXTUREMIN(18) -> MAG／MIN／MIP(16/17/18)。
+   * TEXTUREPERSPECTIVE(4)、WRAPU(5)／WRAPV(6)、WRAP0..7(128..135) 由 Dev_SetRenderState 存入並同步。 */
+  if(st==3){ d->tss[0][12]=d->tss[0][13]=d->tss[0][14]=v; d->rs[44]=d->rs[45]=v; }
+  else if(st==44)d->tss[0][13]=v;
+  else if(st==45)d->tss[0][14]=v;
+  else if(st==43)d->tss[0][15]=v;
+  else if(st==17)d->tss[0][16]=(v==2||v==4||v==5||v==6)?2:1; /* D3DFILTER_* 的 LINEAR 系 -> LINEAR，其餘 POINT */
+  else if(st==18){ d->tss[0][17]=(v==2||v==5||v==6)?2:1;
+    d->tss[0][18]=(v==4||v==6)?2:(v==3||v==5)?1:0; } /* MIPLINEAR／MIPNEAREST 拆到 MIPFILTER */
   return Dev_SetRenderState(self,st,v); }
 static HRESULT WINAPI Dev3_GetLightState(void*self,DWORD st,DWORD*v){Dev*d=self;
   if(v)*v=(st<16)?d->ls[st]:0; return DD_OK;}

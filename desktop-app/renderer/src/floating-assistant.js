@@ -4842,15 +4842,27 @@ async function faRestartRun(o) {
         return { status: 'relaunched' };
     } catch (e) { return { status: 'failed', error: String((e && e.message) || e).slice(0, 200) }; }
 }
-// Wine 結束後的 relaunch 建議門檻（只建議、不自動重啟：未儲存內容不能丟）。
-// 客體 wasm 2052 MiB＋翻譯快取都在 worker 裡，結束時 terminate 釋放；頁面 JS heap
-// （performance.memory，只有 Chromium 有）若在結束數秒後仍高於門檻，多半是畫布／
-// 錄影／快取殘留或碎片，重新啟動桌面版是最可靠的釋放方式。跑過多次門檻放低。
+// Wine 結束後的記憶體釋放：客體 wasm 2052 MiB＋翻譯快取都在 worker 裡，結束時
+// terminate；但 Chromium 同一個 renderer 程序會保留已提交的頁面（實機量到關遊戲後
+// 仍 2375 MB、reload 也不降，只有換新程序才回約 200 MB），而且頁面 JS heap
+// （performance.memory）不含 worker 的 wasm，拿它判斷永遠量不到大頭。所以結束後
+// 向主行程量 renderer 程序本身的工作集／私有記憶體，仍高於門檻就自動回收
+// renderer 程序（主行程 forcefullyCrashRenderer 後 reload，見 main-ext.js）；
+// 量不到程序記憶體時退回舊的 heap 建議。還有其他 Wine 在跑時不回收。
 const FA_WINE_RELAUNCH_HEAP_MB = 1536, FA_WINE_RELAUNCH_HEAP_AFTER_RUNS_MB = 1024, FA_WINE_RELAUNCH_RUNS = 2;
+const FA_WINE_RECYCLE_MB = 900;   // 閒置 renderer 約 200-300 MB；900 以上多半是客體／快取殘留
 function faWineRelaunchAdvice(heapMB, wineRuns) {
     const h = Number(heapMB) || 0, n = Number(wineRuns) || 0;
     const thresholdMB = n >= FA_WINE_RELAUNCH_RUNS ? FA_WINE_RELAUNCH_HEAP_AFTER_RUNS_MB : FA_WINE_RELAUNCH_HEAP_MB;
     return { suggest: h >= thresholdMB, heapMB: h, wineRuns: n, thresholdMB };
+}
+// o: { wsMB, privMB, heapMB, wineRunsActive }（ws/priv 來自主行程 getAppMetrics，量不到傳 null）
+function faWineRecycleDecision(o) {
+    const active = Number(o && o.wineRunsActive) || 0;
+    const mb = Math.max(Number(o && o.wsMB) || 0, Number(o && o.privMB) || 0);
+    if (active > 0) return { recycle: false, mb, thresholdMB: FA_WINE_RECYCLE_MB, reason: 'wine-running' };
+    if (mb >= FA_WINE_RECYCLE_MB) return { recycle: true, mb, thresholdMB: FA_WINE_RECYCLE_MB, reason: 'renderer-retained' };
+    return { recycle: false, mb, thresholdMB: FA_WINE_RECYCLE_MB, reason: mb > 0 ? 'below-threshold' : 'unmeasured' };
 }
 /* RESTART-END */
 // 立即重新啟動（給橫幅與設定頁按鈕共用）。window.__faRelaunchOverride 只給評估檔注入假的 relaunch（避免評估行程真的被關掉），正式版不設定它。
@@ -163152,6 +163164,58 @@ ${sourceTool.handlerScript}
             poll() { const t = o.now(); for (const [h, s] of slots) if (o.hidden() || t - s.at > 100) send(h, s); },   // 頁面隱藏或被遮住時不會有更新：由原本的輸入計時器補畫
         };
     }
+    // Wine 編譯/轉換忙碌狀態（標題列）：worker 每 250ms 送原始計數（JIT 批次佇列、tcache 預編進度、
+    // 背景暖機佇列、累計編譯毫秒），這裡做狀態機：忙→（閒置寬限，免得批次之間閃爍）→就緒（停留數秒）→消失。
+    // 標籤更新節流 ≤4Hz；fps 階段紀錄（冷啟動編譯期 vs 暖機）留 entries 供效能分析。o 可注入 now 與門檻供測試。
+    _wineBusyStatus(o = {}) {
+        const now = o.now || (() => Date.now()), throttleMs = o.throttleMs ?? 250, readyHoldMs = o.readyHoldMs ?? 3000, idleGraceMs = o.idleGraceMs ?? 750, compileBusyMs = o.compileBusyMs ?? 50, staleMs = o.staleMs ?? 4000;
+        const t0 = now(), entries = [];
+        let phase = 'idle', last = {}, lastCompileMs = null, lastSampleAt = null, compiling = false, idleSince = null, busySince = null, readyAt = null, firstReadyMs = null, busyTotalMs = 0, peakQueue = 0, everBusy = false, lastEmitAt = -Infinity, lastLabel = null, pendingTransition = null;
+        const num = (v) => Math.max(0, Number(v) || 0);
+        const queueOf = (m) => num(m.jitQueue) + num(m.preQueue) + num(m.preActive) + num(m.warmPending);
+        const labelOf = () => {
+            if (phase === 'ready') return '就緒';
+            if (phase !== 'busy') return '';
+            const parts = [];
+            if (last.preloading) parts.push('載入快取中');
+            if (num(last.preQueue) + num(last.preActive) > 0) parts.push('預編 ' + num(last.preDone) + '/' + num(last.preTotal));
+            if (num(last.jitQueue) > 0 || compiling) parts.push('編譯中' + (num(last.jitQueue) ? ' ' + num(last.jitQueue) : ''));
+            if (num(last.warmPending) > 0) parts.push('轉換中 ' + num(last.warmPending));
+            return parts.join(' · ') || '編譯中';
+        };
+        const evaluate = (t) => {
+            const busyNow = queueOf(last) > 0 || !!last.preloading || compiling;
+            if (busyNow) {
+                idleSince = null;
+                if (phase !== 'busy') { phase = 'busy'; busySince = t; everBusy = true; pendingTransition = 'busy'; }
+            } else if (phase === 'busy') {
+                if (idleSince === null) idleSince = t;
+                if (t - idleSince >= idleGraceMs) { phase = 'ready'; readyAt = t; busyTotalMs += t - busySince; if (firstReadyMs === null) firstReadyMs = t - t0; pendingTransition = 'ready'; }
+            } else if (phase === 'ready' && t - readyAt >= readyHoldMs) { phase = 'idle'; pendingTransition = 'idle'; }
+            const label = labelOf(), emit = label !== lastLabel && t - lastEmitAt >= throttleMs;
+            const r = { emit, label, phase, busy: phase === 'busy', queue: queueOf(last), transition: emit ? pendingTransition : null, busyMs: phase === 'busy' ? t - busySince : busyTotalMs };
+            if (emit) { lastEmitAt = t; lastLabel = label; pendingTransition = null; }
+            return r;
+        };
+        return {
+            entries,
+            sample(m = {}) {
+                const t = now(), cm = num(m.compileMs);
+                compiling = lastCompileMs !== null && cm - lastCompileMs >= compileBusyMs;   // 同步 JIT 爆發沒有佇列可看，靠編譯毫秒增量
+                lastCompileMs = cm; last = m; lastSampleAt = t; peakQueue = Math.max(peakQueue, queueOf(m));
+                return evaluate(t);
+            },
+            tick() { const t = now(); compiling = false; if (lastSampleAt !== null && t - lastSampleAt > staleMs) last = {}; return evaluate(t); },   // worker 閒置後不再送（或客體阻塞等待送不出）：靠 tick 走完寬限/就緒停留，逾 staleMs 無回報視為閒置免得標籤卡住
+            label: labelOf,
+            logFps(fps) {
+                const t = now();
+                entries.push({ ms: Math.round(t - t0), fps: Math.round(num(fps)), phase: phase === 'busy' ? (firstReadyMs === null ? 'compile' : 'recompile') : (everBusy ? 'warm' : 'start'), queue: queueOf(last), compiled: num(last.compiled), compileMs: Math.round(num(last.compileMs)) });
+                if (entries.length > 3600) entries.shift();
+                return entries[entries.length - 1];
+            },
+            summary() { return { everBusy, firstReadyMs: firstReadyMs === null ? null : Math.round(firstReadyMs), busyTotalMs: Math.round(busyTotalMs + (phase === 'busy' ? now() - busySince : 0)), peakQueue, samples: entries.length }; },
+        };
+    }
     async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec, exeAbs, onProc, onOut) {
         fsStore = fsStore || await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
         const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
@@ -163239,7 +163303,7 @@ ${sourceTool.handlerScript}
         }
         const url = URL.createObjectURL(new Blob([FA_WINE_CONSOLE_SRC], { type: 'text/javascript' }));
         const outDec = new TextDecoder('utf-8'), errDec = new TextDecoder('utf-8');
-        let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null, fpsTimer = null, inputRing = null;
+        let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null, fpsTimer = null, busyTimer = null, busySample = null, inputRing = null;
         const guiRun = this._wineRunSeq = (this._wineRunSeq || 0) + 1;   // 每次執行的視窗代號不重複（hwnd 每次都一樣）
         // GUI 程式：視窗表面的更新（髒矩形）畫進 @gui 畫布（每個 Windows 視窗一個 @gui 視窗；離屏畫布累積內容，每次更新送一張 ImageBitmap 去顯示）
         const guiWins = new Map();
@@ -163502,6 +163566,23 @@ ${sourceTool.handlerScript}
                     } else if (msg.event === 'close') {
                         // 外層 × → WM_SYSCOMMAND SC_CLOSE（與 Wine 的關閉鈕相同；程式的 DefWindowProc 會 WM_CLOSE 並結束）
                         sendWineInput({ t: 'post', win: g.hwnd, msg: 0x0112, wparam: 0xF060, lparam: 0 });
+                        // 主視窗關閉保底（比照主控台視窗的 3 秒保底）：程式不理 SC_CLOSE（卡住／忙碌迴圈
+                        // 不處理訊息）時 worker 永遠活著，客體 2052 MiB 不釋放。6 秒後還沒結束就強制
+                        // 結束；期間若開了新視窗（多半是存檔確認對話框）就不強制，讓使用者先處理，
+                        // 處理完再按一次 ×。再按一次 ×（保底計時中）直接強制。
+                        if (g.hwnd === guiMainHwnd) {
+                            if (g._closeAskedAt) { if (stopRun) stopRun(); }
+                            else {
+                                g._closeAskedAt = Date.now();
+                                const winsAtAsk = guiWins.size;
+                                setTimeout(() => {
+                                    if (!worker || !stopRun) return;   // 已正常結束（finally 已 terminate）
+                                    if (guiWins.size > winsAtAsk) { g._closeAskedAt = 0; w('[wine] 程式開了新視窗（可能在等確認）；處理完再按一次 × 關閉，再按一次會強制結束。\n', true); return; }
+                                    w('[wine] 程式沒有回應關閉，強制結束以釋放記憶體。\n', true);
+                                    stopRun();
+                                }, 6000);
+                            }
+                        }
                     } else if (msg.event === 'key' && v.text) {
                         for (const c of String(v.text).replace(/\r?\n/g, '\r')) for (let i = 0; i < c.length; i++) wineText.push(c.charCodeAt(i));
                     } else if (msg.event === 'key') {
@@ -163572,17 +163653,31 @@ ${sourceTool.handlerScript}
             else if (m.action === 'stop') { await this._pyBridgeGui('audio', { cmd: 'stream_clear', id }, session); await this._pyBridgeGui('audio', { cmd: 'stream_pause', id, on: true }, session); }
         };
         try {
-            // 標題列的每秒張數：數真的送去顯示的畫面，每秒更新一次；設定隨時可開關
-            let fpsAt = performance.now(); fpsTimer = setInterval(() => {
-                const now = performance.now(), sec = (now - fpsAt) / 1000, on = !!(this.advancedSettings && this.advancedSettings.terminal && this.advancedSettings.terminal.wineShowFps); fpsAt = now;
+            // 標題列狀態：每秒張數（wineShowFps 開時）＋編譯/預編/轉換忙碌狀態（忙時一律顯示，就緒停留數秒後消失）
+            const busy = this._wineBusyStatus({ now: () => performance.now() });
+            session.wineBusyLog = { exe: exeName, startedAt: new Date().toISOString(), entries: busy.entries, summary: () => busy.summary() };
+            busySample = (m) => busy.sample(m);
+            const fpsOn = () => !!(this.advancedSettings && this.advancedSettings.terminal && this.advancedSettings.terminal.wineShowFps);
+            const titleStatus = () => {
+                const on = fpsOn(), bl = busy.label();
                 for (const g of guiWins.values()) {
-                    const n = Math.round((g.shown || 0) / sec); g.shown = 0; if (g.con || g.closed) continue;
+                    if (g.con || g.closed) continue;
                     const bar = document.querySelector('[data-window="' + g.id + '"] .gui-titlebar'); if (!bar) continue;
-                    let s = bar.querySelector('.fa-wine-fps'); if (!on) { if (s) s.remove(); continue; }
+                    let s = bar.querySelector('.fa-wine-fps');
+                    if (!on && !bl) { if (s) s.remove(); continue; }
                     if (!s) { s = document.createElement('span'); s.className = 'fa-wine-fps'; s.style.cssText = 'flex:none;margin:0 8px;font-variant-numeric:tabular-nums;opacity:.75;'; bar.insertBefore(s, bar.firstElementChild ? bar.firstElementChild.nextSibling : null); }
-                    s.textContent = n + ' FPS';
+                    const text = [on ? (g.fps || 0) + ' FPS' : '', bl].filter(Boolean).join(' · ');
+                    if (s.textContent !== text) s.textContent = text;
                 }
+            };
+            let fpsAt = performance.now(); fpsTimer = setInterval(() => {
+                const now = performance.now(), sec = (now - fpsAt) / 1000; fpsAt = now;
+                let topFps = 0;
+                for (const g of guiWins.values()) { const n = Math.round((g.shown || 0) / sec); g.shown = 0; g.fps = n; if (!g.con && !g.closed) topFps = Math.max(topFps, n); }
+                busy.logFps(topFps);   // fps 階段紀錄：session.wineBusyLog（compile/recompile/warm、佇列、累計編譯毫秒）
+                titleStatus();
             }, 1000);
+            busyTimer = setInterval(() => { const r = busy.tick(); if (!r.emit) return; titleStatus(); if (r.transition === 'ready' && r.busyMs >= 2000) w('[wine] 編譯/預編忙碌結束（約 ' + Math.round(r.busyMs / 100) / 10 + ' 秒），之後應為暖機速度\n'); }, 260);
             beatAt = Date.now(); guiInputTimer = setInterval(() => { beat(); guiGate.poll(); drainWineInput(); }, 8);
             let transferred = false;
             const runOnce = () => new Promise((resolve) => {
@@ -163600,6 +163695,7 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'mount') { const pt = mountPorts.get(m.id); if (pt) pt.onMessage(m); }
                     else if (m.type === 'state') { if (proc) proc.jobs.onMessage(m); }
                     else if (m.type === 'mount_stats') { (session.wineMountStats = session.wineMountStats || {})[m.id] = m.stats; }
+                    else if (m.type === 'busy') { if (busySample) busySample(m); }
                     else if (m.type === 'file_unsaved') this._wineKeepUnsaved(session, fsStore, filename, m.path, m.bytes, m.reason, m.again);
                     else if (m.type === 'file') { this._wineWriteBack(session, fsStore, filename, m.path, m.bytes); wrote = true; }
                     else if (m.type === 'gui_bitmap') { sawOut = true; guiGate.push(m); }
@@ -163673,7 +163769,7 @@ ${sourceTool.handlerScript}
                 await withTimeout(Promise.all(closing), 3000);
             } finally {
                 clearTimeout(hardKill); killWorker(); URL.revokeObjectURL(url);
-                if (guiInputTimer) clearInterval(guiInputTimer); if (fpsTimer) clearInterval(fpsTimer); if (timer) clearTimeout(timer); if (unreg) unreg();
+                if (guiInputTimer) clearInterval(guiInputTimer); if (fpsTimer) clearInterval(fpsTimer); if (busyTimer) clearInterval(busyTimer); if (timer) clearTimeout(timer); if (unreg) unreg();
                 guiWins.clear(); guiRects.clear(); guiPopups.clear(); guiFramed.clear(); guiCons.clear(); guiMainHwnd = null; inputRing = null; audioOpen.clear();
                 if (proc) { this._wineProcs.delete(proc.id); try { proc.jobs.end('程式已經結束'); } catch (_) { /* 已結束 */ } }
                 if (stateUi) { try { stateUi.dispose(); } catch (_) { /* 已不存在 */ } }
@@ -163682,7 +163778,26 @@ ${sourceTool.handlerScript}
                 this._wineRuns--; files = null; cdromMsg = null; for (const k of Object.keys(extraDlls)) delete extraDlls[k];
                 if (hadMounts && session.fsRouter) session.fsRouter.newEpoch();   // 終端機重新看真實資料夾
                 const runsDone = this._wineRunsDone = (this._wineRunsDone || 0) + 1;
-                setTimeout(() => { try { const a = faWineRelaunchAdvice(heapMB(), runsDone); if (a.suggest) w('[wine] 程式已結束，頁面記憶體仍有 ' + a.heapMB + ' MB（建議門檻 ' + a.thresholdMB + ' MB）；若桌面版整體仍占很多記憶體，儲存後重新啟動桌面版可釋放。\n', true); } catch (_) { /* 只是建議 */ } }, 3000);
+                // 結束後 3 秒量 renderer 程序本身（主行程 getAppMetrics）：worker 已 terminate，
+                // 但同程序保留的已提交頁面不會自己還給 OS（reload 也不降），仍高於門檻就自動
+                // 回收 renderer 程序換新程序釋放，不必使用者手動重啟。量不到（網頁版／舊主程式）
+                // 退回舊的 JS heap 建議。還有其他 Wine 在跑時不回收（faWineRecycleDecision）。
+                setTimeout(async () => {
+                    try {
+                        if (this._wineRuns > 0) return;
+                        const api = typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.app;
+                        let mem = null;
+                        if (api && typeof api.rendererMemory === 'function') { try { mem = await api.rendererMemory(); } catch (_) { mem = null; } }
+                        const d = faWineRecycleDecision({ wsMB: mem && mem.workingSetMB, privMB: mem && mem.privateMB, heapMB: heapMB(), wineRunsActive: this._wineRuns });
+                        if (d.recycle && api && typeof api.recycleRenderer === 'function') {
+                            w('[wine] 程式已結束，桌面版介面仍占約 ' + Math.round(d.mb) + ' MB，自動重新載入介面釋放記憶體（設定與已儲存內容不受影響）。\n');
+                            await api.recycleRenderer();
+                            return;
+                        }
+                        const a = faWineRelaunchAdvice(heapMB(), runsDone);
+                        if (a.suggest) w('[wine] 程式已結束，頁面記憶體仍有 ' + a.heapMB + ' MB（建議門檻 ' + a.thresholdMB + ' MB）；若桌面版整體仍占很多記憶體，儲存後重新啟動桌面版可釋放。\n', true);
+                    } catch (_) { /* 釋放檢查失敗不影響已結束的程式 */ }
+                }, 3000);
             }
         }
     }

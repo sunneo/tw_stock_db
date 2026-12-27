@@ -150,7 +150,13 @@ __attribute__((export_name("tri"))) int tri(const int*P,int x0,int x1,int y0,int
     double bx,double by,double bz,u32 bc,double bu,double bv,u32 bs,
     double cx,double cy,double cz,u32 cc,double cu,double cv,u32 cs,double aiw,double biw,double ciw){
   if(!(aiw>0&&aiw<1e30))aiw=1; if(!(biw>0&&biw<1e30))biw=1; if(!(ciw>0&&ciw<1e30))ciw=1;
-  int persp=!(aiw==biw&&biw==ciw);
+  /* P[76]＝TEXWRAP_MAGIC｜旗標（同 raster_host.js）：1 WRAPU unwrap、2 WRAPV unwrap、4 仿射 */
+  const int tflags=((P[76]>>8)==0x465257)?(P[76]&7):0;
+  if(tflags&1){ double df; df=au-bu; if(df>-16&&df<16)bu+=(int)(df+0.5)-(df+0.5<0&&df+0.5!=(int)(df+0.5)?1:0);
+                 df=au-cu; if(df>-16&&df<16)cu+=(int)(df+0.5)-(df+0.5<0&&df+0.5!=(int)(df+0.5)?1:0); }
+  if(tflags&2){ double df; df=av-bv; if(df>-16&&df<16)bv+=(int)(df+0.5)-(df+0.5<0&&df+0.5!=(int)(df+0.5)?1:0);
+                 df=av-cv; if(df>-16&&df<16)cv+=(int)(df+0.5)-(df+0.5<0&&df+0.5!=(int)(df+0.5)?1:0); }
+  int persp=!(tflags&4)&&!(aiw==biw&&biw==ciw);
   const double area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax); int y,n=0;
   if(area==0)return 0;
   const double B0=(by-cy)/area,B1=(cy-ay)/area,B2=-B0-B1;

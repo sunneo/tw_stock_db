@@ -30,6 +30,7 @@ function createModWarm(o = {}) {
       seen.add(mod); stats.sent++; stats.bytes += bytes; return ++sent;
     },
     ready: (ticket) => me.dead || (ticket !== 0 && (ticket < 0 || (ctl ? Atomics.load(ctl, 0) : acked) >= ticket)),
+    pending: () => me.dead ? 0 : Math.max(0, sent - (ctl ? Atomics.load(ctl, 0) : acked)),   // 標題列忙碌狀態：背景暖機還排幾個
     done(ms, late) { stats.waits++; stats.waitMs += ms; if (ms > stats.maxWaitMs) stats.maxWaitMs = ms; if (late) stats.timeouts++; },
     close() { me.dead = true; try { w.terminate(); } catch (_) { } if (url) URL.revokeObjectURL(url); },
   };
