@@ -135,9 +135,11 @@
     var slap = phase === 'gendo-slap';
     return (slap ? clockSvg('clock-slap') : '')
       + '<g><path d="M58 300 Q66 238 96 224 L122 252 L148 224 Q178 238 186 300 Z" fill="#1c2733"/>' // 深色西裝壓暗
-      + '<ellipse cx="96" cy="196" rx="27" ry="17" fill="#f2c9a0" transform="rotate(-24 96 196)"/>' // 左手
-      + '<ellipse cx="148" cy="196" rx="27" ry="17" fill="#eebd92" transform="rotate(24 148 196)"/>' // 右手交握頂著
-      + '<path d="M84 188 q38 -14 76 0" stroke="#d99e6a" stroke-width="4" fill="none"/></g>';
+      + '<path d="M52 300 Q64 252 104 238" stroke="#1c2733" stroke-width="26" fill="none" stroke-linecap="round"/>' // 左前臂
+      + '<path d="M193 300 Q181 252 141 238" stroke="#24313f" stroke-width="26" fill="none" stroke-linecap="round"/>' // 右前臂
+      + '<ellipse cx="106" cy="234" rx="26" ry="16" fill="#f2c9a0" transform="rotate(-18 106 234)"/>' // 左手:嘴前下方交握,不貼下巴
+      + '<ellipse cx="139" cy="234" rx="26" ry="16" fill="#eebd92" transform="rotate(18 139 234)"/>' // 右手交疊
+      + '<path d="M98 222 q3 12 0 24 M112 220 q3 14 0 28 M126 220 q3 14 0 28 M140 222 q3 12 0 24" stroke="#c98d54" stroke-width="3.5" fill="none" stroke-linecap="round"/></g>'; // 交疊手指
   }
   // SVG avatar:一張向量圖組多種表情;mouth 0..1 控制嘴型(TTS 同步),blink 眨眼
   function avatarSvg(expression, mouth, blink, waitPhase, character) { // waitPhase: hourglass/flip/hide、clock/clock-slap、gendo/gendo-slap;character: anchor/handsome/teacher
@@ -155,7 +157,7 @@
       : fresh ? '<path d="M46 210 Q36 40 122 30 Q208 40 198 210 L172 210 Q184 90 122 58 Q60 90 72 210Z" fill="#5b3a29"/>' // 清新主播:長髮
       : trinity ? '<path d="M52 96 Q54 28 122 26 Q190 28 192 96 Q170 46 122 46 Q74 46 52 96Z" fill="#111"/>' // Trinity:油頭貼髮
       : hotblood ? '<path d="M52 92 L62 30 L92 62 L112 14 L132 58 L162 20 L172 66 L196 44 L192 96 Q150 52 122 54 Q80 52 52 92Z" fill="#e65100"/>' // 熱血:尖髮
-      : english ? '<circle cx="122" cy="26" r="20" fill="#333"/><path d="M54 98 Q56 36 122 34 Q188 36 190 98 Q168 54 122 54 Q76 54 54 98Z" fill="#333"/>' // 英語老師:髮髻
+      : english ? '<path d="M44 218 Q30 160 48 128 Q34 96 50 70 Q58 28 122 26 Q186 28 194 70 Q210 96 196 128 Q214 160 200 218 Q182 196 186 160 Q172 196 176 128 Q184 66 122 54 Q60 66 68 128 Q72 196 58 160 Q62 196 44 218Z" fill="#f2c94c"/>' // 英語老師:金髮美女波浪捲髮
       : kororo ? '<path d="M48 150 Q40 34 122 30 Q204 34 196 150 L168 150 Q178 70 122 56 Q66 70 76 150Z" fill="#f48fb1"/>' // Kororo:粉色鮑伯
       : teacher ? '<path d="M52 96 Q56 44 92 34 M192 96 Q188 44 152 34" stroke="#888" stroke-width="7" fill="none" stroke-linecap="round"/>' // 禿頭:兩側稀疏
       : handsome ? '<path d="M48 112 Q40 22 128 20 Q202 24 196 104 Q188 48 140 52 Q74 44 60 92 Q52 116 48 112Z" fill="#1a1a22"/>' // 帥哥:俐落側分
@@ -165,12 +167,15 @@
       + '<rect x="62" y="86" width="52" height="36" rx="7"/><rect x="131" y="86" width="52" height="36" rx="7"/><line x1="114" y1="98" x2="131" y2="98"/></g>'
       + (glow ? '<path d="M66 118 L112 90 M135 118 L181 90" stroke="#fff" stroke-width="5" opacity="0.9"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.2s" repeatCount="indefinite"/></path>' : '') : '';
     var browTwitch = teacher && (awkward || gendo) ? '<animateTransform attributeName="transform" type="translate" values="0 0;0 -3;0 0;0 -2;0 0" dur="0.55s" repeatCount="indefinite"/>' : '';
+    var browSvg = hotblood // 熱血:粗長上揚火焰眉(頭帶下方,眉尾上挑如火舌)
+      ? '<path d="M56 96 Q78 76 112 84 L100 72 Q72 70 60 84 Q54 90 56 96Z" fill="#bf360c"/><path d="M189 96 Q167 76 133 84 L145 72 Q173 70 185 84 Q191 90 189 96Z" fill="#bf360c"/>'
+      : '<path d="' + brow + '" stroke="#333" stroke-width="5" fill="none" stroke-linecap="round"/>';
     return '<svg viewBox="0 0 245 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="主播">'
       + '<path d="M35 300 Q45 215 122 208 Q200 215 210 300 Z" fill="' + suit + '"/>' // 西裝
       + '<path d="M105 212 L122 252 L140 212 L132 208 L122 224 L113 208 Z" fill="#fff"/><path d="M118 224 h9 l-2 34 h-5 Z" fill="#c0392b"/>' // 襯衫領帶
       + '<ellipse cx="122" cy="118" rx="72" ry="82" fill="#f2c9a0"/>'
       + hair
-      + '<g>' + browTwitch + '<path d="' + brow + '" stroke="#333" stroke-width="5" fill="none" stroke-linecap="round"/></g>'
+      + '<g>' + browTwitch + browSvg + '</g>'
       + (blink ? '<path d="' + eye + '" stroke="#222" stroke-width="4" fill="none" stroke-linecap="round"/>'
         : awkward ? '<circle cx="96" cy="100" r="7" fill="#222"/><circle cx="165" cy="100" r="7" fill="#222"/>' // 不知所措:眼神往旁邊飄
         : '<circle cx="88" cy="104" r="7" fill="#222"/><circle cx="157" cy="104" r="7" fill="#222"/>')

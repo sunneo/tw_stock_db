@@ -22,6 +22,8 @@ assert.strictEqual(L.parseRequest('用沙漏等待').waitTemplate, 'hourglass');
 assert.strictEqual(L.pickWaitTemplate(() => 0).id, 'hourglass');
 assert.strictEqual(L.pickWaitTemplate(() => 0.99, 'hourglass').id, 'gendo-pose'); // 避開上一個
 for (let i = 0; i < 50; i++) assert.notStrictEqual(L.pickWaitTemplate(Math.random, 'clock-countdown').id, 'clock-countdown');
-assert.ok(L.avatarSvg('thinking', 0, false, 'gendo', 'teacher').includes('rotate(-24')); // 雙手交握
+assert.ok(L.avatarSvg('thinking', 0, false, 'gendo', 'teacher').includes('rotate(-18')); // 雙手交握
 assert.ok(L.avatarSvg('rate-limited', 0, false, 'gendo-slap', 'teacher').includes('再等一下')); // 拍按鈕
 assert.ok(L.avatarSvg('thinking', 0, false, 'clock', 'handsome').includes('animateTransform'));
+assert.ok(L.avatarSvg('serious',0,false,null,'hotblood').includes('#bf360c')); // 火焰眉
+assert.ok(L.avatarSvg('smile',0,false,null,'english').includes('#f2c94c')); // 金髮波浪
