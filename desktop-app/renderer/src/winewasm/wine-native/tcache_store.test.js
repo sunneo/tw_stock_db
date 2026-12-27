@@ -327,7 +327,7 @@ test('metadata preload：只 fetch 選中熱條目、冷條目淘汰、其他 ap
     put: async () => { throw new Error('應走批次 putMany'); },
     del: async () => { throw new Error('應走批次 delMany'); },
   };
-  const tc = createTcache({ version: 2, appId: 'game.exe', programBytes: 100, backend: be, backgroundDelayMs: 0 });
+  const tc = createTcache({ version: 2, appId: 'game.exe', programBytes: 50, backend: be, backgroundDelayMs: 0 });
   const n = await tc.preload();
   await tc.flush();
   assert.strictEqual(n, 2, '只載預算內熱條目');
