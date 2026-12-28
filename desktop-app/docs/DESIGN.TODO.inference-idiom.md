@@ -217,3 +217,46 @@ dequant 計算、norm/attention 等小 op 的 dispatch 與不可平行段——
 
 下一步（里程碑 5）：連續 pattern 預測可行性——early-exit/speculative/trace cache 先設計
 guard+fallback 與 differential，再小步量測（注意小機器 speculative 曾實測反而慢，per-machine 判定）。
+
+## 連續 pattern 預測可行性（2026-12-29，排程里程碑 5）
+
+量測對象是 llama.cpp 內建 ngram speculative（trace cache 的現成形狀：draft 幾乎免費、
+target 一次 batch 驗證多 token，guard=target 本人、fallback=逐 token generic）。
+IQ4_XS、t4、mask 0x55、poll100、fa on、greedy、n=192、ignore-eos，三種 prompt
+（repetitive=build log 續寫／prose=蒸汽機 essay／code=BST 實作），每組交錯兩輪，
+load1 2.5–6.2；腳本 `pattern_ab.py`/`pattern_ab2.py`、結果 `results/pattern_ab.jsonl`
+（66 列，量測工作區）。下表為相對同組 none 的 ms/token 變化：
+
+| config | repetitive | prose | code |
+|---|---:|---:|---:|
+| none（基準） | 10.99 ms/token | 10.47 | 10.45 |
+| ngram-simple 預設 | +9.9% | +0.6% | +0.4% |
+| ngram-mod | +1.7% | −0.2% | +0.1% |
+| ngram-cache | −19.7% | +7.5% | +20.0% |
+| ngram-simple n2 m16 | −24.3% | +35.2% | +77.5% |
+| ngram-simple n2 m16 min-hits3 | −22.6% | +40.1% | +72.1% |
+| ngram-simple n3 m12 min-hits2 | **−31.8%**（7.46 ms/token，約 134 tok/s） | +2.0% | +15.2% |
+| ngram-simple n4 m16 | −13.5% | −0.2% | +15.4% |
+
+判讀：
+
+- **有戲，但只在重複型 workload**：build log 續寫這類連續 pattern 強的生成，
+  n3m12-h2 砍掉約三分之一秒/token；這正是 trace cache／idiom 專門化的形狀，
+  且 draft 免費、驗證即 guard，不改模型。
+- **無 guard 必倒退**：n=2 在 prose/code 假 draft 氾濫，驗證成本反噬
+  （+35%/+78%），min-hits 擋不住（自然文本 2-gram 本來就常重複）。
+  n≥3 prose 近中性（+2% 內）但 code 仍 +15% 以上——靜態參數選不出全域安全點，
+  guard 必須是**線上 acceptance 記帳**：observe 層追蹤 draft 接受率 EMA，
+  高接受率才 promote 開啟、低於門檻 demote 關閉（接里程碑 4 的 tier 機制），
+  或由任務型別提示（log 續寫／結構化重複）預先開啟。profile 預設維持關。
+- ngram-mod／預設 simple 全域中性但重複型也無收益（lookup 太嚴），不採用。
+- differential：repetitive/code 下 ngram-simple 輸出 hash 與 none 完全相同；
+  prose 下部分 config hash 不同（batch 驗證的浮點路徑差異翻轉近 tie 的 argmax）——
+  驗收 guard 要用 tolerance／任務分，不能要求 bit-identical（與骨架 differential 設計一致）。
+- early-exit：llama-cli 表面沒有 layer-logit 出口，要模型手術＋訓練才有，
+  優先序低於 LoRA eval gate；draft-model speculative 無更小同 vocab draft
+  （Q2_K 同尺寸 draft 成本高、未量測），免費 ngram draft 先行。
+
+下一步（里程碑 6）：LoRA eval gate 準備——held-out 題目與 baseline 分數，
+用里程碑 1 的 7 題全 quant 全錯弱點清單起頭，未過 gate 不訓練。
+pattern guard 的 acceptance 記帳接線排在 gate 之後（observe tier 已備）。
