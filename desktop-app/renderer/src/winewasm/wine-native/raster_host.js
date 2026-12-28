@@ -344,14 +344,17 @@ function collect(buffer, base, paramPtr, single) {
     const nv = d.nt * 3;
     if (nv > xcap) { xcap = nv * 2; xvx = new Float32Array(xcap * 6); xvc = new Uint32Array(xcap); xvs = new Uint32Array(xcap); xti = new Uint32Array(xcap); }
     const vx = xvx, vc = xvc, vs = xvs, ti = xti;
+    /* 手抄 6 個浮點，不用 subarray+set：每頂點少一個 view 物件（500 批×24 頂點時這是 collect 的大項） */
+    const svx = d.vx, svc = d.vc, svs = d.vs, sti = d.ti, fl = g_texflags;
     for (let t = 0; t < d.nt; t++) {
-      const a = d.ti[t * 3] * 6, au = d.vx[a + 3], av = d.vx[a + 4];
+      const a = sti[t * 3] * 6, au = svx[a + 3], av = svx[a + 4];
       for (let k = 0; k < 3; k++) {
-        const s = d.ti[t * 3 + k], o = (t * 3 + k) * 6;
-        vx.set(d.vx.subarray(s * 6, s * 6 + 6), o); vc[t * 3 + k] = d.vc[s]; vs[t * 3 + k] = d.vs[s]; ti[t * 3 + k] = t * 3 + k;
-        if (g_texflags & 1) vx[o + 3] = unwrap1(au, vx[o + 3]);
-        if (g_texflags & 2) vx[o + 4] = unwrap1(av, vx[o + 4]);
-        if (g_texflags & 4) vx[o + 5] = 1;
+        const s = sti[t * 3 + k], so = s * 6, o = (t * 3 + k) * 6;
+        vx[o] = svx[so]; vx[o + 1] = svx[so + 1]; vx[o + 2] = svx[so + 2];
+        vx[o + 3] = fl & 1 ? unwrap1(au, svx[so + 3]) : svx[so + 3];
+        vx[o + 4] = fl & 2 ? unwrap1(av, svx[so + 4]) : svx[so + 4];
+        vx[o + 5] = fl & 4 ? 1 : svx[so + 5];
+        vc[t * 3 + k] = svc[s]; vs[t * 3 + k] = svs[s]; ti[t * 3 + k] = t * 3 + k;
       }
     }
     return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs, bbox: d.bbox };

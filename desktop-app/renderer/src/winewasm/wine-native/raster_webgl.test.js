@@ -184,6 +184,10 @@ for (const fast of [{ spec: true, zpos: true, hwtex: true }, { spec: false, zpos
   assert.strictEqual(calls.filter((c) => c[0] === 'bufferData').length, 0, '純 blit 不上傳頂點緩衝');
   assert(calls.length / 100 < 4, '每顆 blit GL 呼叫 ' + (calls.length / 100));
   assert(r.stats.blitStateSkips > 0, 'blit 狀態快取有命中');
+  assert(r.stats.blitPairHits >= 99, 'blit 表面對快取有命中 ' + r.stats.blitPairHits);
+  r.discard(FB2, 1600 * 600); blit(3); r.submit();   // 目的表面被丟棄後 pair 快取失效、重建不拿舊表面
+  blit(4); r.submit();
+  assert(r.stats.blitPairHits >= 100, 'discard 後 pair 快取重建 ' + r.stats.blitPairHits);
   console.log('raster_webgl blit batch OK 每顆 GL 呼叫', (calls.length / 100).toFixed(2));
 }
 

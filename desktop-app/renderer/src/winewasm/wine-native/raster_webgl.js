@@ -384,6 +384,13 @@ function createRenderer(opts) {
     return s;
   }
   const union = (r, x0, y0, x1, y1) => r ? [Math.min(r[0], x0), Math.min(r[1], y0), Math.max(r[2], x1), Math.max(r[3], y1)] : [x0, y0, x1, y1];
+  /* 已包含就不配新陣列：每批 draw/blit 都 union 一次，範圍多半早已涵蓋整張畫面 */
+  const unionInto = (s, x0, y0, x1, y1) => { const r = s.gpu;
+    if (!r) s.gpu = [x0, y0, x1, y1];
+    else if (x0 < r[0] || y0 < r[1] || x1 > r[2] || y1 > r[3]) s.gpu = union(r, x0, y0, x1, y1); };
+  /* 客體記憶體 view 快取：每批 new Uint8Array(buffer, base) 是純配置，buffer/base 沒變就重用 */
+  let memBuf = null, memBase = -1, memView = null;
+  const memOf = (buffer, base) => { if (buffer !== memBuf || base !== memBase) { memBuf = buffer; memBase = base; memView = new Uint8Array(buffer, base); } return memView; };
 
   function uploadColor(s, mem) {
     if (exp.noUpload) return;
@@ -552,6 +559,7 @@ function createRenderer(opts) {
     if (s.packTex) gl.deleteRenderbuffer(s.packTex);
     map.delete(k); if (lastColor === s) lastColor = null;
     if (lastColorSurf === s) lastColorSurf = null; if (lastDepthSurf === s) lastDepthSurf = null;
+    if (lastBlitPair && (lastBlitPair.a === s || lastBlitPair.b === s)) lastBlitPair = null;
     for (const [fk, f] of fbos) if (f.c === s || f.z === s) { gl.deleteFramebuffer(f.fbo); fbos.delete(fk); }
   }
   /* 客體要釋放或搬走這段記憶體：丟掉顯示卡上的副本，不讀回（寫回已釋放的記憶體會弄壞別人） */
@@ -562,6 +570,9 @@ function createRenderer(opts) {
   /* exact＝呼叫端給的是表面真正的高度（清除／搬移／呈現）：快取高度不同就是切解析度前的舊表面，
    * 不可冒充，否則讀回與上傳會碰到新緩衝之外的記憶體。繪圖給的可能是外框高度，才允許較大的快取。 */
   let lastColorSurf = null, lastDepthSurf = null;
+  /* blit 來源/目的表面對快取：交替呼叫 colorSurface 讓 lastColorSurf 每顆都落空、組 3 次字串鍵查 Map；
+   * 同一對表面連續 blit（2D UI 常態）直接命中。表面被 drop（evict/discard/loadState）時失效。 */
+  let lastBlitPair = null;
   function colorSurface(buffer, base, addr, w, h, pitch, bpp, exact) {
     if (lastColorSurf && lastColorSurf.addr === addr && lastColorSurf.w === w && lastColorSurf.rowBytes === pitch && lastColorSurf.bpp === bpp
       && (exact ? lastColorSurf.h === h : lastColorSurf.h >= h)) return lastColorSurf;
@@ -700,7 +711,7 @@ function createRenderer(opts) {
     if ((bpp !== 16 && bpp !== 32) || pitch <= 0 || (pitch & 3) || pitch < sw * (bpp >>> 3) || sw <= 0 || sw > maxTex || h <= 0 || h > maxTex
       || !fits(buffer, base, fb, pitch * h) || (zp && !fits(buffer, base, zp, sw * 4 * h))
       || (kind && (tw <= 0 || th <= 0 || tw > maxTex || th > maxTex || (p[7] & 3) || p[7] < tw * (kind === 4 ? 4 : 2) || !fits(buffer, base, p[6] >>> 0, p[7] * th)))) { stats.rejected++; return null; }
-    const mem = new Uint8Array(buffer, base);
+    const mem = memOf(buffer, base);
     let t0 = now();
     const c = colorSurface(buffer, base, fb, sw, h, pitch, bpp);
     const z = zp ? depthSurface(buffer, base, zp, sw, c.h) : null;
@@ -737,8 +748,8 @@ function createRenderer(opts) {
     copyVerts(vf, vu, pv * 8, d); copyIndex(idata, pi, d.ti, d.nt * 3, pv);
     pv += d.nv; pi += d.nt * 3; seg.count += d.nt * 3;
     const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
-    c.gpu = union(c.gpu, cx0, cy0, cx1, cy1);
-    if (z && zwr) z.gpu = union(z.gpu, cx0, cy0, cx1, cy1);
+    unionInto(c, cx0, cy0, cx1, cy1);
+    if (z && zwr) unionInto(z, cx0, cy0, cx1, cy1);
     stats.draws++; stats.tris += d.nt; stats.drawMs += now() - t0;
     if (mode === 'each' || api.strict) { readColor(c, buffer, base); if (z) readDepth(z, buffer, base); }
     return true;
@@ -802,18 +813,26 @@ function createRenderer(opts) {
     if (sw > 4096 || dw > 4096 || sh > 4096 || dh > 4096 || (key >= 0 && key > (bpp === 16 ? 0xffff : 0xffffff))) return false;
     for (const t of [s, d]) if (t.pitch <= 0 || (t.pitch & 3) || t.pitch < t.w * (bpp >>> 3) || t.w > maxTex || t.h > maxTex) return false;
     if (!fits(buffer, base, s.addr, s.pitch * s.h) || !fits(buffer, base, d.addr, d.pitch * d.h)) return false;
-    const dk = colorSurface(buffer, base, d.addr, d.w, d.h, d.pitch, bpp, true); // v862 dst not resident: create, never silently drop ring blit
-    const mem = new Uint8Array(buffer, base);
-    const a = colorSurface(buffer, base, s.addr, s.w, s.h, s.pitch, bpp, true);
-    const b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);
-    if (!b) return false;   // 來源與目的記憶體重疊，目的地剛被讀回丟棄
+    const mem = memOf(buffer, base);
+    let a, b;
+    const bp = lastBlitPair;
+    if (bp && bp.bpp === bpp && bp.sa === s.addr && bp.sw === s.w && bp.sh === s.h && bp.sp === s.pitch
+      && bp.da === d.addr && bp.dw === d.w && bp.dh === d.h && bp.dp === d.pitch) {
+      a = bp.a; b = bp.b; stats.blitPairHits = (stats.blitPairHits || 0) + 1;
+    } else {
+      colorSurface(buffer, base, d.addr, d.w, d.h, d.pitch, bpp, true); // v862 dst not resident: create, never silently drop ring blit
+      a = colorSurface(buffer, base, s.addr, s.w, s.h, s.pitch, bpp, true);
+      b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);
+      if (!b) { lastBlitPair = null; return false; }   // 來源與目的記憶體重疊，目的地剛被讀回丟棄
+      lastBlitPair = { bpp, sa: s.addr, sw: s.w, sh: s.h, sp: s.pitch, da: d.addr, dw: d.w, dh: d.h, dp: d.pitch, a, b };
+    }
     if (!a.gpu) a.stale = true;   // 純客體內容的來源：每次比對影子，客體直接寫的像素不會漏
     /* 上傳若發現客體改過列，uploadColor 內部會先 submit() 把先前佇列依序送出才覆寫表面，
      * 之後這顆 blit 只入列、不沖 segment；下一次 submit（present/flush/讀寫路徑）依序執行。 */
     uploadColor(a, mem); uploadColor(b, mem);
     if (segs.length >= 1024) submit();
     segs.push({ bl: true, fbo: b.fbo, tex: a.tex, bw: b.w, bh: b.h, sx, sy, sw, sh, dx, dy, dw, dh, key, bpp });
-    b.gpu = union(b.gpu, dx, dy, dx + dw, dy + dh); lastColor = b;
+    unionInto(b, dx, dy, dx + dw, dy + dh); lastColor = b;
     stats.blits = (stats.blits || 0) + 1; stats.queuedBlits = (stats.queuedBlits || 0) + 1; return true;
   }
   /** 文字（SRAT）：目的地要已經在顯示卡上。混色要讀目的地，先把那一塊複製到另一張貼圖。 */
