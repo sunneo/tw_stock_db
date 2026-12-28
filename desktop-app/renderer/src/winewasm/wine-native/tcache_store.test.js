@@ -429,6 +429,18 @@ test('IndexedDB 分段 cursor：loadEachChunked 只掃現行版、cleanupStale �
   } finally { delete global.IDBKeyRange; }
 });
 
+test('rePuts：evict 後同 key 再 put 計重編，新 key 不計', async () => {
+  const tc = createTcache({ version: 1, maxBytes: 100 });
+  tc.put('tc1-a', ent(40)); tc.put('tc1-b', ent(40)); tc.put('tc1-c', ent(40));   // 淘汰 a
+  assert.strictEqual(tc.stats().evicted, 1);
+  assert.strictEqual(tc.stats().rePuts, 0);
+  tc.put('tc1-a', ent(40));   // 重編 put 回（淘汰 b）
+  assert.strictEqual(tc.stats().rePuts, 1);
+  assert.strictEqual(tc.busyStats().tcRePuts, 1);
+  tc.put('tc1-z', ent(10));   // 新 key 不計 rePuts
+  assert.strictEqual(tc.stats().rePuts, 1);
+});
+
 (async () => {
   for (const [name, fn] of tests) { await fn(); passed++; console.log('ok -', name); }
   console.log(`tcache_store.test: ${passed} passed`);

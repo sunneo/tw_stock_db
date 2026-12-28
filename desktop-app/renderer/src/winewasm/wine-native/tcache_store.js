@@ -49,6 +49,8 @@ function createTcache(opts = {}) {
   const now = opts.now || (() => Date.now());
   const yieldFn = opts.yieldFn || (() => new Promise((r) => setTimeout(r, 0)));
   const backgroundDelayMs = opts.backgroundDelayMs == null ? 10 : opts.backgroundDelayMs;
+  const evictedKeys = new Set();   // v877 量測：evict 後同 key 再 put 計 rePuts（重編率）；有界 maxEntries，FIFO 丟最舊
+  const noteEvicted = (k) => { evictedKeys.add(k); if (evictedKeys.size > maxEntries) evictedKeys.delete(evictedKeys.values().next().value); };
   const map = new Map();   // key -> {bytes, escRecs, reexec, lastUsed, app}；插入序＝LRU 序（舊→新）
   let totalBytes = 0;
   const agg = new Map();   // §2.300 app -> {entries, bytes, lastUsed} 增量聚合（evict 不掃全表；lastUsed 只增不減，刪條目後偏新＝保守保留）
@@ -69,7 +71,7 @@ function createTcache(opts = {}) {
   const coldAdd = (key, bytes, lastUsed) => { const o = coldMeta.get(key); if (o) coldBytes -= o.bytes; coldMeta.set(key, { bytes, lastUsed: lastUsed || 0 }); coldBytes += bytes; };
   const coldRemove = (key) => { const o = coldMeta.get(key); if (o) { coldBytes -= o.bytes; coldMeta.delete(key); } };
   const pending = new Set();
-  const stats = { preloaded: 0, preloadMs: 0, puts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0,
+  const stats = { preloaded: 0, preloadMs: 0, puts: 0, rePuts: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0,
     // 總量有界量測：分母 programBytes/budgetBytes，分子為各階段實際量。
     programBytes, budgetBytes, preloadScannedEntries: 0, preloadScannedBytes: 0, preloadMaterializedBytes: 0,
     preloadStaleEntries: 0, preloadStaleBytes: 0, preloadOtherEntries: 0, preloadOtherBytes: 0,
@@ -132,7 +134,7 @@ function createTcache(opts = {}) {
     totalBytes -= map.get(k).bytes.length;
     stats.evictedBytes += map.get(k).bytes.length;
     map.delete(k);
-    stats.evicted++;
+    stats.evicted++; noteEvicted(k);
     backendDel(k);
   }
   function evict() {
@@ -158,7 +160,7 @@ function createTcache(opts = {}) {
           if (value < victimValue) { victimValue = value; victim = app; }
         }
         for (const k of [...map.keys()]) if (map.get(k).app === victim) evictOne(k);
-        for (const [k, o] of [...otherMeta]) if (o.app === victim) { stats.evicted++; stats.evictedBytes += o.bytes; otherRemove(k); backendDel(k); }
+        for (const [k, o] of [...otherMeta]) if (o.app === victim) { stats.evicted++; stats.evictedBytes += o.bytes; noteEvicted(k); otherRemove(k); backendDel(k); }
         stats.evictedGroups++;
         continue;
       }
@@ -168,7 +170,7 @@ function createTcache(opts = {}) {
         let coldKey = null, coldT = Infinity;
         for (const [k, o] of coldMeta) if (o.lastUsed < coldT) { coldT = o.lastUsed; coldKey = k; }
         const o = coldMeta.get(coldKey);
-        stats.evicted++; stats.evictedBytes += o.bytes; coldRemove(coldKey); backendDel(coldKey);
+        stats.evicted++; stats.evictedBytes += o.bytes; noteEvicted(coldKey); coldRemove(coldKey); backendDel(coldKey);
         continue;
       }
       // 只剩目前 app／legacy 無標籤：逐條 LRU（Map 插入序最舊）
@@ -346,14 +348,14 @@ function createTcache(opts = {}) {
       else if (ent.app) { const g = agg.get(ent.app); if (g && ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; }
       return ent;
     },
-    put(key, ent) { stats.puts++; insert(key, ent, true, true); },
+    put(key, ent) { stats.puts++; if (evictedKeys.delete(key)) stats.rePuts++; insert(key, ent, true, true); },   // rePuts＝曾被淘汰又重編 put 回來
     precompileMods,   // §2.461 手動觸發背景預編（preload/import 已自動觸發）
     // 標題列忙碌狀態（worker 每 250ms 讀，須便宜：不建 groups）。
     // preLoadedBytes/preTotalBytes＝已載/程式總量預算（進度分母，分子不超分母）。
     busyStats() { return { preQueue: modPreQueue.length, preActive: modPreActive, preDone: stats.modPrecompiled, preTotal: stats.modPrecompileQueued, preloading,
       preRemain: stats.preloadRemainingEntries, preRemainBytes: stats.preloadRemainingBytes, preSelected: stats.preloadSelectedEntries, preDropped: stats.preloadDroppedEntries,
-      preScanned: Math.max(stats.preloadOwnScannedEntries, stats.preloadOwnScanSeenEntries),   // 標籤只計本程式（appId/無標籤），其他程式條目不串台 preCandidate: stats.preloadCandidateEntries,
-      tcEntries: map.size, tcBytes: totalBytes, tcPuts: stats.puts, tcPreloaded: stats.preloaded, tcEvicted: stats.evicted,
+      preScanned: Math.max(stats.preloadOwnScannedEntries, stats.preloadOwnScanSeenEntries), preCandidate: stats.preloadCandidateEntries,   // v877 修：原 preCandidate 被行尾註解吞掉，busyStats 缺欄位（busy_status.test 既有紅）   // 標籤只計本程式（appId/無標籤），其他程式條目不串台 preCandidate: stats.preloadCandidateEntries,
+      tcEntries: map.size, tcBytes: totalBytes, tcPuts: stats.puts, tcRePuts: stats.rePuts, tcPreloaded: stats.preloaded, tcEvicted: stats.evicted,
       preLoadedBytes: Math.min(totalBytes, budgetBytes), preTotalBytes: budgetBytes,
       preCandidateBytes: stats.preloadCandidateBytes, programBytes }; },
     get preloadBackground() { return preloadBackground; },

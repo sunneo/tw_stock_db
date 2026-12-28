@@ -233,9 +233,9 @@ async function runConsole(msg, post) {
   /* 停頓量測（env WINE_STALL_LOG=毫秒門檻，1＝1000；預設關）：兩次畫面呈現相隔超過門檻時，印出這段時間裡
    * 掛載讀檔（等主執行緒回覆）、C 槽與程式資料夾讀取、翻譯編譯各花多少毫秒；其餘＝客體執行與宿主呼叫。 */
   const stallOn = msg.env && +msg.env.WINE_STALL_LOG > 0 ? (+msg.env.WINE_STALL_LOG === 1 ? 1000 : +msg.env.WINE_STALL_LOG) : 0;
-  let stallPrev = null;
+  let stallPrev = null, stallTc = null;   // v877：tcache 建立後掛上，stallSnap 讀 puts/evicted/rePuts
   const stallSnap = () => {
-    const st = (globalThis.__wineCpu && globalThis.__wineCpu.stats) || {}, o = { t: performance.now(), compile: st.compileMs || 0, blocks: st.compiled || 0, hits: st.tcacheHits || 0, wait: 0, calls: 0, ovl: 0, ovlBytes: 0 };
+    const st = (globalThis.__wineCpu && globalThis.__wineCpu.stats) || {}, tc = stallTc && stallTc.busyStats ? stallTc.busyStats() : {}, o = { t: performance.now(), compile: st.compileMs || 0, blocks: st.compiled || 0, hits: st.tcacheHits || 0, misses: st.tcacheMisses || 0, puts: tc.tcPuts || 0, rePuts: tc.tcRePuts || 0, evicted: tc.tcEvicted || 0, tcEntries: tc.tcEntries || 0, tcBytes: tc.tcBytes || 0, wait: 0, calls: 0, ovl: 0, ovlBytes: 0 };
     for (const [, m] of mounts) { o.wait += m.be.waitMs || 0; o.calls += m.be.calls || 0; }
     const p = appMount && appMount.provider; if (p && p.stats) { o.ovl += p.stats.ms; o.ovlBytes += p.stats.bytes; }
     return o;
@@ -247,7 +247,7 @@ async function runConsole(msg, post) {
     if (stallOn) { const now = performance.now(); if (stallDtLast) stallDts.push(now - stallDtLast); stallDtLast = now;   // v875 present dt 統計
       if (!stallDtPost) { stallDtPost = now; stallDtPrev = stallSnap(); }
       else if (now - stallDtPost >= stallOn && stallDts.length) { const d = stallDts.slice().sort((x, y) => x - y), n = stallSnap(), a = stallDtPrev || n;
-        post({ type: 'stderr', text: '[wine] present 統計 frames=' + d.length + ' dtMedianMs=' + d[d.length >> 1].toFixed(1) + ' dtP90Ms=' + d[Math.min(d.length - 1, Math.floor(d.length * 0.9))].toFixed(1) + ' compileMs=' + Math.round(n.compile - a.compile) + ' blocks=' + (n.blocks - a.blocks) + ' tcacheHits=' + (n.hits - a.hits) + ' mountWaitMs=' + Math.round(n.wait - a.wait) + ' ovlMs=' + Math.round(n.ovl - a.ovl) + '\n' });
+        post({ type: 'stderr', text: '[wine] present 統計 frames=' + d.length + ' dtMedianMs=' + d[d.length >> 1].toFixed(1) + ' dtP90Ms=' + d[Math.min(d.length - 1, Math.floor(d.length * 0.9))].toFixed(1) + ' compileMs=' + Math.round(n.compile - a.compile) + ' blocks=' + (n.blocks - a.blocks) + ' tcacheHits=' + (n.hits - a.hits) + ' tcacheMisses=' + (n.misses - a.misses) + ' puts=' + (n.puts - a.puts) + ' rePuts=' + (n.rePuts - a.rePuts) + ' evicted=' + (n.evicted - a.evicted) + ' tcEntries=' + n.tcEntries + ' tcBytesMB=' + (n.tcBytes / 1048576).toFixed(1) + ' mountWaitMs=' + Math.round(n.wait - a.wait) + ' ovlMs=' + Math.round(n.ovl - a.ovl) + '\n' });
         stallDts = []; stallDtPost = now; stallDtPrev = n; } }
     if (!stallOn) return;
     if (stallPrev && performance.now() - stallPrev.t < stallOn) { stallPrev = stallSnap(); return; }
@@ -565,6 +565,7 @@ async function runConsole(msg, post) {
       // §2.277 preload 背景化：先跑 guest，IndexedDB 全量讀（實測約 1.5-3.3 秒、利用率約 48%）
       // 不再擋啟動；preload 完成前 miss 先編譯 put，preload 不覆蓋同 key（tcache_store）。
       // msg.tcachePreloadBg=false 回舊 await 行為（A/B）。
+      stallTc = tcache;   // v877 present 統計讀 tcache churn
       if (recInfo) recInfo.queue = () => ({ ...tcache.busyStats(), jitQueue: globalThis.__wineCpu && globalThis.__wineCpu._batchQ ? globalThis.__wineCpu._batchQ.size : 0, smc: globalThis.__wineCpu && globalThis.__wineCpu.stats ? (globalThis.__wineCpu.stats.smc || 0) : 0, smcPages: globalThis.__wineCpu && globalThis.__wineCpu.smcPages ? globalThis.__wineCpu.smcPages.size : 0, smcCompiles: globalThis.__wineCpu && globalThis.__wineCpu.stats ? (globalThis.__wineCpu.stats.smcJitCompiles || 0) : 0 });
       const reportPre = (pre) => { const s = tcache.stats(); post({ type: 'stderr', text: 'TCACHE version=' + version + ' preloaded=' + pre + ' imported=' + imp + ' entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' candidate=' + s.preloadCandidateEntries + '/' + s.preloadCandidateBytes + ' selected=' + s.preloadSelectedEntries + '/' + s.preloadSelectedBytes + ' materialized=' + s.preloadMaterializedBytes + ' scanned=' + s.preloadScannedEntries + '/' + s.preloadScannedBytes + ' stale=' + s.preloadStaleEntries + ' other=' + s.preloadOtherEntries + '/' + s.preloadOtherBytes + ' skipped=' + s.preloadSkippedEntries + '/' + s.preloadSkippedBytes + ' preloadMs=' + s.preloadMs + '\n' });
         if (tcache.preloadBackground) tcache.preloadBackground.then(() => { const b = tcache.stats(); post({ type: 'stderr', text: 'TCACHE preload-bg done preloaded=' + b.preloaded + ' entries=' + b.entries + ' bytes=' + b.bytes + '/' + b.budgetBytes + ' backgroundMs=' + b.preloadBackgroundMs + '\n' }); }); };
@@ -731,7 +732,7 @@ async function runConsole(msg, post) {
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
       const s = tcache.stats();
-      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' puts=' + s.puts + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' candidateBytes=' + s.preloadCandidateBytes + ' materialized=' + s.preloadMaterializedBytes + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
+      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' puts=' + s.puts + ' rePuts=' + (s.rePuts || 0) + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' candidateBytes=' + s.preloadCandidateBytes + ' materialized=' + s.preloadMaterializedBytes + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
       if (msg.tcacheExport) post({ type: 'tcache_export', bytes: tcache.exportBundle() });
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }
