@@ -144,4 +144,47 @@ for (const fast of [{ spec: true, zpos: true, hwtex: true }, { spec: false, zpos
     console.log('raster_webgl', JSON.stringify(fast), 'scan', useScan, 'draws', a.draws.length,
       '每批 GL 呼叫', a.perBatch.toFixed(2));
   }
+
+// v868 blit 批次化：連續 blit 不逐顆 submit 沖 segment，一次 submit 依序執行、狀態快取
+{
+  nextId = 1;
+  const mem = new WebAssembly.Memory({ initial: 128, maximum: 128 }), buffer = mem.buffer;
+  const FB = 0x10000, FB2 = 0x110000, Z = 0x210000, TEX1 = 0x310000, PARAM = 0x1000;
+  const gl = makeGL();
+  const r = createRenderer({ gl, mode: 'lazy', host: { texel, scan: () => null }, fast: { spec: true, zpos: true, hwtex: true } });
+  const p = new Int32Array(buffer, PARAM, 80);
+  const d = { nt: 2, nv: 4, ti: new Uint32Array([0, 1, 2, 0, 2, 3]), tb: new Int32Array([0, 64, 0, 64, 0, 64, 0, 64]),
+    vx: new Float32Array([0, 0, 0.5, 0, 0, 64, 0, 0.5, 1, 0, 64, 64, 0.5, 1, 1, 0, 64, 0.5, 0, 1]),
+    vc: new Uint32Array([0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]), vs: new Uint32Array(4) };
+  const batch = () => { p.fill(0); p[0] = FB; p[1] = 1600; p[2] = 16; p[3] = Z; p[4] = 4; p[5] = 1;
+    p[6] = TEX1; p[7] = 256; p[8] = 1; p[9] = 128; p[10] = 128; p[11] = 1; p[12] = 1; p[14] = 1;
+    p[42] = 800; p[57] = 600; p[72] = 7; p[73] = 0x56524554;
+    assert.strictEqual(r.draw(buffer, 0, PARAM, d, false), true); };
+  const blit = (i) => assert.strictEqual(r.blit(buffer, 0,
+    { addr: FB, w: 800, h: 600, pitch: 1600 }, { addr: FB2, w: 800, h: 600, pitch: 1600 }, 16,
+    [0, 0, 64, 64], [i % 700, (i * 7) % 500, 64, 64], -1), true);
+  batch(); blit(0); r.submit();   // 建表面/程式、上傳一次
+  // 交錯 draw/blit/draw：順序不變，blit 後三角形不帶 scissor
+  gl._draws.length = 0;
+  batch(); blit(1); batch(); r.submit();
+  assert.strictEqual(gl._draws.length, 3, 'draw/blit/draw 三次繪製');
+  const snaps = gl._draws.map((x) => JSON.parse(x));
+  assert.strictEqual(snaps[1].scissor, true, 'blit 帶 scissor');
+  assert.strictEqual(snaps[2].scissor, false, 'blit 後三角形 scissor 已關');
+  assert.notStrictEqual(snaps[1].prog, snaps[0].prog, '中間是 blit program');
+  assert.strictEqual(snaps[2].prog, snaps[0].prog, '回到 draw program');
+  // 100 顆連續 blit：只入列，一次 submit 全送，bufferData 不因 blit 增加
+  const submits0 = r.stats.submits, calls0 = gl._calls.length;
+  for (let i = 0; i < 100; i++) blit(i);
+  assert.strictEqual(r.stats.submits, submits0, 'blit 入列不 submit');
+  r.submit();
+  assert.strictEqual(r.stats.submits, submits0 + 1, '100 顆 blit 一次 submit');
+  const calls = gl._calls.slice(calls0);
+  assert.strictEqual(calls.filter((c) => c[0] === 'drawArrays').length, 100, '100 顆 blit 全執行');
+  assert.strictEqual(calls.filter((c) => c[0] === 'bufferData').length, 0, '純 blit 不上傳頂點緩衝');
+  assert(calls.length / 100 < 4, '每顆 blit GL 呼叫 ' + (calls.length / 100));
+  assert(r.stats.blitStateSkips > 0, 'blit 狀態快取有命中');
+  console.log('raster_webgl blit batch OK 每顆 GL 呼叫', (calls.length / 100).toFixed(2));
+}
+
 console.log('raster_webgl OK');

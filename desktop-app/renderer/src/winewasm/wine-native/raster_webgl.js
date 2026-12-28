@@ -264,15 +264,58 @@ function createRenderer(opts) {
    * 重設 framebuffer／program／uniform／混合／深度等約 15 次 GL 呼叫是純浪費）。
    * 任何 submit 以外的 GL 動作都要呼叫 invalidateGlState()，下一次 submit 全設。 */
   let cs = null;
-  function invalidateGlState() { cs = null; }
+  /* blit 批次化（v868）：blit 不再逐顆 submit 沖掉待送 segment，改成有序 op 進同一佇列，
+   * submit 時頂點/索引只上傳一次、依原順序執行三角形段與 blit；連續 blit 共用狀態快取，
+   * 沒變的 framebuffer/viewport/scissor/綁定/uniform 不重設。任何讀寫畫面/貼圖的路徑
+   * 本來就先 submit()，順序語意不變；blitCs 只在一次 submit 內有效，結束即清。 */
+  let blitProg = null, blitCs = null;
+  function invalidateGlState() { cs = null; blitCs = null; }
+  function executeBlit(d) {
+    if (!blitProg) blitProg = program(QUAD_VS, BLIT_FS);
+    const c = blitCs; let skips = 0;
+    if (!c) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo); gl.viewport(0, 0, d.bw, d.bh);
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(d.dx, d.dy, d.dw, d.dh);
+      gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
+      gl.useProgram(blitProg.p); gl.bindVertexArray(emptyVao);
+      gl.activeTexture(gl.TEXTURE0); gl.bindSampler(0, null); gl.bindTexture(gl.TEXTURE_2D, d.tex);
+      gl.uniform1i(blitProg.u.uSrc, 0);
+      gl.uniform4i(blitProg.u.uS, d.sx, d.sy, d.sw, d.sh); gl.uniform4i(blitProg.u.uD, d.dx, d.dy, d.dw, d.dh);
+      gl.uniform1i(blitProg.u.uKey, d.key); gl.uniform1i(blitProg.u.u16, d.bpp === 16 ? 1 : 0);
+      blitCs = { fbo: d.fbo, bw: d.bw, bh: d.bh, dx: d.dx, dy: d.dy, dw: d.dw, dh: d.dh, tex: d.tex,
+        sx: d.sx, sy: d.sy, sw: d.sw, sh: d.sh, key: d.key, bpp: d.bpp, udx: d.dx, udy: d.dy, udw: d.dw, udh: d.dh };
+    } else {
+      if (c.fbo !== d.fbo) { gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo); c.fbo = d.fbo; } else skips++;
+      if (c.bw !== d.bw || c.bh !== d.bh) { gl.viewport(0, 0, d.bw, d.bh); c.bw = d.bw; c.bh = d.bh; } else skips++;
+      if (c.dx !== d.dx || c.dy !== d.dy || c.dw !== d.dw || c.dh !== d.dh) { gl.scissor(d.dx, d.dy, d.dw, d.dh); c.dx = d.dx; c.dy = d.dy; c.dw = d.dw; c.dh = d.dh; } else skips++;
+      if (c.tex !== d.tex) { gl.bindTexture(gl.TEXTURE_2D, d.tex); c.tex = d.tex; } else skips++;
+      if (c.sx !== d.sx || c.sy !== d.sy || c.sw !== d.sw || c.sh !== d.sh) { gl.uniform4i(blitProg.u.uS, d.sx, d.sy, d.sw, d.sh); c.sx = d.sx; c.sy = d.sy; c.sw = d.sw; c.sh = d.sh; } else skips++;
+      if (c.udx !== d.dx || c.udy !== d.dy || c.udw !== d.dw || c.udh !== d.dh) { gl.uniform4i(blitProg.u.uD, d.dx, d.dy, d.dw, d.dh); c.udx = d.dx; c.udy = d.dy; c.udw = d.dw; c.udh = d.dh; } else skips++;
+      if (c.key !== d.key) { gl.uniform1i(blitProg.u.uKey, d.key); c.key = d.key; } else skips++;
+      if (c.bpp !== d.bpp) { gl.uniform1i(blitProg.u.u16, d.bpp === 16 ? 1 : 0); c.bpp = d.bpp; } else skips++;
+      stats.blitStateSkips = (stats.blitStateSkips || 0) + skips;
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
   function submit() {
-    if (!segs.length || !pi) { segs.length = 0; pv = pi = 0; return; }
-    /* cs 非空＝上次 submit 後沒人改過 GL 狀態（改狀態的路徑都 invalidateGlState），VAO／緩衝綁定還在，不重綁 */
-    if (!cs) { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); }
-    gl.bufferData(gl.ARRAY_BUFFER, vdata, gl.STREAM_DRAW, 0, pv * 32);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata, gl.STREAM_DRAW, 0, pi);
-    stats.segs += segs.length;
-    for (const d of segs) submitSeg(d);
+    if (!segs.length) { pv = pi = 0; return; }
+    if (pi) {
+      /* cs 非空＝上次 submit 後沒人改過 GL 狀態（改狀態的路徑都 invalidateGlState），VAO／緩衝綁定還在，不重綁 */
+      if (!cs) { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); }
+      gl.bufferData(gl.ARRAY_BUFFER, vdata, gl.STREAM_DRAW, 0, pv * 32);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata, gl.STREAM_DRAW, 0, pi);
+    }
+    let prevBlit = false;
+    for (const d of segs) {
+      if (d.bl) { executeBlit(d); prevBlit = true; cs = null; continue; }
+      if (prevBlit) {   // blit 改過 VAO/scissor，三角形段前還原並全設狀態（cs 已清）
+        gl.disable(gl.SCISSOR_TEST); gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+        blitCs = null; prevBlit = false;
+      }
+      stats.segs++; submitSeg(d);
+    }
+    if (prevBlit) { gl.disable(gl.SCISSOR_TEST); blitCs = null; cs = null; }
     segs.length = 0; pv = pi = 0; stats.submits++;
   }
   function submitSeg(d) {
@@ -685,7 +728,7 @@ function createRenderer(opts) {
     want.blend = p[16]; want.opaque = bpp === 16; want.z = z; want.zfn = zfn; want.zwr = zwr;
     if (segs.length && (pv + d.nv > MAX_PEND_VERTS || segs.length >= 1024)) submit();
     let seg = segs[segs.length - 1];
-    if (!seg || opts.noMerge || !same(seg, want)) {
+    if (!seg || seg.bl || opts.noMerge || !same(seg, want)) {
       seg = { fbo, prog, st: st.slice(), w: c.w, h: c.h, tw: want.tw, th: want.th, aref: want.aref, tex: want.tex, sampler: want.sampler,
         blend: p[16], opaque: want.opaque, z, zfn, zwr, start: pi, count: 0 };
       segs.push(seg);
@@ -752,7 +795,6 @@ function createRenderer(opts) {
   }
   /** 兩個表面間搬矩形，可縮放、可帶來源色鍵（key<0＝無）。目的地不在顯示卡上回 false（留在記憶體做比較省）。
    *  矩形要整個落在表面內。32 位元色鍵只處理高位元組為 0 的鍵值（客體是整個 32 位元比對）。 */
-  let blitProg = null;
   function blit(buffer, base, s, d, bpp, sr, dr, key) {
     const [sx, sy, sw, sh] = sr, [dx, dy, dw, dh] = dr;
     if (gl.isContextLost() || (bpp !== 16 && bpp !== 32) || s.addr === d.addr) return false;
@@ -766,17 +808,13 @@ function createRenderer(opts) {
     const b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/' + bpp);
     if (!b) return false;   // 來源與目的記憶體重疊，目的地剛被讀回丟棄
     if (!a.gpu) a.stale = true;   // 純客體內容的來源：每次比對影子，客體直接寫的像素不會漏
-    uploadColor(a, mem); uploadColor(b, mem); submit(); invalidateGlState();
-    if (!blitProg) blitProg = program(QUAD_VS, BLIT_FS);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo);
-    gl.viewport(0, 0, b.w, b.h); gl.enable(gl.SCISSOR_TEST); gl.scissor(dx, dy, dw, dh);
-    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
-    gl.useProgram(blitProg.p); gl.bindVertexArray(emptyVao);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, a.tex); gl.uniform1i(blitProg.u.uSrc, 0);
-    gl.uniform4i(blitProg.u.uS, sx, sy, sw, sh); gl.uniform4i(blitProg.u.uD, dx, dy, dw, dh);
-    gl.uniform1i(blitProg.u.uKey, key); gl.uniform1i(blitProg.u.u16, bpp === 16 ? 1 : 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.SCISSOR_TEST);
-    b.gpu = union(b.gpu, dx, dy, dx + dw, dy + dh); lastColor = b; stats.blits = (stats.blits || 0) + 1; return true;
+    /* 上傳若發現客體改過列，uploadColor 內部會先 submit() 把先前佇列依序送出才覆寫表面，
+     * 之後這顆 blit 只入列、不沖 segment；下一次 submit（present/flush/讀寫路徑）依序執行。 */
+    uploadColor(a, mem); uploadColor(b, mem);
+    if (segs.length >= 1024) submit();
+    segs.push({ bl: true, fbo: b.fbo, tex: a.tex, bw: b.w, bh: b.h, sx, sy, sw, sh, dx, dy, dw, dh, key, bpp });
+    b.gpu = union(b.gpu, dx, dy, dx + dw, dy + dh); lastColor = b;
+    stats.blits = (stats.blits || 0) + 1; stats.queuedBlits = (stats.queuedBlits || 0) + 1; return true;
   }
   /** 文字（SRAT）：目的地要已經在顯示卡上。混色要讀目的地，先把那一塊複製到另一張貼圖。 */
   let textProg = null, textCopy = null; const byteTex = new Map();
