@@ -419,3 +419,70 @@ enable_thinking 明確為 false 時才把 `<think>\n\n</think>\n\n` 放進 promp
   `<think>\n\n</think>\n\n` + 答案 + `<|im_end|>`，讓模型在兩種 prompt 尾都守格式。
   採 (b) 為下一輪迭代（不動 gate 條件、不移門柱），(a) 記為 client 建議。
   v2 過原條件 gate 全套後才 merge + 量化 + 速度 A/B。
+
+## LoRA v2 雙格式訓練 + gate 全過 + merge 量化重跑（2026-12-29）
+
+v2 = 同一份 train_v1 資料（1690 筆）、dual-format（每列兩種 prompt 尾：
+enable_thinking=false 空 think 已在 prompt／bare assistant + target 前綴空 think），
+rank 16、alpha 32、lr 1e-4、batch 16、1 epoch、212/212 steps 跑完
+（末 loss 約 0.0002，`lora/adapter_v2/train_log.jsonl`）。adapter 轉
+`lora/adapter_v2.gguf`（20,212,000 bytes，sha256
+`4bf37bfe5965bb646dd83e4948edfde1b948e1c54f876d9b09f764815f9101e5`）。
+gate 結果檔 `results/lora_gate_v2.jsonl`（原條件：預設 reasoning + `/no_think`、
+greedy、t4、nice 10、load1 約 2.2–3.9）：
+
+| 條件 | held-out 36 | tool/classify/buildlog | permute classify | m1 回歸 24 | median gen tok/s |
+|---|---:|---|---:|---:|---:|
+| IQ4_XS + v2 adapter | **36/36** | 12/12/12 | 11/12 | 24/24 | 89.1 |
+| Q4_K_M + v2 adapter | **36/36** | 12/12/12 | 11/12 | 24/24 | 83.8 |
+
+判定：held-out ≥28、各科 ≥9/9/10、label 置換掉幅 1 ≤2、m1 不退——
+準確率 gate 全過（v1 預設 reasoning 9/36 的格式崩已由雙格式修掉）。
+未合併 adapter 速度含 LoRA 分支成本，秒/token 判準以 merge 後 A/B 為準。
+
+已 merge 196 個模組（max|delta| 0.00205）成 `lora/merged_v2`
+（fp32 safetensors 2,384,234,968 bytes），轉 `lora/merged_v2-f16.gguf`
+（1,198,182,240 bytes）後 llama-quantize（t4）量化回兩種 quant
+（大檔不進 git，存 home3 量測工作區）：
+
+- `lora/merged_v2-IQ4_XS.gguf`：369,283,648 bytes，sha256
+  `ff78afe7494a6b5aa4487f397d84fda08b00c315662bc8642a72078ff265bc19`
+- `lora/merged_v2-Q4_K_M.gguf`：396,710,464 bytes，sha256
+  `b1540948c6b79d81f338a7b55692483330475f634e28707bc4d95d7854cc0d71`
+
+merge 量化後重跑 gate 全套（`results/lora_gate_v2merged.jsonl`，
+原條件預設 reasoning + `/no_think`、greedy、t4、nice 10、load1 1.5–2.8；
+runner `run_gate_merged.py`）：
+
+| 條件 | held-out 36 | tool/classify/buildlog | permute | m1 回歸 24 | median gen tok/s |
+|---|---:|---|---:|---:|---:|
+| merged IQ4_XS | **35/36** | 11/12/12 | 11/12 | 23/24 | 101.9 |
+| merged Q4_K_M | **35/36** | 11/12/12 | 11/12 | 24/24 | 93.6 |
+
+殘錯：IQ4_XS held-out `h-tool-read2` JSON 格式壞（缺 "args" 鍵名）、
+m1 `tool-read` 同型；Q4_K_M held-out `h-tool-search2` 誤選 read_file；
+permute 兩 quant 都錯 `h-cls-intent2`（QUESTION→COMPLAINT）。
+相對 adapter 版 36/36 各掉 1 題 tool，是量化擾動量級，不影響判準：
+held-out 35 ≥28、各科 ≥11、置換掉幅 1 ≤2、m1 23–24/24 不退（baseline 14–16/24）。
+
+速度 A/B（`results/lora_merged_speed_ab.jsonl`，llama-bench tg128 r2、t4、
+nice 10、A B B A 交錯、load1 2.0–2.8）：
+
+| quant | base | merged | 秒/token 差 |
+|---|---:|---:|---:|
+| IQ4_XS | 103.86 tok/s（0.00963 s/token） | 104.52 tok/s（0.00957 s/token） | −0.6% |
+| Q4_K_M | 95.84 tok/s（0.01043 s/token） | 95.60 tok/s（0.01046 s/token） | +0.3% |
+
+兩者都在噪聲內、遠低於 gate 的 5% 退步上限——adapter 掛載成本
+（89.1/83.8 tok/s）merge 後消失。注意 merged GGUF 比下載的 base GGUF 小
+（369/397 MB vs 450/484 MB，量化配方不同：本地 quantize 對 embedding/output
+的精度選擇與上游不同），速度比較是「交付檔案 vs 交付檔案」同條件實測，
+不宣稱純 LoRA 本身的加速。
+
+**最終判定：LoRA v2 merge 版 gate 全套通過**（準確率、置換、回歸、速度）。
+交付物 = 上面兩個 merged GGUF（home3 量測工作區 `lora/` 下，hash 如上）；
+client 建議仍為明確設 reasoning off 或等效 enable_thinking=false
+（雙格式已讓預設條件也守格式，但顯式設定更穩）。
+下一步候選（未授權自動執行）：把 merged 模型接進 offline client 的
+profileSelect（decode 選 merged IQ4_XS）、或擴資料修 tool JSON 殘錯再訓 v3；
+是否繼續由使用者決定，本排程的 LoRA 里程碑到此完成。
