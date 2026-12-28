@@ -241,8 +241,14 @@ async function runConsole(msg, post) {
     return o;
   };
   recInfo = { program: msg.exeName || '', frames: 0, io: () => { const s = stallSnap(); return s.wait + s.ovl; } };
+  let stallDtLast = 0, stallDtPost = 0, stallDts = [], stallDtPrev = null;
   const stallMark = () => {
     recInfo.frames++;
+    if (stallOn) { const now = performance.now(); if (stallDtLast) stallDts.push(now - stallDtLast); stallDtLast = now;   // v875 present dt 統計
+      if (!stallDtPost) { stallDtPost = now; stallDtPrev = stallSnap(); }
+      else if (now - stallDtPost >= stallOn && stallDts.length) { const d = stallDts.slice().sort((x, y) => x - y), n = stallSnap(), a = stallDtPrev || n;
+        post({ type: 'stderr', text: '[wine] present 統計 frames=' + d.length + ' dtMedianMs=' + d[d.length >> 1].toFixed(1) + ' dtP90Ms=' + d[Math.min(d.length - 1, Math.floor(d.length * 0.9))].toFixed(1) + ' compileMs=' + Math.round(n.compile - a.compile) + ' blocks=' + (n.blocks - a.blocks) + ' tcacheHits=' + (n.hits - a.hits) + ' mountWaitMs=' + Math.round(n.wait - a.wait) + ' ovlMs=' + Math.round(n.ovl - a.ovl) + '\n' });
+        stallDts = []; stallDtPost = now; stallDtPrev = n; } }
     if (!stallOn) return;
     if (stallPrev && performance.now() - stallPrev.t < stallOn) { stallPrev = stallSnap(); return; }
     const n = stallSnap(), a = stallPrev; stallPrev = n;
