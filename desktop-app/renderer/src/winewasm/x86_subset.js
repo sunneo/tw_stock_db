@@ -1842,16 +1842,14 @@
           this.compileCount.set(eip, n - 1);
           this.stats.deferred = (this.stats.deferred || 0) + 1;
           this.stats.deferredInstr = (this.stats.deferredInstr || 0) + (e.jitDeferInstr || 0);
-          this.stats.compileMs += Date.now() - t0;
-          this._compileWindowMs += Date.now() - t0;   // §2.737 defer 前的 collect 成本也記帳
+          { const _cms = Date.now() - t0; this.stats.compileMs += _cms; this._compileWindowMs += _cms; if (_cms > (this.stats.compileMaxMs || 0)) this.stats.compileMaxMs = _cms; if (this._compileWindowMs > (this.stats.compileWindowMaxMs || 0)) this.stats.compileWindowMaxMs = this._compileWindowMs; }   // §2.737 defer 前的 collect 成本也記帳 v880 compileMaxMs/compileWindowMaxMs peak
           return;
         }
         this.blocks.set(eip, null);
         this.badEips.add(eip);
         this.stats.failed.push({ eip: hex(eip), why: String(e && e.message || e), stack: String(e && e.stack || '').slice(0, 900) });   // §2.270 stack 供定位翻譯器拋錯（451 個 undefined length）
       }
-      this.stats.compileMs += Date.now() - t0;
-      this._compileWindowMs += Date.now() - t0;   // §2.737
+      { const _cms = Date.now() - t0; this.stats.compileMs += _cms; this._compileWindowMs += _cms; if (_cms > (this.stats.compileMaxMs || 0)) this.stats.compileMaxMs = _cms; if (this._compileWindowMs > (this.stats.compileWindowMaxMs || 0)) this.stats.compileWindowMaxMs = this._compileWindowMs; }   // §2.737 v880 compileMaxMs/compileWindowMaxMs peak
     }
 
     // 把 wasm 的 trap／越界轉成明確的客體錯誤（附近的 eip）。其他錯誤原樣丟出。

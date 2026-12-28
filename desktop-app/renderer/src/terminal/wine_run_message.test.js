@@ -43,6 +43,8 @@ const run = async (subsystem, env, adv) => {
         assert.strictEqual((await run(sub, { WINE_STALL_LOG: '1' })).env.WINE_STALL_LOG, '1', name + '：WINE_STALL_LOG 放行');
         assert.strictEqual((await run(sub, { WINE_BATCH_COMPILE: '1' })).env.WINE_BATCH_COMPILE, '1', name + '：WINE_BATCH_COMPILE 放行');
         assert.strictEqual((await run(sub, { WINE_MOD_WARM: '1' })).env.WINE_MOD_WARM, '1', name + '：WINE_MOD_WARM 放行');
+        assert.strictEqual((await run(sub, { WINE_COMPILE_BUDGET_MS: '2' })).env.WINE_COMPILE_BUDGET_MS, '2', name + '：WINE_COMPILE_BUDGET_MS 放行');
+        assert.strictEqual((await run(sub, { WINE_COMPILE_BUDGET_WINDOW_MS: '16' })).env.WINE_COMPILE_BUDGET_WINDOW_MS, '16', name + '：WINE_COMPILE_BUDGET_WINDOW_MS 放行');
         console.log('ok ' + name + '程式的 run 訊息帶 jit（預設開、WINE_JIT=0 關）');
     }
     process.exit(0);

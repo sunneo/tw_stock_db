@@ -25,6 +25,8 @@ const MEM = 1 << 20, PROG = 0x1000;
   assert.ok(!cpu.compileCount.get(0x3000), '延後不計 compileCount');
   assert.ok(!(cpu.badEips && cpu.badEips.has(0x3000)), '延後不黑名單');
   assert.strictEqual(cpu.stats.compileBudgetDeferred, 1, 'budgetDeferred counter');
+  assert.ok(cpu.stats.compileMaxMs >= 8, 'compileMaxMs peak=' + cpu.stats.compileMaxMs);
+  assert.ok(cpu.stats.compileWindowMaxMs >= cpu.stats.compileMaxMs, 'compileWindowMaxMs peak=' + cpu.stats.compileWindowMaxMs);
   assert.strictEqual(cpu.stats.compiledBytes, 100, 'compiledBytes 累計');
   assert.strictEqual(cpu.stats.compiledGuestBytes, 10, 'compiledGuestBytes 累計');
   cpu._compileWindowStart -= 20000;             // 窗口過期 → 放行
