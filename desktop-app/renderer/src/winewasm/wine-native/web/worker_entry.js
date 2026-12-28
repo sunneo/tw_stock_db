@@ -577,7 +577,8 @@ async function runConsole(msg, post) {
   // guest ExitProcess 以 exit(code) 例外拋出（HANDOFF 2.124 probe 發現）：先接住，
   // 仍做下方檔案寫回，再把 exit code 當正常結束回傳，否則客體寫的檔案全丟失。
   // 背景暖機：msg.modWarm＝true 或 { min, maxWait, maxQueue } 才開（預設關）
-  const modWarm = msg.modWarm && msg.jit ? createModWarm(msg.modWarm === true ? {} : msg.modWarm) : null; globalThis.__faModWarm = modWarm;
+  const modWarmOpt = msg.modWarm !== undefined ? msg.modWarm : (msg.env && String(msg.env.WINE_MOD_WARM).trim() === '1' ? true : undefined);   // v879 export WINE_MOD_WARM=1 開背景暖機（預設關，A/B）
+  const modWarm = modWarmOpt && msg.jit ? createModWarm(modWarmOpt === true ? {} : modWarmOpt) : null; globalThis.__faModWarm = modWarm;
   const wins = new Map();   // 頁面上目前的視窗：hwnd → [x, y, w, h]（讀檔後要照存檔的重建）
   topWindow = () => { for (const h of wins.keys()) return h; return 0; };
   // 內建主控台視窗（console_host.js）：主控台程式（msg.console.window）或視窗程式呼叫 AllocConsole 時才會用到
@@ -636,7 +637,7 @@ async function runConsole(msg, post) {
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
-    jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, translationCache: tcache || undefined,   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
+    jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, batchCompile: msg.batchCompile !== undefined ? msg.batchCompile : !!(msg.env && String(msg.env.WINE_BATCH_COMPILE).trim() === '1'), translationCache: tcache || undefined,   // v879 batchCompile: export WINE_BATCH_COMPILE=1 湊批合併 Module（預設關，A/B）   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     console: con, live: msg.live ? withConsole(withTick(makeLive(msg.inputSab), syncers, tickAll), con && conOf) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),

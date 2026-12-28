@@ -41,6 +41,8 @@ const run = async (subsystem, env, adv) => {
         assert.strictEqual((await run(sub, {}, { terminal: { wineRasterGl: 'off' } })).env, undefined, name + '：設定關顯示卡');
         assert.deepStrictEqual((await run(sub, { WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0', OTHER: 'x' })).env, Object.assign({ WINE_COOP_PTHREAD: '0', WINE_COOP_SLEEP_YIELD: '0' }, base), name + '：只轉交執行器設定');
         assert.strictEqual((await run(sub, { WINE_STALL_LOG: '1' })).env.WINE_STALL_LOG, '1', name + '：WINE_STALL_LOG 放行');
+        assert.strictEqual((await run(sub, { WINE_BATCH_COMPILE: '1' })).env.WINE_BATCH_COMPILE, '1', name + '：WINE_BATCH_COMPILE 放行');
+        assert.strictEqual((await run(sub, { WINE_MOD_WARM: '1' })).env.WINE_MOD_WARM, '1', name + '：WINE_MOD_WARM 放行');
         console.log('ok ' + name + '程式的 run 訊息帶 jit（預設開、WINE_JIT=0 關）');
     }
     process.exit(0);
