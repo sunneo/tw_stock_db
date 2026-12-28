@@ -303,3 +303,36 @@ Gate 判準（未過不訓練、過了才准合併）：
 guard 的 acceptance 記帳接線（里程碑 5 遺留）；(c) 截距 dequant/dispatch
 深挖（里程碑 3 遺留，需改 llama.cpp 原始碼）。本排程里程碑已完，建議停用
 或改指向 (a)/(b) 之一。
+
+## LoRA 訓練資料 v1（2026-12-29，使用者選定方向 (a) 後第一輪）
+
+程式化合成（非手抄 gate 題），產生器 `gen_lora_data.py`、資料
+`lora/data/train_v1.jsonl`、統計 `lora/data/train_v1.stats.json`
+（皆在量測工作區 `/home3/Shared/hungfu.lee/llama-qwen-measure`，大檔不進 git）。
+格式對齊 eval：user = prompt + ` /no_think`，assistant = 精確答案
+（只回 label／code／JSON），messages JSONL，chat template 於訓練時套用。
+
+- 總計 1690 筆（去重移除 6）：classify 1262、buildlog 316、tool 104、general 8。
+  classify 佔比高是刻意的：它是 gate 最弱科（4–5/12）且失敗形狀是位置偏誤。
+- classify：sentiment/topic/language(EN/ZH/JA)/intent/urgency/spam + 兩組通用
+  label 集；每則文本以全部 label 置換出現，正確答案位置分佈
+  pos0/1/2 = 428/426/408（近平衡），直接訓練「看內容不看位置」。
+- buildlog：TS error code、file:line（範例格式輪換 x.rs:9/foo.py:3/… 防照抄）、
+  cannot-import/missing-module、passed/failed 雙向計數、undefined symbol/reference、
+  port、五類 category（label 置換）、make/exit code、required/found version 雙向、
+  expected/got 雙向、function/line/missing-file/undeclared 抽取；實體與數字皆與
+  gate 不同。
+- tool：同 8 個 tool 的格式表頭（格式對齊所需），request 內容全新
+  （城市/日期/路徑/指令/代號皆避開 gate 值），只做防遺忘。
+- 洩漏檢查（對 held-out 36 + 里程碑 1 的 24 = 60 題，剝除指令表頭後比內容）：
+  exact content match = 0；5-gram token 重疊列 63/1690、最大重疊 8 個 5-gram，
+  來自標準 log 格式字串（如 `listen EADDRINUSE: address already in use :::port`，
+  port 不同）——是抽取形狀本身，非題目內容複製；如需更嚴可再改寫表面格式。
+- train_v1.jsonl sha256
+  `efac324b74f40706664fd63b2a3ead74fcfad49dd50d95c1b18187ff05c2afa6`（479244 bytes），
+  本地 VM 與 insydesp1 產生結果 hash 一致（seed 固定、可重現）。
+- 環境預探（load1 2.4）：torch 2.9.1+cu128、transformers 5.9.0、accelerate 1.12.0
+  已有；peft/datasets 缺——下一輪決定 pip 裝 peft 或手寫 LoRA（只訓
+  attention+mlp 投影，手寫可避依賴），並確認 base model 權重取得
+  （HF Qwen3-0.6B 下載到 home3 工作區）、小步 smoke 量秒/step 與記憶體。
+  訓練仍守 t4 上限、nice、load>8 只做文件、60 秒 exec 分段 checkpoint。
