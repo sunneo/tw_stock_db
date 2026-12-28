@@ -10,6 +10,7 @@ const {
   analyzePcm16,
   cdromMountPlan,
   materializeVolume,
+  VolumeProvider,
   createVirtualCdrom,
 } = require('./virtual_media.js');
 
@@ -182,4 +183,29 @@ test('materializeVolume expands ISO tree for overlay mount (2.124)', () => {
   assert.throws(() => materializeVolume(cd.volume, { maxFiles: 1 }), /more than/);
 });
 
+test('VolumeProvider lazy-reads ISO tree identical to materializeVolume (no size cap)', () => {
+  const { iso, big } = makeIso();
+  const cd = createVirtualCdrom({ device: new MemoryBlockDevice(iso, { readOnly: true }) });
+  const label = new TextEncoder().encode('QUAKE_CD\n');
+  const provider = new VolumeProvider(cd.volume, { extra: { '.windows-label': label } });
+  // differential: every materialized file reads back byte-identical through the lazy provider
+  const files = materializeVolume(cd.volume);
+  for (const [rel, bytes] of Object.entries(files)) {
+    const st = provider.stat(rel);
+    assert.ok(st && !st.isDirectory && st.size === bytes.byteLength, rel);
+    assert.deepStrictEqual(Buffer.from(provider.read(rel, 0, st.size)), Buffer.from(bytes), rel);
+  }
+  assert.deepStrictEqual(provider.list('').sort(), ['.windows-label', 'DATA', 'README.TXT']);
+  assert.deepStrictEqual(provider.list('DATA'), ['BIG.BIN']);
+  assert.strictEqual(provider.stat('').isDirectory, true);
+  assert.strictEqual(provider.stat('data').isDirectory, true);
+  assert.strictEqual(provider.stat('missing.txt'), null);
+  assert.strictEqual(provider.list('README.TXT'), null);
+  // partial + clamped reads (overlay read shape), extra overlay file
+  assert.deepStrictEqual(Buffer.from(provider.read('DATA/BIG.BIN', 4090, 20)), big.subarray(4090, 4110));
+  assert.strictEqual(provider.read('DATA/BIG.BIN', big.length - 5, 100).byteLength, 5);
+  assert.strictEqual(provider.read('DATA/BIG.BIN', big.length, 100).byteLength, 0);
+  assert.strictEqual(Buffer.from(provider.read('.windows-label', 0, 100)).toString(), 'QUAKE_CD\n');
+  assert.ok(provider.stats.reads > 0 && provider.stats.bytes > 0);
+});
 console.log(`virtual_media.test: ${passed} passed`);

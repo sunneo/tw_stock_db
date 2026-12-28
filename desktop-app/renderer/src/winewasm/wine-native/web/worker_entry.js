@@ -11,7 +11,7 @@ const { Overlay } = require('../host_overlay.js');
 const fs = require('fs');
 const { loadWineAssets } = require('./assets_loader.js');
 const { hostFontTree, patchFontSubstitutes, addOpenSubstitutes } = require('./host_fonts.js');
-const { MemoryBlockDevice, createVirtualCdrom, materializeVolume } = require('../virtual_media.js');
+const { MemoryBlockDevice, createVirtualCdrom, VolumeProvider } = require('../virtual_media.js');
 const { PcmStreamConverter, applyAudioGainS16 } = require('../pcm_bridge.js');
 const { normalizeAudioGain } = require('../winecfg_profiles.js');   // §2.338 host 音訊增益 knob（winecfg）
 const { createTcache, createIndexedDbBackend } = require('../tcache_store.js');   // §2.216
@@ -346,7 +346,7 @@ async function runConsole(msg, post) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
       : null;
-    const files = cd ? materializeVolume(cd.volume) : msg.cdromFiles || {};
+    const files = cd ? {} : msg.cdromFiles || {}; // ISO 走 VolumeProvider 按需讀 sector，不整棵 materialize（256MB 上限擋 482MB+ 映像）
     const plan = cd ? cd.plan : require('../virtual_media.js').cdromMountPlan({ letter: msg.cdromLetter || 'D', volumeId: msg.cdromLabel || 'FOLDER', audioTrackCount: (msg.cdromAudioTracks || []).length });
     // Wine 以磁碟根目錄的 .windows-label／.windows-serial 檔回報 volume label/serial，
     // 以 HKLM\\Software\\Wine\\Drives 的 "d:"="cdrom" 決定 GetDriveType=DRIVE_CDROM(5)。
@@ -354,7 +354,8 @@ async function runConsole(msg, post) {
     if (plan.volumeId) tree['.windows-label'] = new TextEncoder().encode(plan.volumeId + '\n');
     tree['.windows-serial'] = new TextEncoder().encode('1234abcd\n');
     const cdOverlay = mk(plan.dosdevice.unixTarget, tree); overlays.push(cdOverlay);
-    if (msg.cdromMount && mounts.has(msg.cdromMount.id)) cdOverlay.provider = new MountProvider(mounts.get(msg.cdromMount.id).store, msg.cdromMount.dir, { extra: tree });   // 光碟資料夾直接掛載（唯讀）
+    if (cd) cdOverlay.provider = new VolumeProvider(cd.volume, { extra: tree });   // ISO lazy provider（label/serial 走 extra）
+    else if (msg.cdromMount && mounts.has(msg.cdromMount.id)) cdOverlay.provider = new MountProvider(mounts.get(msg.cdromMount.id).store, msg.cdromMount.dir, { extra: tree });   // 光碟資料夾直接掛載（唯讀）
     // audioTracks PCM 供 host cdrom_DeviceIoControl 組 TOC（HANDOFF 2.125）；
     // 資料夾掛載時 msg.cdromAudioTracks 是 [{title,pcm}] 原始形狀，一併正規化。
     plan.audioTracks = cd ? cd.audioTracks

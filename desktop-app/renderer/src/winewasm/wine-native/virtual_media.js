@@ -251,6 +251,7 @@ class Iso9660Volume {
     if (this.logicalBlockSize !== SECTOR_SIZE) throw new Error(`unsupported ISO9660 logical block size: ${this.logicalBlockSize}`);
     this.root = this._parseRecord(pvd, 156);
     if (!this.root || !this.root.isDirectory) throw new Error('ISO9660 root directory record missing');
+    this._dirCache = new Map(); // extent:size -> entries；lazy provider 反覆 stat/list 不重讀目錄 sector
   }
   _parseRecord(bytes, offset) {
     const length = bytes[offset];
@@ -275,6 +276,9 @@ class Iso9660Volume {
   }
   _entries(record) {
     if (!record.isDirectory) throw new Error(`${record.name} is not a directory`);
+    const cacheKey = record.extent + ':' + record.size;
+    const cached = this._dirCache.get(cacheKey);
+    if (cached) return cached;
     const data = this.device.read(record.extent * SECTOR_SIZE, record.size);
     const entries = [];
     for (let sector = 0; sector < data.byteLength; sector += SECTOR_SIZE) {
@@ -288,6 +292,7 @@ class Iso9660Volume {
         offset += length;
       }
     }
+    this._dirCache.set(cacheKey, entries);
     return entries;
   }
   _resolve(path) {
@@ -463,6 +468,52 @@ function materializeVolume(volume, { maxFiles = 4096, maxBytes = 256 * 1024 * 10
   return files;
 }
 
+/*
+ * Lazy volume provider：把 Iso9660Volume/FolderVolume 轉成 overlay provider 介面
+ * （stat/list/read，與 mount_provider.js MountProvider 同形狀），檔案內容按需
+ * 以 offset/length 讀 sector，不整棵 materialize——482MB/662MB ISO 不再撞
+ * materializeVolume 的 256MB/4096 檔上限，記憶體只留映像本身一份。
+ * extra＝疊在根目錄的 {相對路徑: bytes}（.windows-label/.windows-serial），
+ * 與 MountProvider.extra 同語意；換片＝換一個 provider 重新掛。
+ */
+class VolumeProvider {
+  constructor(volume, { extra = {} } = {}) {
+    if (!volume || typeof volume.stat !== 'function' || typeof volume.list !== 'function' || typeof volume.read !== 'function') {
+      throw new TypeError('volume provider requires stat/list/read volume');
+    }
+    this.volume = volume;
+    this.extra = extra || {};
+    this.stats = { stat: 0, list: 0, reads: 0, bytes: 0 };
+  }
+  stat(rel) {
+    if (this.extra[rel]) return { size: this.extra[rel].length, isDirectory: false };
+    if (rel === '') return { size: 0, isDirectory: true };
+    this.stats.stat++;
+    const st = this.volume.stat(rel);
+    return st ? { size: st.isDirectory ? 0 : st.size, isDirectory: !!st.isDirectory } : null;
+  }
+  list(rel) {
+    const st = this.stat(rel);
+    if (!st || !st.isDirectory) return null;
+    this.stats.list++;
+    const entries = this.volume.list(rel);
+    if (!entries) return null;
+    const out = new Set(entries.map((e) => e.name));
+    const pre = rel ? rel + '/' : '';
+    for (const k of Object.keys(this.extra)) if (k.startsWith(pre)) out.add(k.slice(pre.length).split('/')[0]);
+    return [...out];
+  }
+  read(rel, off, len) {
+    const x = this.extra[rel];
+    if (x) return x.subarray(off, Math.min(off + len, x.length));
+    const st = this.volume.stat(rel);
+    if (!st || st.isDirectory) throw new Error(`virtual media: cannot read ${rel}`);
+    const n = Math.max(0, Math.min(len, st.size - off));
+    this.stats.reads++;
+    this.stats.bytes += n;
+    return n ? this.volume.read(rel, off, n) : new Uint8Array(0);
+  }
+}
 function createVirtualCdrom({ device = null, folderProvider = null, letter = 'D', audioTracks = [] } = {}) {
   if (!!device === !!folderProvider) throw new TypeError('provide exactly one of device or folderProvider');
   const volume = device ? new Iso9660Volume(device) : new FolderVolume(folderProvider);
@@ -501,5 +552,6 @@ module.exports = {
   analyzePcm16,
   cdromMountPlan,
   materializeVolume,
+  VolumeProvider,
   createVirtualCdrom,
 };
