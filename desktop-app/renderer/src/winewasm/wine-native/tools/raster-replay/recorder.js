@@ -4,24 +4,50 @@
  *   RASTER_REC_EVERY／RASTER_REC_LEN：每隔幾秒錄幾秒（預設 10／1）；RASTER_REC_DENSE="起-迄:EVERY:LEN,…" 指定時段改密度
  *   RASTER_REC_MAX_MB：檔案上限（預設 1500）
  * 檔案 draws.bin：一連串紀錄 [u32 JSON 長度][JSON][JSON.z 個位元組（deflate）]。格式見 replay_core.js。 */
-const fs = require('fs'), path = require('path'), zlib = require('zlib'), crypto = require('crypto');
+const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const { MAGIC, BATCH_MAGIC, fnv32 } = require('./format.js');
 
+function texHash(buf) {   // 貼圖內容鍵：fnv32 + djb2（字組計），worker 裡沒有 crypto.createHash
+  let h = 5381 | 0; const n = buf.length >>> 2;
+  if (buf.byteOffset & 3) { for (let i = 0; i < n; i++) h = Math.imul(h, 33) ^ buf.readUInt32LE(i * 4); }
+  else { const w = new Uint32Array(buf.buffer, buf.byteOffset, n); for (let i = 0; i < n; i++) h = Math.imul(h, 33) ^ w[i]; }
+  h = (Math.imul(h, 33) ^ buf.length) | 0;
+  return (fnv32(buf) >>> 0).toString(16).padStart(8, '0') + (h >>> 0).toString(16).padStart(8, '0');
+}
 function createRecorder(dir, env) {
   fs.mkdirSync(dir, { recursive: true });
   const fd = fs.openSync(path.join(dir, 'draws.bin'), 'w');
+  return createCore(env, (head, payload) => {
+    let z = null;
+    if (payload) { z = zlib.deflateSync(payload, { level: 1 }); head.z = z.length; head.n = payload.length; }
+    const j = Buffer.from(JSON.stringify(head)), l = Buffer.alloc(4); l.writeUInt32LE(j.length);
+    fs.writeSync(fd, l); fs.writeSync(fd, j); if (z) fs.writeSync(fd, z);
+    return 4 + j.length + (z ? z.length : 0);
+  }, () => fs.closeSync(fd));
+}
+/* 記憶體 sink（wsnap_dev 用）：payload 不壓縮（head.n 原長，replay_core 直接讀），
+ * 累積到 8MB 就 onChunk(Uint8Array) 交出去，worker 不必整段留著。close() 沖掉尾巴。 */
+function createMemoryRecorder(env, onChunk) {
+  let chunks = [], buffered = 0;
+  const flush = () => { if (!chunks.length) return; const out = Buffer.concat(chunks); chunks = []; buffered = 0; if (onChunk) onChunk(Uint8Array.from(out)); };
+  const rec = createCore(env, (head, payload) => {
+    if (payload) head.n = payload.length;
+    const j = Buffer.from(JSON.stringify(head)), l = Buffer.alloc(4); l.writeUInt32LE(j.length);
+    chunks.push(l, j); let n = 4 + j.length;
+    if (payload) { chunks.push(Buffer.from(payload)); n += payload.length; }   // payload 可能是客體記憶體的 view，必須複製
+    buffered += n; if (buffered >= 8388608) flush();
+    return n;
+  }, flush);
+  rec.flush = flush;
+  return rec;
+}
+function createCore(env, sink, closeFn) {
   const every = +(env.RASTER_REC_EVERY || 10), len = +(env.RASTER_REC_LEN || 1), maxBytes = +(env.RASTER_REC_MAX_MB || 1500) * 1048576;
   const dense = String(env.RASTER_REC_DENSE || '').split(',').filter(Boolean).map((s) => { const [r, e, l] = s.split(':'); const [a, b] = r.split('-'); return { a: +a, b: +b, every: +e, len: +l }; });
   const t0 = Date.now();
   let bytes = 0, burst = -1, cur = null, curCmd = null, shadows = new Map(), blobs = new Set(), draws = 0, cmds = 0, frames = 0;
 
-  function emit(head, payload) {
-    let z = null;
-    if (payload) { z = zlib.deflateSync(payload, { level: 1 }); head.z = z.length; head.n = payload.length; }
-    const j = Buffer.from(JSON.stringify(head)), l = Buffer.alloc(4); l.writeUInt32LE(j.length);
-    fs.writeSync(fd, l); fs.writeSync(fd, j); if (z) fs.writeSync(fd, z);
-    bytes += 4 + j.length + (z ? z.length : 0);
-  }
+  function emit(head, payload) { bytes += sink(head, payload); }
   function burstOf(t) {
     let e = every, l = len, o = 0;
     for (const d of dense) if (t >= d.a && t < d.b) { e = d.every; l = d.len; o = d.a; }
@@ -72,7 +98,7 @@ function createRecorder(dir, env) {
       if (zp) c.sz = sync('z', zp, mem, sw * 4, h);
       if (kind && tex && tpitch > 0) {
         const data = Buffer.from(mem.buffer, mem.byteOffset + tex, tpitch * th);
-        c.tex = crypto.createHash('sha1').update(data).digest('hex').slice(0, 16);
+        c.tex = texHash(data);
         if (!blobs.has(c.tex)) { blobs.add(c.tex); emit({ k: 'tex', h: c.tex }, data); }
       }
       if (op === BATCH_MAGIC) {
@@ -126,9 +152,9 @@ function createRecorder(dir, env) {
       else if (c.kind === 'present') { emit({ k: 'frame', i: frames, t: c.t }); frames++; }
     },
     stats: () => ({ draws, cmds, frames, bytes, textures: blobs.size }),
-    close: () => fs.closeSync(fd),
+    close: closeFn,
   };
 }
 
 if (process.env.RASTER_REC) globalThis.__faRasterRec = createRecorder(process.env.RASTER_REC, process.env);
-module.exports = { createRecorder };
+module.exports = { createRecorder, createMemoryRecorder };

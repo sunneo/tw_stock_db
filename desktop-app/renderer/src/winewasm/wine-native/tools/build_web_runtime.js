@@ -9,7 +9,7 @@ const os = require('os');
 
 const ENTRY = path.resolve(__dirname, '../web/worker_entry.js');
 const SHIMS = path.resolve(__dirname, '../web/shims.js');
-const BUILTIN = new Set(['fs', 'path', 'os', 'crypto', 'child_process', 'url']);
+const BUILTIN = new Set(['fs', 'path', 'os', 'crypto', 'child_process', 'url', 'zlib']);
 
 function build() {
 const mods = new Map();   // 絕對路徑 → 原始碼

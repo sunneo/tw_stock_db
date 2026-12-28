@@ -31,10 +31,10 @@ LOAD=; [ -n "$FROM" ] && { LOAD=$BW/snap/$g/$FROM.wsave; [ -f "$LOAD" ] || { ech
 [ -n "$REPO" ] || REPO=$(cygpath -m "$(git rev-parse --show-toplevel)")
 OUT=${OUT:-$BW/snap/out/$g-${name:-$FROM}-$(date +%m%d-%H%M%S)}; mkdir -p "$OUT"
 NW=$REPO/desktop-app/renderer/src/winewasm/wine-native
-if [ -z "$WK" ]; then [ "$MODE" != 呼叫錄製 ] || [ -f "$NW/tools/wsnap_dev.js" ] || { echo "$REPO 沒有 wsnap_dev.js，不能錄呼叫"; exit 2; }
+if [ -z "$WK" ]; then case $MODE in 呼叫錄製|calls|繪圖錄製|raster|雙錄|both) [ -f "$NW/tools/wsnap_dev.js" ] || { echo "$REPO 沒有 wsnap_dev.js，不能錄製"; exit 2; };; esac
   WK=$OUT/worker.js; WSNAP_DEV=1 node "$NW/tools/build_web_runtime.js" "$WK" > "$OUT/build.txt" 2>&1 || { cat "$OUT/build.txt"; exit 1; }; fi
-R=false; C=0; unset PROF; case $MODE in 截圖|shot) ;; 錄影|rec) R=true;; 剖析|prof) export PROF=1;; 呼叫錄製|calls) C=$(python -I -c "print(int(float('$SEC')*800))");; *) usage;; esac
-export SNAP="{\"load\":\"$LOAD\",\"dir\":\"$BW/snap/$g\",\"rec\":$R,\"calls\":$C,\"after\":$AFTER}" WORKER_SRC=$WK ASSETS=${ASSETS:-$BW/assets/wine} PORT=18472 UDD=$BW/snap/udd/$g CDROM=$CD AUDIO=$AU RW=$RW NOREC=1
+R=false; C=0; RA=0; unset PROF; case $MODE in 截圖|shot) ;; 錄影|rec) R=true;; 剖析|prof) export PROF=1;; 呼叫錄製|calls) C=$(python -I -c "print(int(float('$SEC')*800))");; 繪圖錄製|raster) RA=$(python -I -c "print(int(float('$SEC')*1000))");; 雙錄|both) C=$(python -I -c "print(int(float('$SEC')*800))"); RA=$(python -I -c "print(int(float('$SEC')*1000))");; *) usage;; esac
+export SNAP="{\"load\":\"$LOAD\",\"dir\":\"$BW/snap/$g\",\"rec\":$R,\"calls\":$C,\"raster\":$RA,\"after\":$AFTER}" WORKER_SRC=$WK ASSETS=${ASSETS:-$BW/assets/wine} PORT=18472 UDD=$BW/snap/udd/$g CDROM=$CD AUDIO=$AU RW=$RW NOREC=1
 [ -n "$ARGS" ] && export PARGS="\"$ARGS\"" || unset PARGS
 [ $R = true ] && export NOREC=0; unset ELECTRON_RUN_AS_NODE CMDS STALL TERMUI PRESENT
 SEC=$(python -I -c "print('%g'%(float('$SEC')+float('$AFTER')))"); export GIT_AT="$(git -C "$REPO" log -1 --format=%h 2>/dev/null)$(git -C "$REPO" diff --quiet HEAD -- desktop-app 2>/dev/null || echo +改)"

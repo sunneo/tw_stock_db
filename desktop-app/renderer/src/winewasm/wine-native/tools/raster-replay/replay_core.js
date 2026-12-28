@@ -15,6 +15,7 @@ function* records(file) {
       const head = JSON.parse(j);
       let data = null;
       if (head.z) { const z = Buffer.alloc(head.z); if (!read(z)) return; data = zlib.inflateSync(z); }
+      else if (head.n) { data = Buffer.alloc(head.n); if (!read(data)) return; }   // 記憶體 sink 的未壓縮 payload
       yield { head, data };
     }
   } finally { fs.closeSync(fd); }

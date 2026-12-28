@@ -168,6 +168,7 @@ const process_ = {
 const child_process = { execFileSync: () => { const e = new Error('child_process 在網頁版不可用'); e.code = 'ENOSYS'; throw e; }, execSync: () => { throw new Error('child_process 在網頁版不可用'); } };
 const crypto = { createHash: () => { throw new Error('crypto.createHash 在網頁版未實作（覆蓋層 manifest 改由資產建置時計算）'); } };
 const url = { pathToFileURL: (p) => ({ href: 'file://' + p }) };
+const zlib = { deflateSync: () => { throw new Error('zlib 在網頁版未實作（繪圖錄製走記憶體 sink，不壓縮）'); }, inflateSync: () => { throw new Error('zlib 在網頁版未實作'); } };
 
-const MODULES = { fs, path, os, crypto, child_process, url };
+const MODULES = { fs, path, os, crypto, child_process, url, zlib };
 module.exports = { Buffer, process: process_, MODULES };
