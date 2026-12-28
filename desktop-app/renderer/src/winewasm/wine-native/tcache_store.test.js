@@ -441,6 +441,37 @@ test('rePuts：evict 後同 key 再 put 計重編，新 key 不計', async () =>
   assert.strictEqual(tc.stats().rePuts, 1);
 });
 
+test('v878 entryIndex 去重：同 entry 新 key 替換舊條、deduped 獨立計、evicted 不混', async () => {
+  const tc = createTcache({ version: 1, appId: 'game.exe', maxBytes: 100000 });
+  const e = (n, entry) => ({ bytes: new Uint8Array(n).fill(1), escRecs: [], reexec: false, entry });
+  tc.put('tc1-base', e(40, 0x401000));
+  tc.put('tc1-opt', e(50, 0x401000));   // tier 替換同 entry
+  assert.strictEqual(tc.get('tc1-base'), null, '舊 tier 條目被去重移除');
+  assert.ok(tc.get('tc1-opt'), '新 tier 條目在');
+  assert.strictEqual(tc.stats().deduped, 1);
+  assert.strictEqual(tc.stats().dedupBytes, 40);
+  assert.strictEqual(tc.stats().evicted, 0, '去重不計預算淘汰');
+  assert.strictEqual(tc.stats().entries, 1);
+  assert.strictEqual(tc.busyStats().tcDeduped, 1);
+  tc.put('tc1-opt2', e(60, 0x401000));   // 再替換一次，index 跟得上
+  assert.strictEqual(tc.get('tc1-opt'), null);
+  assert.strictEqual(tc.stats().deduped, 2);
+  tc.put('tc1-other', e(10, 0x402000));
+  assert.strictEqual(tc.stats().entries, 2, '不同 entry 共存');
+});
+
+test('v878 entryIndex：預算淘汰後同 entry 新 key put 不誤刪、index 已清', async () => {
+  const tc = createTcache({ version: 1, appId: 'game.exe', maxBytes: 100 });
+  const e = (n, entry) => ({ bytes: new Uint8Array(n).fill(1), escRecs: [], reexec: false, entry });
+  tc.put('tc1-a', e(60, 0x401000));
+  tc.put('tc1-b', e(60, 0x402000));   // 預算淘汰 a
+  assert.strictEqual(tc.stats().evicted, 1);
+  tc.put('tc1-a2', e(10, 0x401000));   // a 已淘汰，index 不應指向殘影誤刪 b
+  assert.ok(tc.get('tc1-b'), 'b 未被誤刪');
+  assert.ok(tc.get('tc1-a2'));
+  assert.strictEqual(tc.stats().deduped, 0);
+});
+
 (async () => {
   for (const [name, fn] of tests) { await fn(); passed++; console.log('ok -', name); }
   console.log(`tcache_store.test: ${passed} passed`);

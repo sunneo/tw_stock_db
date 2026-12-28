@@ -235,7 +235,7 @@ async function runConsole(msg, post) {
   const stallOn = msg.env && +msg.env.WINE_STALL_LOG > 0 ? (+msg.env.WINE_STALL_LOG === 1 ? 1000 : +msg.env.WINE_STALL_LOG) : 0;
   let stallPrev = null, stallTc = null;   // v877：tcache 建立後掛上，stallSnap 讀 puts/evicted/rePuts
   const stallSnap = () => {
-    const st = (globalThis.__wineCpu && globalThis.__wineCpu.stats) || {}, tc = stallTc && stallTc.busyStats ? stallTc.busyStats() : {}, o = { t: performance.now(), compile: st.compileMs || 0, blocks: st.compiled || 0, hits: st.tcacheHits || 0, misses: st.tcacheMisses || 0, puts: tc.tcPuts || 0, rePuts: tc.tcRePuts || 0, evicted: tc.tcEvicted || 0, tcEntries: tc.tcEntries || 0, tcBytes: tc.tcBytes || 0, wait: 0, calls: 0, ovl: 0, ovlBytes: 0 };
+    const st = (globalThis.__wineCpu && globalThis.__wineCpu.stats) || {}, tc = stallTc && stallTc.busyStats ? stallTc.busyStats() : {}, o = { t: performance.now(), compile: st.compileMs || 0, blocks: st.compiled || 0, hits: st.tcacheHits || 0, misses: st.tcacheMisses || 0, puts: tc.tcPuts || 0, rePuts: tc.tcRePuts || 0, deduped: tc.tcDeduped || 0, evicted: tc.tcEvicted || 0, tcEntries: tc.tcEntries || 0, tcBytes: tc.tcBytes || 0, wait: 0, calls: 0, ovl: 0, ovlBytes: 0 };
     for (const [, m] of mounts) { o.wait += m.be.waitMs || 0; o.calls += m.be.calls || 0; }
     const p = appMount && appMount.provider; if (p && p.stats) { o.ovl += p.stats.ms; o.ovlBytes += p.stats.bytes; }
     return o;
@@ -247,7 +247,7 @@ async function runConsole(msg, post) {
     if (stallOn) { const now = performance.now(); if (stallDtLast) stallDts.push(now - stallDtLast); stallDtLast = now;   // v875 present dt 統計
       if (!stallDtPost) { stallDtPost = now; stallDtPrev = stallSnap(); }
       else if (now - stallDtPost >= stallOn && stallDts.length) { const d = stallDts.slice().sort((x, y) => x - y), n = stallSnap(), a = stallDtPrev || n;
-        post({ type: 'stderr', text: '[wine] present 統計 frames=' + d.length + ' dtMedianMs=' + d[d.length >> 1].toFixed(1) + ' dtP90Ms=' + d[Math.min(d.length - 1, Math.floor(d.length * 0.9))].toFixed(1) + ' compileMs=' + Math.round(n.compile - a.compile) + ' blocks=' + (n.blocks - a.blocks) + ' tcacheHits=' + (n.hits - a.hits) + ' tcacheMisses=' + (n.misses - a.misses) + ' puts=' + (n.puts - a.puts) + ' rePuts=' + (n.rePuts - a.rePuts) + ' evicted=' + (n.evicted - a.evicted) + ' tcEntries=' + n.tcEntries + ' tcBytesMB=' + (n.tcBytes / 1048576).toFixed(1) + ' mountWaitMs=' + Math.round(n.wait - a.wait) + ' ovlMs=' + Math.round(n.ovl - a.ovl) + '\n' });
+        post({ type: 'stderr', text: '[wine] present 統計 frames=' + d.length + ' dtMedianMs=' + d[d.length >> 1].toFixed(1) + ' dtP90Ms=' + d[Math.min(d.length - 1, Math.floor(d.length * 0.9))].toFixed(1) + ' compileMs=' + Math.round(n.compile - a.compile) + ' blocks=' + (n.blocks - a.blocks) + ' tcacheHits=' + (n.hits - a.hits) + ' tcacheMisses=' + (n.misses - a.misses) + ' puts=' + (n.puts - a.puts) + ' rePuts=' + (n.rePuts - a.rePuts) + ' deduped=' + (n.deduped - a.deduped) + ' evicted=' + (n.evicted - a.evicted) + ' tcEntries=' + n.tcEntries + ' tcBytesMB=' + (n.tcBytes / 1048576).toFixed(1) + ' mountWaitMs=' + Math.round(n.wait - a.wait) + ' ovlMs=' + Math.round(n.ovl - a.ovl) + '\n' });
         stallDts = []; stallDtPost = now; stallDtPrev = n; } }
     if (!stallOn) return;
     if (stallPrev && performance.now() - stallPrev.t < stallOn) { stallPrev = stallSnap(); return; }
@@ -732,7 +732,7 @@ async function runConsole(msg, post) {
   if (tcache) {   // §2.216 落盤＋可選整包匯出（宿主存 FAP/檔案，下次以 msg.tcacheImport 帶回）
     try {
       const s = tcache.stats();
-      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' puts=' + s.puts + ' rePuts=' + (s.rePuts || 0) + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' candidateBytes=' + s.preloadCandidateBytes + ' materialized=' + s.preloadMaterializedBytes + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
+      post({ type: 'stderr', text: 'TCACHE done entries=' + s.entries + ' bytes=' + s.bytes + '/' + s.budgetBytes + ' programBytes=' + s.programBytes + ' puts=' + s.puts + ' rePuts=' + (s.rePuts || 0) + ' deduped=' + (s.deduped || 0) + ' evicted=' + s.evicted + ' evictedGroups=' + s.evictedGroups + ' candidateBytes=' + s.preloadCandidateBytes + ' materialized=' + s.preloadMaterializedBytes + ' groups=' + JSON.stringify(s.groups) + ' backendErrors=' + s.backendErrors + '\n' });
       if (msg.tcacheExport) post({ type: 'tcache_export', bytes: tcache.exportBundle() });
       await tcache.flush(2000);
     } catch (_) { /* 快取收尾失敗不影響結果 */ }

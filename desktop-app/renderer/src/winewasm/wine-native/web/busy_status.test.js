@@ -149,7 +149,7 @@ function rig(o) { let t = 0; const b = make(Object.assign({ now: () => t }, o));
 { // worker 端計數：tcache 預編佇列/進度、preload 旗標
   const { createTcache } = require('../tcache_store.js');
   const tc = createTcache({ version: 1, appId: 'game.exe', modPrecompile: true, modPrecompileConcurrency: 1 });
-  assert.deepStrictEqual(tc.busyStats(), { preQueue: 0, preActive: 0, preDone: 0, preTotal: 0, preloading: false, preRemain: 0, preRemainBytes: 0, preSelected: 0, preDropped: 0, preScanned: 0, preCandidate: 0, tcEntries: 0, tcBytes: 0, tcPuts: 0, tcRePuts: 0, tcPreloaded: 0, tcEvicted: 0, preLoadedBytes: 0, preTotalBytes: 512 * 1024 * 1024, preCandidateBytes: 0, programBytes: 0 });   // 已載/總量分母欄位
+  assert.deepStrictEqual(tc.busyStats(), { preQueue: 0, preActive: 0, preDone: 0, preTotal: 0, preloading: false, preRemain: 0, preRemainBytes: 0, preSelected: 0, preDropped: 0, preScanned: 0, preCandidate: 0, tcEntries: 0, tcBytes: 0, tcPuts: 0, tcRePuts: 0, tcDeduped: 0, tcPreloaded: 0, tcEvicted: 0, preLoadedBytes: 0, preTotalBytes: 512 * 1024 * 1024, preCandidateBytes: 0, programBytes: 0 });   // 已載/總量分母欄位
   const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);   // 空 wasm 模組
   for (let k = 0; k < 3; k++) tc.put('tc1-k' + k, { bytes, escRecs: [], reexec: false, lastUsed: k, app: 'game.exe' });
   tc.precompileMods();
