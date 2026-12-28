@@ -116,6 +116,7 @@ function scenario(fast, useScan) {
     batch({ tex: TEX1 }); r.flush(buffer, 0);
     batch({ tex: TEX2 }); batch({ tex: TEX1 });
     r.presentSurface(buffer, 0, FB, 0);
+    assert(r.stats.presents >= 1 && r.stats.presentMs >= 0 && r.stats.presentMaxMs >= 0 && r.stats.submitMs >= 0 && r.stats.submitMaxMs >= 0, 'v881 present/submit segment stats present=' + r.stats.presentMs + '/' + r.stats.presentMaxMs + ' submit=' + r.stats.submitMs + '/' + r.stats.submitMaxMs);
     batch({ tex: TEX1 }); r.discard(FB2, 1600 * 600); batch({ tex: TEX2 }); r.submit();
   }
   // 每批 submit 的狀態設定呼叫數：500 批交替貼圖時應遠低於逐批全設的約 19 次

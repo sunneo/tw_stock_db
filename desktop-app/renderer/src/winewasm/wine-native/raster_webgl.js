@@ -197,7 +197,7 @@ function createRenderer(opts) {
   const skipRead = (s) => { if (!exp.readMode) return false; s.gpu = null; if (exp.readMode === 'px') syncPx(); return true; };
   const now = () => performance.now();
   const stats = { draws: 0, tris: 0, segs: 0, rejected: 0, texUploads: 0, texBytes: 0, colorUploads: 0, zUploads: 0, zClears: 0, colorClears: 0, presents: 0, copies: 0, submits: 0, colorReads: 0, zReads: 0, uploadRows: 0, readRows: 0,
-    uploadMs: 0, drawMs: 0, readMs: 0, stateSkips: 0, texRows: 0, errors: 0, lastError: null, renderer: '' };
+    uploadMs: 0, drawMs: 0, readMs: 0, presentMs: 0, presentMaxMs: 0, submitMs: 0, submitMaxMs: 0, stateSkips: 0, texRows: 0, errors: 0, lastError: null, renderer: '' };
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   stats.renderer = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
 
@@ -304,6 +304,7 @@ function createRenderer(opts) {
   }
   function submit() {
     if (!segs.length) { pv = pi = 0; return; }
+    const _st0 = now();   // v881 submit segment timing (non-empty only)
     if (pi) {
       /* cs 非空＝上次 submit 後沒人改過 GL 狀態（改狀態的路徑都 invalidateGlState），VAO／緩衝綁定還在，不重綁 */
       if (!cs) { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); }
@@ -323,7 +324,7 @@ function createRenderer(opts) {
     }
     stats.segs += segCount;
     if (prevBlit) { gl.disable(gl.SCISSOR_TEST); blitCs = null; cs = null; }
-    segs.length = 0; pv = pi = 0; stats.submits++;
+    segs.length = 0; pv = pi = 0; stats.submits++; { const _sms = now() - _st0; stats.submitMs += _sms; if (_sms > stats.submitMaxMs) stats.submitMaxMs = _sms; }
   }
   function submitSeg(d) {
     const u = d.prog.u, c = cs;
@@ -978,8 +979,11 @@ function createRenderer(opts) {
     if (gl.isContextLost()) return false;
     let c = null; for (const s of colors.values()) if (s.addr === addr && (!geom || (s.w === geom.w && s.h === geom.h && s.rowBytes === geom.pitch && s.bpp === geom.bpp))) c = s;
     if (!c) return false;
+    const _pt0 = now();   // v881 present segment: uploadColor + submit + blitToCanvas
     uploadColor(c, memOf(buffer, base));
-    blitToCanvas(c, ramp ? new Uint16Array(buffer.slice(base + ramp, base + ramp + 1536)) : null); stats.presents++; return true;
+    blitToCanvas(c, ramp ? new Uint16Array(buffer.slice(base + ramp, base + ramp + 1536)) : null); stats.presents++;
+    { const _pms = now() - _pt0; stats.presentMs += _pms; if (_pms > stats.presentMaxMs) stats.presentMaxMs = _pms; }
+    return true;
   }
   /* 把最後畫的畫面直接貼到畫布（量測工具用） */
   function present() { if (lastColor) blitToCanvas(lastColor); }
