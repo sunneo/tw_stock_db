@@ -374,3 +374,48 @@ guard 的 acceptance 記帳接線（里程碑 5 遺留）；(c) 截距 dequant/d
 - 下一步：續跑分段至 step 212（約 18 段），重轉 GGUF，掛 IQ4_XS 與 Q4_K_M
   跑 gate 全套（held-out 36 + label 置換 + 里程碑 1 回歸 24 + 秒/token A/B）；
   過 gate 才 merge。
+
+## LoRA v1 訓練完成 + gate 結果：內容過、格式尾不一致（2026-12-29）
+
+訓練 v1 已跑完 212/212 steps（loss 首步 0.289、末段約 0.0002–0.001，
+`lora/adapter_v1/train_log.jsonl`）；最終 adapter 重轉
+`lora/adapter_v1.gguf`（20,212,000 bytes，sha256
+`fc8214bfa0e836b7ff708aaa39053b3bded0736af22d529c6f3d70bd945f4d31`）。
+結果檔 `results/lora_gate_adapter.jsonl`（量測工作區，resumable，
+runner `run_gate_adapter.py` 支援 mode=heldout/permute/m1、scale、reasoning）。
+
+**根因（更正上一節的格式對齊敘述）**：llama-cli 預設**不會**因 prompt 內的
+`/no_think` 文字就設 `enable_thinking=false`；GGUF chat template 只有在
+enable_thinking 明確為 false 時才把 `<think>\n\n</think>\n\n` 放進 prompt 尾，
+預設 prompt 尾只有 `<|im_start|>assistant\n`，空 think 是 base model 自己
+依 `/no_think` 吐出來的。訓練卻假設 prompt 已含空 think（loss 只算答案），
+所以 adapter 在預設條件下把答案吐進 think 區塊再解釋
+（`[Start thinking] POSITIVE\n\nOkay, let's see...`），內容對、格式全崩。
+實測 `--reasoning off`（或 `--chat-template-kwargs '{"enable_thinking": false}'`）
+時同一 adapter 乾淨輸出 `POSITIVE<|im_end|>`。
+
+| 條件（held-out 36，greedy、t4、nice 10） | 總分 | tool | classify | buildlog | median gen tok/s |
+|---|---:|---:|---:|---:|---:|
+| IQ4_XS + LoRA 預設 reasoning | 9/36 | 9/12 | 0/12 | 0/12 | 89 |
+| IQ4_XS + LoRA scale 0.25 預設 | 26/36 | 12/12 | 5/12 | 9/12 | 88 |
+| IQ4_XS base `--reasoning off`（對照） | 22/36 | 11/12 | 5/12 | 6/12 | 99 |
+| IQ4_XS + LoRA `--reasoning off` | **34/36** | 11/12 | 12/12 | 11/12 | 89 |
+| Q4_K_M + LoRA `--reasoning off` | **35/36** | 12/12 | 11/12 | 12/12 | 79 |
+
+- label 置換複測（`--reasoning off`）：IQ4_XS 11/12、Q4_K_M 11/12
+  （held-out classify 12/12、11/12，掉幅 1、0 ≤ 2，過）。
+- 里程碑 1 回歸 24 題（`--reasoning off`）：IQ4_XS 24/24、Q4_K_M 24/24
+  （baseline 嚴格分 14/24、16/24，不退反進，過）。
+- 殘錯（rOff）：IQ4_XS 錯 `etc/hosts` 少前導 `/`、DISK 仍誤判 NETWORK；
+  Q4_K_M 錯 intent QUESTION→COMPLAINT。
+- 速度：未合併 adapter 每 token 多算 LoRA 分支，gen 89 vs base 99 tok/s
+  （秒/token 約 +11%），超過 gate 的 5%——這是 adapter 掛載成本，
+  merge 後應消失，merge 後必須同條件 A/B 驗證，不先宣稱。
+- 判定：**原 gate 條件（預設 reasoning + `/no_think`）未過，不合併**；
+  內容學習本身已遠超 gate 門檻（34–35 ≥ 28、各科 ≥ 9/9/10）。
+  修法二選一或並行：(a) client 明確設 reasoning off（正確的 llama.cpp 用法）；
+  (b) v2 雙格式訓練——同一資料一半 prompt 含空 think、答案直接接；
+  一半 prompt 尾只有 assistant、target 為
+  `<think>\n\n</think>\n\n` + 答案 + `<|im_end|>`，讓模型在兩種 prompt 尾都守格式。
+  採 (b) 為下一輪迭代（不動 gate 條件、不移門柱），(a) 記為 client 建議。
+  v2 過原條件 gate 全套後才 merge + 量化 + 速度 A/B。
