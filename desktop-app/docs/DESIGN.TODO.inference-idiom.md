@@ -111,3 +111,29 @@ merge 是 AOT，擴張（widen/deepen、function-preserving init）是把程式�
 
 decode 首選 IQ4_XS 或 Q4_0（看任務容忍），品質優先 Q5_K_M，prefill Q4_K_M。
 perplexity 只是代理指標，下一步配任務型 eval（tool call / 分類 / build log）驗證。
+
+## 任務型 eval（2026-12-29，排程里程碑 1）
+
+固定 24 題（tool-call JSON 8／分類 8／build-log 抽取 8），greedy（temp 0、seed 42、/no_think），
+t4、prio -1、load1 約 2.6–4.7；腳本與結果在量測工作區 `run_task_eval.py`、`results/task_eval.jsonl`
+（resumable）。嚴格分 = 格式完全照要求（只回 label／code）；lenient 分 = 答案含正確內容即可
+（tool 題兩者同為 JSON parse + tool/args 檢查）。
+
+| quant | 嚴格 | lenient | tool | 分類 | build-log | decode 中位 |
+|---|---:|---:|---:|---:|---:|---:|
+| Q5_K_M | 13/24 | 14/24 | 6/8 | 4/8 | 3/8 | 11.53 ms/token（86.7 tok/s） |
+| Q4_K_M | 16/24 | 18/24 | 8/8 | 3/8 | 5/8 | 10.9 ms/token（91.8 tok/s） |
+| Q4_0 | 12/24 | 14/24 | 7/8 | 3/8 | 2/8 | 9.77 ms/token（102.3 tok/s） |
+| IQ4_XS | 14/24 | 17/24 | 7/8 | 4/8 | 3/8 | 9.8 ms/token（102.0 tok/s） |
+
+判讀（24 題小樣本，差 1–2 題在噪聲內，不做強結論）：
+
+- PPL 最好的 Q5_K_M 任務分沒有贏；Q4_K_M 嚴格/lenient 都最高、tool 8/8，但比 IQ4_XS 慢約 11%。
+  IQ4_XS 速度與任務分居中，是 decode 預設的合理候選；Q4_0 同速但任務分最低。
+- 7 題四種 quant 全錯（中性情緒、科學/體育主題互換、中文語言判 EN、TS code 格式、
+  file:line 被範例 a.cpp:1 帶偏、undefined symbol 格式）：是 0.6B 本體/prompt 偏誤，不是 quant 問題，
+  也是 LoRA eval gate 的現成弱點清單。分類題 label 順序已輪換，仍有首選/先驗偏誤。
+- build-log 多題「內容對、格式多字」（TS2304、8080、render_frame 都出現在答案裡）：
+  client 端應做容錯抽取（regex/JSON salvage），不要只靠模型守格式——這比換 quant 便宜。
+- 下一步（里程碑 2）：profileSelect 接線，per-phase/depth 選 quant（prefill Q4_K_M、decode IQ4_XS）、
+  flash-attn、affinity、poll，產可重現 profile 並 A/B 秒/token。
