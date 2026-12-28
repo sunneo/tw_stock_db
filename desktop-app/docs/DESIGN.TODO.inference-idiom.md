@@ -1,0 +1,67 @@
+# DESIGN.TODO — Inference idiom pattern（Wine pattern 轉移）
+
+日期：2026-12-28
+狀態：pattern 骨架已實作（`renderer/src/offline/inference_idiom.js`，flag 預設全關，未接線）；
+分段量測進行中（`DESIGN.TODO.inference-idiom-measurement.md`）。逐 flag 驗收後才開、才改名 DESIGN。
+
+## 想法
+
+矩陣相乘像一台超慢超大的 VM：weights 是塞不進 cache 的 bytecode，activation 是 registers，
+KV cache 是 heap，sampler 是 syscall，decode 是 interpreter loop 每 token 重串流整份程式
+（batch=1 時每個 weight 搬進來只做一次 multiply-add）。Wine-on-wasm 的優化 pattern 因此可搬：
+
+| Wine | Inference |
+|---|---|
+| guest hot loop / span 形狀 | transformer layer 的固定 op 形狀 |
+| heuristic idiom recognition | 精確 graph pattern matching（graph/shape 已知，更容易做對） |
+| superblock / trace | 整層或整個 decode token step 為執行單位，不逐 op dispatch |
+| register promotion / lazy flags | activation/KV 留在 register/cache/GPU；lazy dequant/materialize |
+| blit batch（submit 101→1） | WebGPU command batch；一個 token 少數 submit |
+| tcache（有界、persistent） | shader/kernel/weight-repack cache，key=model+shape bucket+device，總量以 model 為界 |
+| guard + fallback + differential test | guard 不過或 logits tolerance/argmax 不過就退 generic |
+| PGO / per-machine profile | prefill/decode、context bucket、threads、CPU/GPU/mix 自動選擇 |
+| checkpoint/resume | KV/prefix cache |
+| speculative 執行 | speculative decoding（draft=branch predictor；小機器上實測反而慢，per-machine 決定） |
+
+## 骨架（已實作，全部 flag 預設關）
+
+`renderer/src/offline/inference_idiom.js`（UMD，node 可測，`self.FaInferenceIdiom`）：
+
+- `observe`：hot shape key（model × phase × seq bucket(2 的冪) × quant × device × thread cap）+ tier 計數/promote/demote 冷卻。
+- `idiom`：內建 idiom 表（norm-qkv-rope、attention-kv、silu-mlp、residual-norm、sampler-tail），
+  op 別名正規化，match 回 coverage（coverage 只排 tuning 順序，不決定做不做）。
+- `specialize`：有界 cache（byte budget + entry cap + LRU + progress 分母），compile 一次、
+  guard/verify 把關、失敗淘汰並 demote。
+- `batchDispatch`：dispatch 合併計畫，readback/sync/present/sampler 是 barrier。
+- `lazyMaterialize`：intermediate 只有 readback/跨 device/debug 才 materialize。
+- `profileSelect`：per-machine profile 選 min sec/token，尊重 thread cap（共用機器別搶滿）。
+- differential：logits tolerance + argmax 一致，不要求 bit-identical。
+
+測試：`renderer/src/offline/inference_idiom_test.js`（node 直接跑，12 項）。
+
+## 量測證據（insydesp1-build-server1，i9-12900K，CPU-only，llama.cpp fb64e15）
+
+注意：該機有 docker BMC 測試共用，load1 約 2.6–7.5，數字 provisional；threads 已控制 ≤8、prio -1。
+
+Qwen3-0.6B Q4_K_M decode tg128：
+
+- threads 1/2/4/8：31.7 / 51.6 / 81.9 / 108.3 tok/s（31.6 / 19.4 / 12.2 / 9.24 ms/token）
+- threads 12/16：108.2 / 110.5 tok/s（已飽和）；threads 24 崩到 20.7 tok/s——同步成本爆炸的實例，
+  也是 thread cap 與 profileSelect 存在的理由。
+- t16 粗算有效頻寬約 53 GB/s（461MB model × 110 tok/s），貼近記憶體頻寬量級：
+  decode 主成本偏 weight streaming，dispatch 優化要先證明佔比。
+- depth（t8）：d0 9.24、d512 11.76、d2048 21.05、d4096 31.57 ms/token。
+  斜率約 5.5 µs/(context token)，長 context 時 attention/KV 成為主段（load 上升有混雜，待乾淨重測）。
+- depth2048 flash-attn off 反而較快（16.40 vs 21.05 ms/token，load 不同，待 A/B 交錯驗證）：
+  CPU 上 flash-attn 不是必勝，idiom 要 per-device/per-shape 選。
+
+## 接線順序（逐 flag，一個一個開）
+
+1. `observe` + `idiom`：先在既有 qwen_gpu / transformers.js 路徑記 hot shape 與 coverage，不改行為。
+2. `profileSelect`：用 bench_profile 思路產 per-machine profile（含 thread cap），取代寫死 threads。
+3. `batchDispatch`：WebGPU 路徑 submit 計數（已有 qwen_gpu_submit_count.test.js 可對照），合併到 barrier 為止。
+4. `specialize`：shape bucket 專門化 kernel/pipeline，有界 cache，differential 驗證後才預設開。
+5. `lazyMaterialize`：logits 只讀回 token id、intermediate 不落 host。
+
+每步驗收：同條件 A/B 秒/token（不是 mock 毫秒）、coverage、counters、fallback 原因分佈；
+未驗收不翻預設、不改名 DESIGN。
