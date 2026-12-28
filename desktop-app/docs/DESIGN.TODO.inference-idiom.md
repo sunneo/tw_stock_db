@@ -336,3 +336,41 @@ guard 的 acceptance 記帳接線（里程碑 5 遺留）；(c) 截距 dequant/d
   attention+mlp 投影，手寫可避依賴），並確認 base model 權重取得
   （HF Qwen3-0.6B 下載到 home3 工作區）、小步 smoke 量秒/step 與記憶體。
   訓練仍守 t4 上限、nice、load>8 只做文件、60 秒 exec 分段 checkpoint。
+
+## LoRA 訓練環境 + 訓練 v1 進行中（2026-12-29，排程里程碑 2–3）
+
+- 環境：insydesp1 torch 2.9.1+cu128（CPU）、transformers 5.9.0、accelerate 1.12.0、
+  safetensors 0.7.0；peft/datasets 缺——採手寫 LoRA（`train_lora.py`，量測工作區）
+  避依賴，直接產 peft 格式 adapter（`adapter_config.json` +
+  `adapter_model.safetensors`，key 為 `base_model.model.model.layers.*.lora_A/B.weight`），
+  llama.cpp `convert_lora_to_gguf.py` 可直接吃（需 `--base <本地 base 目錄>`，
+  否則它把 `base_model_name_or_path` 當 HF repo id 解析而失敗；且 sandbox python
+  須 `-I`，converter 以 runpy + sys.path 注入方式跑，`convert_adapter.py`）。
+- Base model：HF `Qwen/Qwen3-0.6B` 官方權重下載到
+  `/home3/Shared/hungfu.lee/llama-qwen-measure/lora/base/Qwen3-0.6B`
+  （model.safetensors 1,503,300,328 bytes，sha256
+  `f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b`；HF cache 原只有
+  refs/main、無 snapshot）。大檔不進 git。
+- 格式對齊（重要）：eval 的 ` /no_think` 經 llama.cpp 設 enable_thinking=false，
+  prompt 尾為 `<|im_start|>assistant\n<think>\n\n</think>\n\n`；訓練 template 必須
+  `enable_thinking=False`，否則首 token loss 16.2（模型在等 `<think>`），對齊後
+  0.29–0.63。loss 只算 assistant 答案 + `<|im_end|>`。
+- Smoke（batch16、t4、nice 10）：token 長 min/med/p95/max = 25/51/108/135；
+  約 4.3–5.2 秒/step（長 batch 130+ token 時 11–14 秒），RSS 12–24 GiB
+  （94 GiB 機器可承受）。196 個 LoRA 模組（28 層 × q/k/v/o/gate/up/down）、
+  rank 16、alpha 32、可訓 10.09M。
+- 正式訓練 v1：train_v1.jsonl 1690 筆、batch 16、lr 1e-4（warmup 3% + cosine 到 10%）、
+  2 epochs = 212 steps、AdamW、clip 1.0、seed 42、長度分組 batch 減 padding、
+  load1>9 自動暫停。背景 detached 程序不跨 MuseLink exec sandbox 存活（pid namespace
+  拆除即死，已實測），改分段前景：每段 `--max-seconds 50` 約 8–9 steps、段尾存
+  `state.pt`（optimizer+LoRA）可續跑，adapter 每段更新。
+- 進度（本輪 checkpoint）：step 50/212，loss 前 5 步平均 0.475 → 最近 5 步平均 0.050，
+  平均 5.79 秒/step，load1 全程 <7.3。adapter 在
+  `lora/adapter_v1/`（safetensors 40.4MB），loss 曲線 `train_log.jsonl`。
+- 轉換管線提前驗證：step 50 adapter 已成功轉 `lora/adapter_v1.gguf`
+  （20,212,000 bytes，f16，sha256
+  `4bdc65b96ca4a57cf350b300ecaf4b099dcf32eeee65a9316829df25323af35a`，此為中途快照，
+  訓練完成後重轉）。尚未掛載跑 gate——準確率未量測，不宣稱改善。
+- 下一步：續跑分段至 step 212（約 18 段），重轉 GGUF，掛 IQ4_XS 與 Q4_K_M
+  跑 gate 全套（held-out 36 + label 置換 + 里程碑 1 回歸 24 + 秒/token A/B）；
+  過 gate 才 merge。
