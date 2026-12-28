@@ -255,7 +255,7 @@ function xform(x, y, z) {   // 結果放 ox oy oz ow（ow＝1/w）；在視點�
   ox = fround(vx + (nx + 1) * 0.5 * vw); oy = fround(vy + (1 - ny) * 0.5 * vh); oz = fround(minz + z / w * (maxz - minz)); ow = 1 / w;
   return true;
 }
-let cap = 0, VX, VC, VS, VO, TI, TB, tcap = 0;
+let cap = 0, VX, VC, VS, VO, UVB, TI, TB, tcap = 0;
 let prepNv = 0, prepZIn = true; const prepBBox = [0, 0, 0, 0];   /* prepare 順手算的頂點數上限、外框與 z 是否全在 0..1，collect／顯示卡路徑免再掃一遍 */
 /* 整批的前半段（轉換頂點、剔除、外框），軟體與顯示卡共用。回傳三角形數（TI＝頂點索引三個一組、TB＝x0 x1 y0 y1），-1＝貼圖座標超出範圍 */
 function prepare(buffer, base, paramPtr) {
@@ -267,43 +267,73 @@ function prepare(buffer, base, paramPtr) {
   // （UV 檢查併進這趟掃描量過是負收益：每索引多讀客體頂點的 rhw/UV，省下的第二趟掃描補不回來）
   let nmax = n;
   if (ip) { nmax = 0; for (let i = 0; i < n; i++) { const k = u16[ip + i]; if (k >= nmax) nmax = k + 1; } }
-  if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 6); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); }   // VX 每頂點 x y z u v iw
+  if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 6); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); UVB = new Uint8Array(cap); }   // VX 每頂點 x y z u v iw
   if (!tl) loadXform(q + 58, u32[q + 69], u32[q + 70], u32[q + 71]);
+  const VXl = VX, VCl = VC, VSl = VS, VOl = VO, f32l = f32, u32l = u32, u16l = u16;
   /* 非索引時引用到的就是全部頂點，UV 範圍檢查併進下面迴圈免再掃一遍；索引時引用子集，維持分開檢查 */
   const checkUV = !ip && g_kind && to >= 0;
-  const limUV = checkUV ? ((g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000) : 0;
+  const limUV = (g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000;
+  /* 索引路徑：UV 是否超界在填頂點時順手算成旗標（每頂點一次），引用掃描只查位元組，
+   * 不再每索引重算浮點乘法與比較（引用數常多於頂點數、且重複引用同一頂點）。 */
+  const uvFlag = ip && g_kind && to >= 0;
   prepZIn = true;
-  for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
-    if (tl) { const iw = f32[p + 3]; VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VX[o + 5] = iw > 0 && iw < 1e30 ? iw : 1; VO[i] = iw < 0 ? 0 : 1; }
-    else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VX[o + 5] = ow > 0 && ow < 1e30 ? ow : 1; VO[i] = 1; } else VO[i] = 0;
-    if (VO[i] && !(VX[o + 2] >= 0 && VX[o + 2] <= 1)) prepZIn = false;
-    VC[i] = co >= 0 ? u32[p + coW] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + soW] & 0xFFFFFF : 0;
-    if (to >= 0) { VX[o + 3] = f32[p + toW]; VX[o + 4] = f32[p + toW + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
-    if (checkUV && VO[i]) { const u = VX[o + 3] * g_tw, v = VX[o + 4] * g_th; if (!(u > -limUV && u < limUV && v > -limUV && v < limUV)) return -1; }
-  }
-  if (ip && g_kind && to >= 0) {
-    // unwrap 最多再平移 1.0（一個貼圖寬），預留空間，超出就整批退回通用路徑
-    const lim = (g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000, tw = g_tw, th = g_th;
-    for (let i = 0; i < n; i++) {
-      const k = ip ? u16[ip + i] : i; if (!VO[k]) continue;
-      const u = VX[k * 6 + 3] * tw, v = VX[k * 6 + 4] * th;
-      if (!(u > -lim && u < lim && v > -lim && v < lim)) return -1;
+  /* 常見組合特化：已轉換頂點（tl）＋有顏色＋有貼圖座標（D3D TL 頂點常態），分支全在迴圈外決定。
+   * so 有無、uvFlag 有無各一版；其餘走下面通用迴圈，語意逐項相同。 */
+  if (tl && co >= 0 && to >= 0 && !checkUV) {
+    const twl = g_tw, thl = g_th;
+    if (so >= 0) for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
+      const iw = f32l[p + 3], z = f32l[p + 2];
+      VXl[o] = f32l[p]; VXl[o + 1] = f32l[p + 1]; VXl[o + 2] = z; VXl[o + 5] = iw > 0 && iw < 1e30 ? iw : 1; VOl[i] = iw < 0 ? 0 : 1;
+      if (prepZIn && !(iw < 0) && !(z >= 0 && z <= 1)) prepZIn = false;
+      VCl[i] = u32l[p + coW]; VSl[i] = u32l[p + soW] & 0xFFFFFF;
+      const u = f32l[p + toW], v = f32l[p + toW + 1]; VXl[o + 3] = u; VXl[o + 4] = v;
+      if (uvFlag) { const uu = u * twl, vv = v * thl; UVB[i] = !(iw < 0) && !(uu > -limUV && uu < limUV && vv > -limUV && vv < limUV) ? 1 : 0; }
+    } else for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
+      const iw = f32l[p + 3], z = f32l[p + 2];
+      VXl[o] = f32l[p]; VXl[o + 1] = f32l[p + 1]; VXl[o + 2] = z; VXl[o + 5] = iw > 0 && iw < 1e30 ? iw : 1; VOl[i] = iw < 0 ? 0 : 1;
+      if (prepZIn && !(iw < 0) && !(z >= 0 && z <= 1)) prepZIn = false;
+      VCl[i] = u32l[p + coW]; VSl[i] = 0;
+      const u = f32l[p + toW], v = f32l[p + toW + 1]; VXl[o + 3] = u; VXl[o + 4] = v;
+      if (uvFlag) { const uu = u * twl, vv = v * thl; UVB[i] = !(iw < 0) && !(uu > -limUV && uu < limUV && vv > -limUV && vv < limUV) ? 1 : 0; }
     }
+  } else for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
+    if (tl) { const iw = f32l[p + 3]; VXl[o] = f32l[p]; VXl[o + 1] = f32l[p + 1]; VXl[o + 2] = f32l[p + 2]; VXl[o + 5] = iw > 0 && iw < 1e30 ? iw : 1; VOl[i] = iw < 0 ? 0 : 1; }
+    else if (xform(f32l[p], f32l[p + 1], f32l[p + 2])) { VXl[o] = ox; VXl[o + 1] = oy; VXl[o + 2] = oz; VXl[o + 5] = ow > 0 && ow < 1e30 ? ow : 1; VOl[i] = 1; } else VOl[i] = 0;
+    if (VOl[i] && !(VXl[o + 2] >= 0 && VXl[o + 2] <= 1)) prepZIn = false;
+    VCl[i] = co >= 0 ? u32l[p + coW] : 0xFFFFFFFF; VSl[i] = so >= 0 ? u32l[p + soW] & 0xFFFFFF : 0;
+    if (to >= 0) { VXl[o + 3] = f32l[p + toW]; VXl[o + 4] = f32l[p + toW + 1]; } else { VXl[o + 3] = 0; VXl[o + 4] = 0; }
+    if (checkUV && VOl[i]) { const u = VXl[o + 3] * g_tw, v = VXl[o + 4] * g_th; if (!(u > -limUV && u < limUV && v > -limUV && v < limUV)) return -1; }
+    else if (uvFlag) { const u = VXl[o + 3] * g_tw, v = VXl[o + 4] * g_th; UVB[i] = VOl[i] && !(u > -limUV && u < limUV && v > -limUV && v < limUV) ? 1 : 0; }
   }
+  if (uvFlag) for (let i = 0; i < n; i++) if (UVB[u16l[ip + i]]) return -1;
   if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
   let nt = 0, nvMax = 0, bx0 = 1 << 30, by0 = 1 << 30, bx1 = 0, by1 = 0; const step = type === 4 ? 3 : 1;
-  for (let i = 0; i + 2 < n; i += step) {
-    let a = i, b = i + 1, c = i + 2;
-    if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
-    if (ip) { a = u16[ip + a]; b = u16[ip + b]; c = u16[ip + c]; }
-    if (!(VO[a] & VO[b] & VO[c])) continue;
-    const A = a * 6, B = b * 6, C = c * 6, ax = VX[A], ay = VX[A + 1], bx = VX[B], by = VX[B + 1], cx = VX[C], cy = VX[C + 1];
+  const TIl = TI, TBl = TB, swl = g_sw;
+  /* 常見組合特化：索引三角形清單（type4＋ip），免每三角形判 type/ip；其餘走通用迴圈 */
+  if (type === 4 && ip) for (let i = 0, t3 = 0, t4 = 0; i + 2 < n; i += 3) {
+    const a = u16l[ip + i], b = u16l[ip + i + 1], c = u16l[ip + i + 2];
+    if (!(VOl[a] & VOl[b] & VOl[c])) continue;
+    const A = a * 6, B = b * 6, C = c * 6, ax = VXl[A], ay = VXl[A + 1], bx = VXl[B], by = VXl[B + 1], cx = VXl[C], cy = VXl[C + 1];
     const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (!area || area !== area || (cull === 3 && area < 0) || (cull === 2 && area > 0)) continue;
-    const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(g_sw, Math.trunc(Math.max(ax, bx, cx)) + 1);
+    const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(swl, Math.trunc(Math.max(ax, bx, cx)) + 1);
     const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
     if (x0 >= x1 || y0 >= y1) continue;
-    TI[nt * 3] = a; TI[nt * 3 + 1] = b; TI[nt * 3 + 2] = c; TB[nt * 4] = x0; TB[nt * 4 + 1] = x1; TB[nt * 4 + 2] = y0; TB[nt * 4 + 3] = y1; nt++;
+    TIl[t3] = a; TIl[t3 + 1] = b; TIl[t3 + 2] = c; TBl[t4] = x0; TBl[t4 + 1] = x1; TBl[t4 + 2] = y0; TBl[t4 + 3] = y1; nt++; t3 += 3; t4 += 4;
+    const m = a > b ? (a > c ? a : c) : (b > c ? b : c); if (m >= nvMax) nvMax = m + 1;
+    if (x0 < bx0) bx0 = x0; if (x1 > bx1) bx1 = x1; if (y0 < by0) by0 = y0; if (y1 > by1) by1 = y1;
+  } else for (let i = 0; i + 2 < n; i += step) {
+    let a = i, b = i + 1, c = i + 2;
+    if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
+    if (ip) { a = u16l[ip + a]; b = u16l[ip + b]; c = u16l[ip + c]; }
+    if (!(VOl[a] & VOl[b] & VOl[c])) continue;
+    const A = a * 6, B = b * 6, C = c * 6, ax = VXl[A], ay = VXl[A + 1], bx = VXl[B], by = VXl[B + 1], cx = VXl[C], cy = VXl[C + 1];
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (!area || area !== area || (cull === 3 && area < 0) || (cull === 2 && area > 0)) continue;
+    const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(swl, Math.trunc(Math.max(ax, bx, cx)) + 1);
+    const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
+    if (x0 >= x1 || y0 >= y1) continue;
+    TIl[nt * 3] = a; TI[nt * 3 + 1] = b; TI[nt * 3 + 2] = c; TBl[nt * 4] = x0; TB[nt * 4 + 1] = x1; TB[nt * 4 + 2] = y0; TB[nt * 4 + 3] = y1; nt++;
     const m = a > b ? (a > c ? a : c) : (b > c ? b : c); if (m >= nvMax) nvMax = m + 1;
     if (x0 < bx0) bx0 = x0; if (x1 > bx1) bx1 = x1; if (y0 < by0) by0 = y0; if (y1 > by1) by1 = y1;
   }
@@ -345,6 +375,34 @@ function collect(buffer, base, paramPtr, single) {
   /* 顯示卡路徑：WRAPU／V unwrap 是逐三角形的，共享頂點做不到，展開成每三角形 3 個頂點再 unwrap；
    * TEXTUREPERSPECTIVE 關（仿射）把 iw 全設 1，著色器的透視校正就退化成仿射（同軟體 persp=0）。 */
   if (g_texflags && d.nt > 0) {
+    /* 無接縫（每三角形 b/c 對 a 的 unwrap 平移量全為 0）時展開只是複製：先掃平移量，
+     * 全零就免展開、共享頂點原樣送（仿射只需把 iw 原地設 1，VX 是 scratch、下次 prepare 重寫）。
+     * 有接縫才走下面展開；掃描遇第一個平移就停，額外成本遠小於展開。 */
+    const fl0 = g_texflags;
+    if (!(fl0 & 3)) {   // 純仿射
+      for (let i = 5, n5 = d.nv * 6; i < n5; i += 6) d.vx[i] = 1;
+      stats.texExpandSkip = (stats.texExpandSkip || 0) + 1;
+      return d;
+    }
+    {
+      const svx0 = d.vx, sti0 = d.ti, wu0 = !!(fl0 & 1), wv0 = !!(fl0 & 2);
+      let seam = false;
+      /* floor(df+0.5)!==0 等價 df>=0.5 或 df<-0.5（再加 -16..16 範圍），免 Math.floor */
+      for (let t3 = 0, n3 = d.nt * 3; t3 < n3; t3 += 3) {
+        const a0 = sti0[t3] * 6, au0 = svx0[a0 + 3], av0 = svx0[a0 + 4];
+        const b0 = sti0[t3 + 1] * 6, c0 = sti0[t3 + 2] * 6;
+        if (wu0) { let df = au0 - svx0[b0 + 3]; if (df > -16 && df < 16 && (df >= 0.5 || df < -0.5)) { seam = true; break; }
+          df = au0 - svx0[c0 + 3]; if (df > -16 && df < 16 && (df >= 0.5 || df < -0.5)) { seam = true; break; } }
+        if (wv0) { let df = av0 - svx0[b0 + 4]; if (df > -16 && df < 16 && (df >= 0.5 || df < -0.5)) { seam = true; break; }
+          df = av0 - svx0[c0 + 4]; if (df > -16 && df < 16 && (df >= 0.5 || df < -0.5)) { seam = true; break; } }
+      }
+      if (!seam) {
+        if (fl0 & 4) for (let i = 5, n5 = d.nv * 6; i < n5; i += 6) d.vx[i] = 1;
+        stats.texExpandSkip = (stats.texExpandSkip || 0) + 1;
+        return d;
+      }
+    }
+    stats.texExpand = (stats.texExpand || 0) + 1;
     const nv = d.nt * 3;
     if (nv > xcap) { xcap = nv * 2; xvx = new Float32Array(xcap * 6); xvc = new Uint32Array(xcap); xvs = new Uint32Array(xcap); xti = new Uint32Array(xcap); }
     const vx = xvx, vc = xvc, vs = xvs, ti = xti;

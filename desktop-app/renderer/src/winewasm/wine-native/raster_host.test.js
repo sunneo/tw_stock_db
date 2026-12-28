@@ -4,7 +4,7 @@
  * 沒給資料檔時只驗基本行為（覆蓋、混色、深度）。 */
 const assert = require('assert');
 const fs = require('fs');
-const { useKernel, draw, batch, pv, collect, PARAM_WORDS } = require('./raster_host.js');
+const { useKernel, draw, batch, pv, collect, PARAM_WORDS, stats: hostStats } = require('./raster_host.js');
 
 // 基本行為：4×4 畫面、16 位元、不貼圖的全畫面三角形
 {
@@ -183,6 +183,36 @@ console.log('raster_host.test.js OK' + (cases ? `：${cases} 組，${pxAll} 像�
   d = collect(mem, 0, 0, false);
   assert.strictEqual(d.zIn, false, 'z 超界 zIn=false');
   console.log('prepare UV 檢查 + zIn OK');
+}
+{ // collect texflags：無接縫 WRAP 免展開、仿射 iw 原地設 1；有接縫才展開 unwrap
+  const mem = new ArrayBuffer(1 << 20), P = new Int32Array(mem), U = new Uint32Array(mem), F = new Float32Array(mem), W = new Uint16Array(mem);
+  const VA = 0x10000, IA = 0x20000;
+  P[0] = 0x40000; P[1] = 1600; P[2] = 16; P[4] = 4; P[5] = 1;
+  P[6] = 0xC0000; P[7] = 256; P[8] = 1; P[9] = 128; P[10] = 128; P[14] = 1; P[42] = 800;
+  [VA, 32, 16, IA, 24, 4, 16, 24, -1, 1, 0, 600].forEach((x, i) => { P[46 + i] = x; });
+  for (let t = 0; t < 8; t++) { W[IA / 2 + t * 3] = t; W[IA / 2 + t * 3 + 1] = t + 1; W[IA / 2 + t * 3 + 2] = t + 4; }
+  const setUV = (fn) => { for (let i = 0; i < 16; i++) { const v = VA / 4 + i * 8;
+    F[v] = (i % 4) * 32; F[v + 1] = (i >> 2) * 32; F[v + 2] = 0.5; F[v + 3] = 2; U[v + 4] = 0xFFFFFFFF;
+    const [u, w] = fn(i); F[v + 6] = u; F[v + 7] = w; } };
+  const skip0 = hostStats.texExpandSkip || 0, exp0 = hostStats.texExpand || 0;
+  setUV((i) => [0.1 + (i % 4) * 0.1, 0.1 + (i >> 2) * 0.1]); U[76] = 0x46525700 | 3;   // WRAP 無接縫
+  let d = collect(mem, 0, 0, false);
+  assert.strictEqual(d.nt, 8); assert.strictEqual(d.nv, 12, '無接縫 WRAP 免展開 nv=12, got ' + d.nv);
+  assert.strictEqual(d.vx[5], 2, '無仿射 iw 不動');
+  U[76] = 0x46525700 | 7;   // WRAP+仿射無接縫
+  d = collect(mem, 0, 0, false);
+  assert.strictEqual(d.nv, 12, 'WRAP+仿射無接縫免展開');
+  for (let i = 0; i < d.nv; i++) assert.strictEqual(d.vx[i * 6 + 5], 1, '仿射 iw 原地設 1');
+  U[76] = 0x46525700 | 4;   // 純仿射
+  d = collect(mem, 0, 0, false);
+  assert.strictEqual(d.nv, 12, '純仿射免展開');
+  for (let i = 0; i < d.nv; i++) assert.strictEqual(d.vx[i * 6 + 5], 1, '純仿射 iw=1');
+  setUV((i) => [(i % 4) / 3, (i >> 2) / 3]); U[76] = 0x46525700 | 3;   // 跨接縫（u 1.0 對 0.0）
+  d = collect(mem, 0, 0, false);
+  assert.strictEqual(d.nv, 24, '有接縫才展開 nv=24, got ' + d.nv);
+  assert((hostStats.texExpandSkip || 0) >= skip0 + 3, 'texExpandSkip 計數');
+  assert((hostStats.texExpand || 0) >= exp0 + 1, 'texExpand 計數');
+  console.log('collect texflags 免展開 OK');
 }
 { // 客體位址上的宿主旗標不可共用（顯示卡旗標曾和影片解碼器撞在 0x00f011a4，影片因此不播）
   const fs = require('fs'), path = require('path'), at = new Map();

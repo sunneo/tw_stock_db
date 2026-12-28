@@ -189,6 +189,10 @@ for (const fast of [{ spec: true, zpos: true, hwtex: true }, { spec: false, zpos
   r.discard(FB2, 1600 * 600); blit(3); r.submit();   // 目的表面被丟棄後 pair 快取失效、重建不拿舊表面
   blit(4); r.submit();
   assert(r.stats.blitPairHits >= 100, 'discard 後 pair 快取重建 ' + r.stats.blitPairHits);
+  assert(r.stats.drawBundleHits > 0, 'draw 目標 bundle 快取有命中 ' + r.stats.drawBundleHits);
+  r.discard(FB, 1600 * 600); batch(); r.submit();   // bundle 表面被丟棄後失效、重建不拿舊表面
+  batch(); r.submit();
+  assert(r.stats.drawBundleHits > 0, 'discard 後 bundle 重建');
   console.log('raster_webgl blit batch OK 每顆 GL 呼叫', (calls.length / 100).toFixed(2));
 }
 

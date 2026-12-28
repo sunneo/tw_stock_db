@@ -252,7 +252,7 @@ function createRenderer(opts) {
   let vdata = new ArrayBuffer(32 * 4096), vf = new Float32Array(vdata), vu = new Uint32Array(vdata), idata = new Uint32Array(8192), pv = 0, pi = 0;
   /* 多段累積：狀態/貼圖不同也不必逐批 submit，頂點/索引進同一緩衝，submit 時一次上傳、逐段設狀態畫。
    * 順序不變；任何讀寫畫面/深度/貼圖的動作前 submit() 全送出（既有呼叫點不變）。 */
-  const segs = [];
+  const segs = [];   /* seg 物件池試過是負收益（形狀多型＋逐欄賦值不如 literal），不要再試 */
   const MAX_PEND_VERTS = 32768;
   function reserve(nv, ni) {
     if ((pv + nv) * 32 > vdata.byteLength) { const old = new Uint8Array(vdata, 0, pv * 32); vdata = new ArrayBuffer((pv + nv) * 64); new Uint8Array(vdata).set(old); vf = new Float32Array(vdata); vu = new Uint32Array(vdata); }
@@ -366,6 +366,10 @@ function createRenderer(opts) {
   const colors = new Map(), depths = new Map(), textures = new Map(), fbos = new Map();
   let colorsGen = 0; const texCand = new Map(); const texByAddr = new Map();   /* 位址→貼圖快取項，免每批組字串鍵 */   /* 貼圖與畫面重疊的候選清單快取，畫面集合變了（colorsGen）就失效 */
   let lastTarget = null;
+  /* draw 目標 bundle 快取：同 fb/尺寸/深度連續繪圖（常態）一次比對命中，免 colorSurface＋
+   * depthSurface＋target＋兩次 upload 檢查的函式呼叫。只在 lazy 且表面不 fresh/stale 時用
+   * （upload 本來就會直接 return）；表面被 drop（evict/discard/loadState）時失效。 */
+  let lastDraw = null;
   const texFormat = fast.hwtex ? gl.RGBA8 : gl.RGBA8UI;
   const dummy = makeTex(texFormat, 1, 1);   // 沒貼圖時也要綁一張型別相符的貼圖（取樣器型別要相符，也避免綁到畫面本身）
 
@@ -560,6 +564,7 @@ function createRenderer(opts) {
     map.delete(k); if (lastColor === s) lastColor = null;
     if (lastColorSurf === s) lastColorSurf = null; if (lastDepthSurf === s) lastDepthSurf = null;
     if (lastBlitPair && (lastBlitPair.a === s || lastBlitPair.b === s)) lastBlitPair = null;
+    if (lastDraw && (lastDraw.c === s || lastDraw.z === s)) lastDraw = null;
     for (const [fk, f] of fbos) if (f.c === s || f.z === s) { gl.deleteFramebuffer(f.fbo); fbos.delete(fk); }
   }
   /* 客體要釋放或搬走這段記憶體：丟掉顯示卡上的副本，不讀回（寫回已釋放的記憶體會弄壞別人） */
@@ -731,13 +736,21 @@ function createRenderer(opts) {
     const mem = memOf(buffer, base);
     const timed = (drawSeq++ & 63) === 0;
     let t0 = timed ? now() : 0;
-    const c = colorSurface(buffer, base, fb, sw, h, pitch, bpp);
-    const z = zp ? depthSurface(buffer, base, zp, sw, c.h) : null;
-    if (z && z.h < c.h) { stats.rejected++; return null; }
-    uploadColor(c, mem); if (z) uploadDepth(z, mem);
+    let c, z, fbo;
+    const ld = lastDraw;
+    if (ld && mode === 'lazy' && ld.fb === fb && ld.pitch === pitch && ld.bpp === bpp && ld.sw === sw && ld.h === h && ld.zp === zp
+      && !ld.c.fresh && !ld.c.stale && (!ld.z || (!ld.z.fresh && !ld.z.stale))) {
+      c = ld.c; z = ld.z; fbo = ld.fbo; stats.drawBundleHits = (stats.drawBundleHits || 0) + 1;
+    } else {
+      c = colorSurface(buffer, base, fb, sw, h, pitch, bpp);
+      z = zp ? depthSurface(buffer, base, zp, sw, c.h) : null;
+      if (z && z.h < c.h) { stats.rejected++; return null; }
+      uploadColor(c, mem); if (z) uploadDepth(z, mem);
+      fbo = target(c, z);
+      lastDraw = { fb, pitch, bpp, sw, h, zp, c, z, fbo };
+    }
     lastColor = c;
     const tex = kind && !exp.noUpload ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th, !single && p[73] === 0x56524554 ? p[72] >>> 0 : undefined) : null;   // 72＝貼圖序號、73＝'VERV' 魔數（客體轉接層填）
-    const fbo = target(c, z);
     if (timed) { stats.uploadMs += (now() - t0) * 64; t0 = now(); }
 
     /* 有頂點 z 超出 0..1 就不能讓硬體依位置裁剪；collect 已在 prepare 順手算好（d.zIn），
@@ -760,7 +773,8 @@ function createRenderer(opts) {
     if (segs.length && (pv + d.nv > MAX_PEND_VERTS || segs.length >= 1024)) submit();
     let seg = segs[segs.length - 1];
     if (!seg || seg.bl || opts.noMerge || !same(seg, want)) {
-      seg = { fbo, prog, st: st.slice(), w: c.w, h: c.h, tw: want.tw, th: want.th, aref: want.aref, tex: want.tex, sampler: want.sampler,
+      /* spec 特化時 st 已編進著色器，same/submitSeg 都不讀 seg.st，免每 seg slice 一份 */
+      seg = { fbo, prog, st: fast.spec ? null : st.slice(), w: c.w, h: c.h, tw: want.tw, th: want.th, aref: want.aref, tex: want.tex, sampler: want.sampler,
         blend: p[16], opaque: want.opaque, z, zfn, zwr, start: pi, count: 0 };
       segs.push(seg);
     }
