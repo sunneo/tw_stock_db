@@ -163,6 +163,27 @@ console.log('raster_host.test.js OK' + (cases ? `：${cases} 組，${pxAll} 像�
   assert.deepStrictEqual([d.vx[5], d.vx[11], d.vx[17]], [1, 1, 1], 'collect affine iw=1');
   console.log('CLAMP/WRAPU single-blob + collect OK');
 }
+{ // prepare UV 檢查與 zIn：引用到的野 UV 才整批退回，未引用不擋
+  const mem = new ArrayBuffer(1 << 20), P = new Int32Array(mem), U = new Uint32Array(mem), F = new Float32Array(mem), W = new Uint16Array(mem);
+  const VA = 0x10000, IA = 0x20000;
+  P[0] = 0x40000; P[1] = 1600; P[2] = 16; P[4] = 4; P[5] = 1;
+  P[6] = 0xC0000; P[7] = 256; P[8] = 1; P[9] = 128; P[10] = 128; P[11] = 1; P[12] = 1; P[14] = 1; P[42] = 800;
+  [VA, 32, 16, IA, 24, 4, 16, 24, -1, 1, 0, 600].forEach((x, i) => { P[46 + i] = x; });
+  for (let i = 0; i < 16; i++) { const v = VA / 4 + i * 8;
+    F[v] = (i % 4) * 32; F[v + 1] = (i >> 2) * 32; F[v + 2] = 0.5; F[v + 3] = 1; U[v + 4] = 0xFFFFFFFF; F[v + 6] = (i % 4) / 3; F[v + 7] = (i >> 2) / 3; }
+  for (let t = 0; t < 8; t++) { W[IA / 2 + t * 3] = t; W[IA / 2 + t * 3 + 1] = t + 1; W[IA / 2 + t * 3 + 2] = t + 4; }
+  let d = collect(mem, 0, 0, false);
+  assert.strictEqual(d.nt, 8); assert.strictEqual(d.zIn, true, 'z 全在 0..1');
+  F[VA / 4 + 15 * 8 + 6] = 1e6;   // 未被引用的頂點野 UV：不擋
+  d = collect(mem, 0, 0, false);
+  assert(d && d.nt === 8, '未引用野 UV 不退回');
+  F[VA / 4 + 3 * 8 + 6] = 1e6;    // 被引用的野 UV：整批退回
+  assert.strictEqual(collect(mem, 0, 0, false), null, '引用野 UV 退回');
+  F[VA / 4 + 3 * 8 + 6] = 0.5; F[VA / 4 + 2] = 1.5;   // z 超出 0..1
+  d = collect(mem, 0, 0, false);
+  assert.strictEqual(d.zIn, false, 'z 超界 zIn=false');
+  console.log('prepare UV 檢查 + zIn OK');
+}
 { // 客體位址上的宿主旗標不可共用（顯示卡旗標曾和影片解碼器撞在 0x00f011a4，影片因此不播）
   const fs = require('fs'), path = require('path'), at = new Map();
   for (const f of ['raster_host.js', 'indeo_host.js', '../gfx-idiom/gl_forward.js', '../gfx-idiom/glide_forward.js'])

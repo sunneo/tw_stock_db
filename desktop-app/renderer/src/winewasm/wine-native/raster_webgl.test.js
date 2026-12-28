@@ -135,6 +135,7 @@ function scenario(fast, useScan) {
   batch({ tex: TEX1, ver: 112 }); r.submit();
   assert.deepStrictEqual(gl._calls.slice(mark).filter((c) => c[0] === 'texSubImage2D'),
     [['texSubImage2D', 0, 20, 128, 1]], '換 texver 只上傳改列');
+  assert(r.stats.texHitFast > 0, 'texver hit 走單次 Map get 快路徑 ' + r.stats.texHitFast);
   return { draws: gl._draws, perBatch,
     tex: gl._textures.filter((x) => x.w === 128 && x.h === 128).map((x) => Buffer.from(x.data).toString('hex')) };
 }

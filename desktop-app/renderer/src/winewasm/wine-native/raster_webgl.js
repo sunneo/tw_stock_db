@@ -649,19 +649,29 @@ function createRenderer(opts) {
    * 序號相同＝內容沒變，跳過整張 memcmp（500 批／幀時這是宿主最大的單項成本）。 */
   function texture(mem, buffer, base, addr, pitch, kind, w, h, ver) {
     const len = pitch * h;
-    { let cand = texCand.get(addr);
-      if (!cand || cand.gen !== colorsGen || cand.len !== len) { const list = []; for (const s of colors.values()) if (overlaps(s, addr, len)) list.push(s);
-        if (texCand.size > 4096) texCand.clear(); cand = { gen: colorsGen, len, list }; texCand.set(addr, cand); }
-      for (const s of cand.list) if (s.gpu) { clipGpu(s, addr, len); readColor(s, buffer, base); } }   // 拿畫過的畫面當貼圖
     let t, key;
+    /* byAddr 先查：尺寸相符時重疊畫面候選清單就掛在貼圖項上（candGen/candList），
+     * texver 命中整條路只剩這一次 Map get（舊路徑 texCand＋texByAddr＋textures 三次）。
+     * byAddr 指向的項被 LRU 擠掉時 texByAddr 同步刪除、loadState 兩表一起清，
+     * 所以命中不必再回 textures 驗證還在不在。 */
     const byAddr = texByAddr.get(addr);
-    if (byAddr && byAddr.pitch === pitch && byAddr.kind === kind && byAddr.w === w && byAddr.h === h && textures.get(byAddr.key) === byAddr) {
+    if (byAddr && byAddr.pitch === pitch && byAddr.kind === kind && byAddr.w === w && byAddr.h === h) {
+      if (byAddr.candGen !== colorsGen) { const list = []; for (const s of colors.values()) if (overlaps(s, addr, len)) list.push(s);
+        byAddr.candGen = colorsGen; byAddr.candList = list; }
+      for (const s of byAddr.candList) if (s.gpu) { clipGpu(s, addr, len); readColor(s, buffer, base); }   // 拿畫過的畫面當貼圖
       if (ver !== undefined && byAddr.ver === ver) {   // 序號命中：不組鍵、不動 LRU（64 次命中才刷新一次，熱貼圖不會被擠掉）
         if (((byAddr.hits = (byAddr.hits || 0) + 1) & 63) === 0) { textures.delete(byAddr.key); textures.set(byAddr.key, byAddr); }
+        stats.texHitFast = (stats.texHitFast || 0) + 1;
         return byAddr.tex;
       }
       t = byAddr; key = byAddr.key;
+    } else {
+      let cand = texCand.get(addr);
+      if (!cand || cand.gen !== colorsGen || cand.len !== len) { const list = []; for (const s of colors.values()) if (overlaps(s, addr, len)) list.push(s);
+        if (texCand.size > 4096) texCand.clear(); cand = { gen: colorsGen, len, list }; texCand.set(addr, cand); }
+      for (const s of cand.list) if (s.gpu) { clipGpu(s, addr, len); readColor(s, buffer, base); }
     }
+    if (t) { /* byAddr 命中但序號不同：走下面比對/上傳 */ }
     else if (lastTex && lastTex.addr === addr && lastTex.pitch === pitch && lastTex.kind === kind && lastTex.w === w && lastTex.h === h && textures.get(lastTex.key) === lastTex.t) { t = lastTex.t; key = lastTex.key; }
     else { key = addr + '/' + pitch + '/' + kind + '/' + w + '/' + h; t = textures.get(key); }
     if (t) { textures.delete(key); textures.set(key, t);
@@ -696,10 +706,17 @@ function createRenderer(opts) {
   }
 
   const wantScratch = {}; const stScratch = new Array(10);
+  /* 參數 view 快取＋計時取樣：每批 new Int32Array 與兩次 performance.now() 是純配置/呼叫，
+   * 500 批/幀時看得見。計時 64 批取 1 批放大 64 倍，stats.uploadMs/drawMs 維持近似總量。 */
+  let pBuf = null, pBase = -1, pPtr = -1, pSingle = null, pView = null, drawSeq = 0;
   /** buffer/base＝客體記憶體；d＝raster_host.collect() 的結果；paramPtr 同軟體路徑。畫好回 true，不支援回 null（未改任何像素）。 */
   function draw(buffer, base, paramPtr, d, single) {
     if (gl.isContextLost()) return null;
-    const p = new Int32Array(buffer, base + paramPtr, single ? 46 : 77);
+    if (buffer !== pBuf || base !== pBase || paramPtr !== pPtr || !!single !== pSingle) {
+      pBuf = buffer; pBase = base; pPtr = paramPtr; pSingle = !!single;
+      pView = new Int32Array(buffer, base + paramPtr, single ? 46 : 77);
+    }
+    const p = pView;
     const fb = p[0] >>> 0, pitch = p[1], bpp = p[2], zp = p[3] >>> 0, zfn = p[4], zwr = p[5], kind = p[8], tw = p[9], th = p[10], sw = p[42];
     if (!d.nt) return true;
     let x0, y0, x1, y1;
@@ -712,7 +729,8 @@ function createRenderer(opts) {
       || !fits(buffer, base, fb, pitch * h) || (zp && !fits(buffer, base, zp, sw * 4 * h))
       || (kind && (tw <= 0 || th <= 0 || tw > maxTex || th > maxTex || (p[7] & 3) || p[7] < tw * (kind === 4 ? 4 : 2) || !fits(buffer, base, p[6] >>> 0, p[7] * th)))) { stats.rejected++; return null; }
     const mem = memOf(buffer, base);
-    let t0 = now();
+    const timed = (drawSeq++ & 63) === 0;
+    let t0 = timed ? now() : 0;
     const c = colorSurface(buffer, base, fb, sw, h, pitch, bpp);
     const z = zp ? depthSurface(buffer, base, zp, sw, c.h) : null;
     if (z && z.h < c.h) { stats.rejected++; return null; }
@@ -720,10 +738,12 @@ function createRenderer(opts) {
     lastColor = c;
     const tex = kind && !exp.noUpload ? texture(mem, buffer, base, p[6] >>> 0, p[7], kind, tw, th, !single && p[73] === 0x56524554 ? p[72] >>> 0 : undefined) : null;   // 72＝貼圖序號、73＝'VERV' 魔數（客體轉接層填）
     const fbo = target(c, z);
-    stats.uploadMs += now() - t0; t0 = now();
+    if (timed) { stats.uploadMs += (now() - t0) * 64; t0 = now(); }
 
-    let zIn = true;   // 有頂點 z 超出 0..1 就不能讓硬體依位置裁剪
-    if (z && fast.zpos) for (let i = 0; i < d.nv; i++) { const vz = d.vx[i * 6 + 2]; if (!(vz >= 0 && vz <= 1)) { zIn = false; break; } }
+    /* 有頂點 z 超出 0..1 就不能讓硬體依位置裁剪；collect 已在 prepare 順手算好（d.zIn），
+     * 舊呼叫端沒給才在這裡掃。 */
+    let zIn = d.zIn !== undefined ? d.zIn : true;
+    if (d.zIn === undefined && z && fast.zpos) for (let i = 0; i < d.nv; i++) { const vz = d.vx[i * 6 + 2]; if (!(vz >= 0 && vz <= 1)) { zIn = false; break; } }
     const zpos = fast.zpos && (!z || zIn);
     if (fast.zpos && !zpos) stats.zFallbacks++;
     // 特化時把沒作用的狀態歸零，減少變體數
@@ -750,7 +770,7 @@ function createRenderer(opts) {
     const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
     unionInto(c, cx0, cy0, cx1, cy1);
     if (z && zwr) unionInto(z, cx0, cy0, cx1, cy1);
-    stats.draws++; stats.tris += d.nt; stats.drawMs += now() - t0;
+    stats.draws++; stats.tris += d.nt; if (timed) stats.drawMs += (now() - t0) * 64;
     if (mode === 'each' || api.strict) { readColor(c, buffer, base); if (z) readDepth(z, buffer, base); }
     return true;
   }

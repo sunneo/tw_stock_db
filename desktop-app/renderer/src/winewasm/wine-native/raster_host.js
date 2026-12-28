@@ -256,24 +256,27 @@ function xform(x, y, z) {   // 結果放 ox oy oz ow（ow＝1/w）；在視點�
   return true;
 }
 let cap = 0, VX, VC, VS, VO, TI, TB, tcap = 0;
-let prepNv = 0; const prepBBox = [0, 0, 0, 0];   /* prepare 順手算的頂點數上限與外框，collect／顯示卡路徑免再掃一遍 */
+let prepNv = 0, prepZIn = true; const prepBBox = [0, 0, 0, 0];   /* prepare 順手算的頂點數上限、外框與 z 是否全在 0..1，collect／顯示卡路徑免再掃一遍 */
 /* 整批的前半段（轉換頂點、剔除、外框），軟體與顯示卡共用。回傳三角形數（TI＝頂點索引三個一組、TB＝x0 x1 y0 y1），-1＝貼圖座標超出範圍 */
 function prepare(buffer, base, paramPtr) {
   views(buffer, base); const q = paramPtr >>> 2; setup(q);
   const vp = u32[q + 46], st = u32[q + 47] >>> 2, nv = u32[q + 48], ip = u32[q + 49] >>> 1, n = u32[q + 50], type = i32[q + 51];
   const co = i32[q + 52], to = i32[q + 53], so = i32[q + 54], tl = i32[q + 55], cull = i32[q + 56], sh = i32[q + 57];
+  const coW = co >> 2, soW = so >> 2, toW = to >> 2;
   // 有索引時先找最大值：頂點只轉換一次（索引可能超過宣告的個數，照客體原本的行為不擋）
+  // （UV 檢查併進這趟掃描量過是負收益：每索引多讀客體頂點的 rhw/UV，省下的第二趟掃描補不回來）
   let nmax = n;
   if (ip) { nmax = 0; for (let i = 0; i < n; i++) { const k = u16[ip + i]; if (k >= nmax) nmax = k + 1; } }
   if (nmax > cap) { cap = nmax * 2; VX = new Float32Array(cap * 6); VC = new Uint32Array(cap); VS = new Int32Array(cap); VO = new Uint8Array(cap); }   // VX 每頂點 x y z u v iw
   if (!tl) loadXform(q + 58, u32[q + 69], u32[q + 70], u32[q + 71]);
-  const coW = co >> 2, soW = so >> 2, toW = to >> 2;
   /* 非索引時引用到的就是全部頂點，UV 範圍檢查併進下面迴圈免再掃一遍；索引時引用子集，維持分開檢查 */
   const checkUV = !ip && g_kind && to >= 0;
   const limUV = checkUV ? ((g_texflags & 3) ? 16000 - Math.max(g_tw, g_th) : 16000) : 0;
+  prepZIn = true;
   for (let i = 0, p = vp >>> 2, o = 0; i < nmax; i++, p += st, o += 6) {
     if (tl) { const iw = f32[p + 3]; VX[o] = f32[p]; VX[o + 1] = f32[p + 1]; VX[o + 2] = f32[p + 2]; VX[o + 5] = iw > 0 && iw < 1e30 ? iw : 1; VO[i] = iw < 0 ? 0 : 1; }
     else if (xform(f32[p], f32[p + 1], f32[p + 2])) { VX[o] = ox; VX[o + 1] = oy; VX[o + 2] = oz; VX[o + 5] = ow > 0 && ow < 1e30 ? ow : 1; VO[i] = 1; } else VO[i] = 0;
+    if (VO[i] && !(VX[o + 2] >= 0 && VX[o + 2] <= 1)) prepZIn = false;
     VC[i] = co >= 0 ? u32[p + coW] : 0xFFFFFFFF; VS[i] = so >= 0 ? u32[p + soW] & 0xFFFFFF : 0;
     if (to >= 0) { VX[o + 3] = f32[p + toW]; VX[o + 4] = f32[p + toW + 1]; } else { VX[o + 3] = 0; VX[o + 4] = 0; }
     if (checkUV && VO[i]) { const u = VX[o + 3] * g_tw, v = VX[o + 4] * g_th; if (!(u > -limUV && u < limUV && v > -limUV && v < limUV)) return -1; }
@@ -330,13 +333,14 @@ function collect(buffer, base, paramPtr, single) {
   if (!single) {
     const nt = prepare(buffer, base, paramPtr);
     if (nt < 0) return null;
-    d = { q, nt, nv: prepNv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS, bbox: nt ? prepBBox : null };   // vx 每頂點 6 個：x y z u v iw
+    d = { q, nt, nv: prepNv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS, bbox: nt ? prepBBox : null, zIn: prepZIn };   // vx 每頂點 6 個：x y z u v iw
   } else {
     setup(q);
     const vx = new Float32Array(18), vc = new Uint32Array(3), vs = new Uint32Array(3);
     const hasIw = u32[q + 75] === IW_MAGIC;
     for (let i = 0; i < 3; i++) { const o = q + 24 + i * 6; vx.set([f32[o], f32[o + 1], f32[o + 2], f32[o + 4], f32[o + 5], hasIw ? saneIw(f32[q + 72 + i]) : 1], i * 6); vc[i] = u32[o + 3]; vs[i] = u32[q + 43 + i] & 0xFFFFFF; }
-    d = { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs };
+    d = { q, nt: 1, nv: 3, ti: Uint32Array.of(0, 1, 2), tb: Int32Array.of(i32[q + 20], i32[q + 21], i32[q + 22], i32[q + 23]), vx, vc, vs,
+      zIn: vx[2] >= 0 && vx[2] <= 1 && vx[8] >= 0 && vx[8] <= 1 && vx[14] >= 0 && vx[14] <= 1 };
   }
   /* 顯示卡路徑：WRAPU／V unwrap 是逐三角形的，共享頂點做不到，展開成每三角形 3 個頂點再 unwrap；
    * TEXTUREPERSPECTIVE 關（仿射）把 iw 全設 1，著色器的透視校正就退化成仿射（同軟體 persp=0）。 */
@@ -344,20 +348,26 @@ function collect(buffer, base, paramPtr, single) {
     const nv = d.nt * 3;
     if (nv > xcap) { xcap = nv * 2; xvx = new Float32Array(xcap * 6); xvc = new Uint32Array(xcap); xvs = new Uint32Array(xcap); xti = new Uint32Array(xcap); }
     const vx = xvx, vc = xvc, vs = xvs, ti = xti;
-    /* 手抄 6 個浮點，不用 subarray+set：每頂點少一個 view 物件（500 批×24 頂點時這是 collect 的大項） */
+    /* 手抄 6 個浮點，不用 subarray+set：每頂點少一個 view 物件（500 批×24 頂點時這是 collect 的大項）。
+     * unwrap inline（同 unwrap1 算式）、首頂點對自己 unwrap 是恆等免算，旗標先拆成布林。 */
     const svx = d.vx, svc = d.vc, svs = d.vs, sti = d.ti, fl = g_texflags;
-    for (let t = 0; t < d.nt; t++) {
-      const a = sti[t * 3] * 6, au = svx[a + 3], av = svx[a + 4];
+    const wu = !!(fl & 1), wv = !!(fl & 2), aff = !!(fl & 4);
+    for (let t = 0, t3 = 0; t < d.nt; t++, t3 += 3) {
+      const a = sti[t3] * 6, au = svx[a + 3], av = svx[a + 4];
       for (let k = 0; k < 3; k++) {
-        const s = sti[t * 3 + k], so = s * 6, o = (t * 3 + k) * 6;
+        const s = sti[t3 + k], so = s * 6, o = (t3 + k) * 6;
         vx[o] = svx[so]; vx[o + 1] = svx[so + 1]; vx[o + 2] = svx[so + 2];
-        vx[o + 3] = fl & 1 ? unwrap1(au, svx[so + 3]) : svx[so + 3];
-        vx[o + 4] = fl & 2 ? unwrap1(av, svx[so + 4]) : svx[so + 4];
-        vx[o + 5] = fl & 4 ? 1 : svx[so + 5];
-        vc[t * 3 + k] = svc[s]; vs[t * 3 + k] = svs[s]; ti[t * 3 + k] = t * 3 + k;
+        let u = svx[so + 3], v = svx[so + 4];
+        if (k) {
+          if (wu) { const df = au - u; if (df > -16 && df < 16) u += Math.floor(df + 0.5); }
+          if (wv) { const df = av - v; if (df > -16 && df < 16) v += Math.floor(df + 0.5); }
+        }
+        vx[o + 3] = u; vx[o + 4] = v;
+        vx[o + 5] = aff ? 1 : svx[so + 5];
+        vc[t3 + k] = svc[s]; vs[t3 + k] = svs[s]; ti[t3 + k] = t3 + k;
       }
     }
-    return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs, bbox: d.bbox };
+    return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs, bbox: d.bbox, zIn: d.zIn };
   }
   return d;
 }
