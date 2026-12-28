@@ -51,7 +51,9 @@
     + '.fml-bar input[type=search]{flex:1;min-width:160px;padding:4px 6px;border:1px solid #d0d7de;border-radius:5px;font:inherit}'
     + '.fml.max{position:fixed;inset:0;z-index:2147482000;border-radius:0;border:none;display:flex;flex-direction:column;overflow:auto}.fml.max .fml-wrap{max-height:none;flex:1;min-height:200px}'
     + '.fml-st{color:#59636e;font-size:12px}.fml-wrap{overflow:auto;max-height:520px;min-height:120px;resize:vertical}.fml-exp{max-height:40vh;overflow:auto;resize:vertical;min-height:40px}.fml-lyr .fml-st,.fml-bar .fml-st{flex:1}'
-    + '.fml-tbl{width:100%;border-collapse:collapse}.fml-tbl th,.fml-tbl td{padding:4px 6px;border-bottom:1px solid #eaeef2;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}'
+    + '.fml-tbl{width:100%;border-collapse:collapse;table-layout:fixed}.fml-tbl th,.fml-tbl td{padding:4px 6px;border-bottom:1px solid #eaeef2;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}'
+    + '.fml-tbl th:nth-child(1){width:32px}.fml-tbl th:nth-child(2){width:24%}.fml-tbl th:nth-child(3){width:24%}.fml-tbl th:nth-child(4){width:11%}.fml-tbl th:nth-child(5){width:8%}.fml-tbl th:nth-child(6){width:64px}.fml-tbl th:nth-child(7){width:13%}.fml-tbl th:nth-child(8){width:132px}'
+    + '.fml-tbl tr.fml-sp td{padding:0;border:none}'
     + '.fml-tbl th{background:#f6f8fa;position:sticky;top:0}.fml-tbl tr.gone td{color:#8c959f;text-decoration:line-through}'
     + '.fml-tbl td.bad{color:#cf222e}.fml-hit td{white-space:normal;color:#59636e;font-size:12px;padding-left:28px}'
     + '.fml-tbl tr.kid td{background:#fbfcfd}.fml-tbl button.tg{border:none;background:none;padding:0 4px;font-size:12px}'
@@ -105,12 +107,15 @@
   }
 
   // 版本標記：主控台第一行可以確認載入的是新版（分段匯出、逐行匯入、分段儲存）
-  var BUILD_MARK = '[musiclib] 資料庫版式 jsonl v2（分段匯出／逐行匯入／分段儲存）';
+  var BUILD_MARK = '[musiclib] virtual list v1（清單只渲染可見區，39xx 首不整表建 DOM）';
   function mount(container, opts) {
     try { console.info(BUILD_MARK); } catch (_) { /* 沒有主控台就算了 */ }
     opts = opts || {};
     var lib = opts.library, host = opts.host || {}, queue = opts.queue || null;
     var q = '', scope = 'all', msg = '', sel = {}, unsub = null, expanded = {}, playTr = null, maxOn = false;
+    // virtual list 狀態：dispRows＝攤平的顯示列（曲目／歌詞 hit／播放卡），dispH＝每列高度（估高，渲染後實測修正），dispPre＝前綴和
+    var dispRows = [], dispH = [], dispPre = [0], curRows = [], curHits = {}, curDupK = {}, winStart = -1, winEnd = -1, scrollQueued = false;
+    var playKey = null;
     var xRunning = false, xProg = '', expRunning = false, expProg = '', melRunning = false, melProg = '', ytRunning = false;
     var root = h('div', 'fml');
     var style = h('style'); style.textContent = CSS; root.appendChild(style);
@@ -333,6 +338,7 @@
     var tbl = h('table', 'fml-tbl');
     var thead = h('thead'), tbody = h('tbody');
     tbl.appendChild(thead); tbl.appendChild(tbody); wrap.appendChild(tbl);
+    wrap.addEventListener('scroll', onWrapScroll);
     var foot = h('div', 'fml-foot');
 
     var fIn = h('input'); fIn.type = 'file'; fIn.multiple = true; fIn.style.display = 'none';
@@ -384,11 +390,9 @@
     // 播放：卡片接在列的下面（一次只開一張）；重新整理清單時卡片會消失，再按一次按鈕即可
     function playRow(rec, anchor) {
       if (!host.play || typeof FaMediaPlay === 'undefined') { msg = '播放不可用（需要桌面版）'; render(); return; }
-      if (playTr && playTr.parentNode) playTr.parentNode.removeChild(playTr);
-      playTr = h('tr', 'fml-hit'); var td = h('td'); td.colSpan = COLS.length + 1;
-      td.appendChild(FaMediaPlay.mount(rec, host.play));
-      playTr.appendChild(td);
-      anchor.parentNode.insertBefore(playTr, anchor.nextSibling);
+      // 播放卡是攤平列的一列（接在該曲目下面）；卡片節點保留重用，捲出可見區再捲回來不重掛、不重播
+      playKey = rec.key; playTr = null;
+      flattenRows(); renderWindow(true);
     }
 
     // 移除：先算計畫（planFn(includeDerived) → plan），說明會發生什麼，再確認；原始檔不刪，衍生檔才刪並確認消失
@@ -427,55 +431,135 @@
     }
     function removeOne(r) { removeFlow(function (inc) { return lib.planRemove([r.key], { includeDerived: inc, isDerivedPath: isDp() }); }, r.name); }
 
+    // ───── virtual list ─────
+    // 39xx 首整表建 DOM 約 4 萬節點，點什麼都卡；改成只渲染可見區＋overscan，上下 spacer 列撐總高。
+    // 列高：先估（一般列 35、擷取產物列多一行說明 50、歌詞 hit 依字數估、播放卡 140），渲染後用 offsetHeight 實測修正並調整 spacer，捲動不跳。
+    var V_OVERSCAN = 15;
+    function estHeight(d) {
+      if (d.t === 'play') return 140;
+      if (d.t === 'hit') return 26 + Math.ceil(String(d.hit.text || '').length / 80) * 17;
+      return d.r.derivedFrom ? 50 : 35;
+    }
+    function flattenRows() {
+      dispRows = []; dispH = [];
+      curRows.forEach(function (x) {
+        dispRows.push({ t: 'rec', x: x, r: x.rec });
+        if (playKey && playKey === x.rec.key) dispRows.push({ t: 'play', r: x.rec });
+        (curHits[x.rec.key] || []).forEach(function (hit) { dispRows.push({ t: 'hit', hit: hit }); });
+      });
+      dispH = dispRows.map(estHeight);
+      rebuildPrefix();
+      winStart = -1; winEnd = -1;
+    }
+    function rebuildPrefix() {
+      dispPre = [0];
+      for (var i = 0; i < dispH.length; i++) dispPre.push(dispPre[i] + dispH[i]);
+    }
+    function spacerRow(px) {
+      var tr = h('tr', 'fml-sp'); var td = h('td'); td.colSpan = COLS.length + 1;
+      td.style.height = Math.max(0, Math.round(px)) + 'px';
+      tr.appendChild(td); return tr;
+    }
+    function buildRow(d) {
+      if (d.t === 'hit') {
+        var ht = h('tr', 'fml-hit'); var htd = h('td'); htd.colSpan = COLS.length + 1;
+        htd.textContent = '〔' + M.formatDuration(d.hit.start) + '–' + M.formatDuration(d.hit.end) + '〕' + d.hit.text;
+        ht.appendChild(htd); return ht;
+      }
+      if (d.t === 'play') {
+        if (!playTr) {
+          playTr = h('tr', 'fml-hit'); var ptd = h('td'); ptd.colSpan = COLS.length + 1;
+          ptd.appendChild(FaMediaPlay.mount(d.r, host.play));
+          playTr.appendChild(ptd);
+        }
+        return playTr;
+      }
+      var x = d.x, r = d.r;
+      var tr = h('tr', x.depth ? 'kid' : null); if (r.status === 'missing') tr.className = (tr.className ? tr.className + ' ' : '') + 'gone';
+      var cb = h('input'); cb.type = 'checkbox'; cb.checked = !!sel[r.key];
+      cb.onchange = function () { if (cb.checked) sel[r.key] = true; else delete sel[r.key]; foot.textContent = selText(); };
+      var td0 = h('td'); td0.appendChild(cb); tr.appendChild(td0);
+      tr.appendChild(h('td', null, r.path));
+      var nameTd = h('td');
+      nameTd.style.paddingLeft = (6 + x.depth * 22) + 'px';
+      if (x.kidCount) {
+        var tg = h('button', 'tg', x.expanded ? '▾' : '▸'); tg.title = '展開／收合擷取產物';
+        tg.onclick = function () { expanded[r.key] = !x.expanded; render(); };
+        nameTd.appendChild(tg); nameTd.appendChild(document.createTextNode(' '));
+      }
+      nameTd.appendChild(document.createTextNode(r.name + (r.status === 'missing' ? '（已消失）' : '') + (x.orphan ? '（來源已移除）' : '')));
+      if (curDupK[r.key]) nameTd.appendChild(h('span', 'fml-dup', ' 重複'));
+      if (r.derivedFrom) nameTd.appendChild(h('div', 'fml-st', '擷取產物（不是檔案系統上的檔案）' + (r.derivedMethod ? '｜擷取方式：' + r.derivedMethod : '')));
+      tr.appendChild(nameTd);
+      tr.appendChild(h('td', null, r.album || ''));
+      tr.appendChild(h('td', null, r.label || r.kind));
+      tr.appendChild(h('td', null, M.formatDuration(r.durationSec) + (r.durationApprox ? '…' : '')));
+      var lc = h('td', (r.lyricStatus === 'failed' ? 'bad' : null), lyricCell(r)); lc.title = r.lyricStatus === 'failed' ? (r.lyricError || '') : '';
+      tr.appendChild(lc);
+      var ops = h('td');
+      var pb = h('button', null, '▶ 播放');
+      pb.disabled = !host.play || typeof FaMediaPlay === 'undefined';
+      pb.onclick = function () { playRow(r, tr); };
+      var rb = h('button', null, '移除'); rb.onclick = function () { removeOne(r); };
+      ops.appendChild(pb); ops.appendChild(rb); tr.appendChild(ops);
+      return tr;
+    }
+    function renderWindow(force) {
+      var n = dispRows.length;
+      var vh = wrap.clientHeight || 520, st = wrap.scrollTop || 0;
+      var total = dispPre[n] || 0;
+      if (st > Math.max(0, total - vh)) { st = Math.max(0, total - vh); if (wrap.scrollTop) wrap.scrollTop = st; }
+      // 二分找可見範圍
+      var lo = 0, hi = n;
+      while (lo < hi) { var mid = (lo + hi) >> 1; if (dispPre[mid + 1] <= st) lo = mid + 1; else hi = mid; }
+      var first = lo; lo = first; hi = n;
+      while (lo < hi) { var mid2 = (lo + hi) >> 1; if (dispPre[mid2] < st + vh) lo = mid2 + 1; else hi = mid2; }
+      var last = Math.max(first, lo - 1);
+      var ws = Math.max(0, first - V_OVERSCAN), we = Math.min(n, last + 1 + V_OVERSCAN);
+      if (!force && ws === winStart && we === winEnd) return;
+      winStart = ws; winEnd = we;
+      var frag = (document.createDocumentFragment ? document.createDocumentFragment() : null);
+      var hostEl = frag || tbody;
+      if (!frag) tbody.innerHTML = '';
+      var topSp = spacerRow(dispPre[ws]); hostEl.appendChild(topSp);
+      var rendered = [];
+      for (var i = ws; i < we; i++) { var tr = buildRow(dispRows[i]); hostEl.appendChild(tr); rendered.push([i, tr]); }
+      var botSp = spacerRow(total - dispPre[we]); hostEl.appendChild(botSp);
+      if (frag) { tbody.innerHTML = ''; tbody.appendChild(frag); }
+      // 實測列高修正估高：只調整 spacer 與前綴和，不重渲染，避免捲動跳動
+      var changed = false;
+      rendered.forEach(function (pair) {
+        var oh = pair[1].offsetHeight;
+        if (oh > 0 && Math.abs(oh - dispH[pair[0]]) > 0.5) { dispH[pair[0]] = oh; changed = true; }
+      });
+      if (changed) {
+        rebuildPrefix();
+        topSp.children[0].style.height = Math.max(0, Math.round(dispPre[ws])) + 'px';
+        botSp.children[0].style.height = Math.max(0, Math.round(dispPre[n] - dispPre[we])) + 'px';
+      }
+    }
+    function onWrapScroll() {
+      if (scrollQueued) return;
+      scrollQueued = true;
+      var run = function () { scrollQueued = false; renderWindow(false); };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run); else run();
+    }
+
     function render() {
       var V = visibleSet();
-      var rows = M.buildTreeRows(V.recs, { expanded: expanded, forceExpand: V.searching });
-      var dupK = M.duplicateKeys(lib.records);
+      curRows = M.buildTreeRows(V.recs, { expanded: expanded, forceExpand: V.searching });
+      curHits = V.hits || {};
+      curDupK = M.duplicateKeys(lib.records);
+      playKey = null; playTr = null;   // 重新整理清單時播放卡消失（同舊行為）
       thead.innerHTML = '';
       var htr = h('tr'); var all = h('input'); all.type = 'checkbox';
-      all.checked = rows.length > 0 && rows.every(function (x) { return !!sel[x.rec.key]; });
-      all.onchange = function () { rows.forEach(function (x) { if (all.checked) sel[x.rec.key] = true; else delete sel[x.rec.key]; }); render(); };
+      all.checked = curRows.length > 0 && curRows.every(function (x) { return !!sel[x.rec.key]; });
+      all.onchange = function () { curRows.forEach(function (x) { if (all.checked) sel[x.rec.key] = true; else delete sel[x.rec.key]; }); render(); };
       var th0 = h('th'); th0.appendChild(all); htr.appendChild(th0);
       COLS.forEach(function (c) { htr.appendChild(h('th', null, c)); });
       thead.appendChild(htr);
-
-      tbody.innerHTML = '';
-      rows.forEach(function (x) {
-        var r = x.rec;
-        var tr = h('tr', x.depth ? 'kid' : null); if (r.status === 'missing') tr.className = (tr.className ? tr.className + ' ' : '') + 'gone';
-        var cb = h('input'); cb.type = 'checkbox'; cb.checked = !!sel[r.key];
-        cb.onchange = function () { if (cb.checked) sel[r.key] = true; else delete sel[r.key]; foot.textContent = selText(); };
-        var td0 = h('td'); td0.appendChild(cb); tr.appendChild(td0);
-        tr.appendChild(h('td', null, r.path));
-        var nameTd = h('td');
-        nameTd.style.paddingLeft = (6 + x.depth * 22) + 'px';
-        if (x.kidCount) {
-          var tg = h('button', 'tg', x.expanded ? '▾' : '▸'); tg.title = '展開／收合擷取產物';
-          tg.onclick = function () { expanded[r.key] = !x.expanded; render(); };
-          nameTd.appendChild(tg); nameTd.appendChild(document.createTextNode(' '));
-        }
-        nameTd.appendChild(document.createTextNode(r.name + (r.status === 'missing' ? '（已消失）' : '') + (x.orphan ? '（來源已移除）' : '')));
-        if (dupK[r.key]) nameTd.appendChild(h('span', 'fml-dup', ' 重複'));
-        if (r.derivedFrom) nameTd.appendChild(h('div', 'fml-st', '擷取產物（不是檔案系統上的檔案）' + (r.derivedMethod ? '｜擷取方式：' + r.derivedMethod : '')));
-        tr.appendChild(nameTd);
-        tr.appendChild(h('td', null, r.album || ''));
-        tr.appendChild(h('td', null, r.label || r.kind));
-        tr.appendChild(h('td', null, M.formatDuration(r.durationSec) + (r.durationApprox ? '≈' : '')));
-        var lc = h('td', (r.lyricStatus === 'failed' ? 'bad' : null), lyricCell(r)); lc.title = r.lyricStatus === 'failed' ? (r.lyricError || '') : '';
-        tr.appendChild(lc);
-        var ops = h('td');
-        var pb = h('button', null, '▶ 播放');
-        pb.disabled = !host.play || typeof FaMediaPlay === 'undefined';
-        pb.onclick = function () { playRow(r, tr); };
-        var rb = h('button', null, '移除'); rb.onclick = function () { removeOne(r); };
-        ops.appendChild(pb); ops.appendChild(rb); tr.appendChild(ops);
-        tbody.appendChild(tr);
-        (V.hits[r.key] || []).forEach(function (hit) {
-          var ht = h('tr', 'fml-hit'); var td = h('td'); td.colSpan = COLS.length + 1;
-          td.textContent = '〔' + M.formatDuration(hit.start) + '–' + M.formatDuration(hit.end) + '〕' + hit.text;
-          ht.appendChild(td); tbody.appendChild(ht);
-        });
-      });
+      flattenRows();
+      renderWindow(true);
       var total = lib.records.filter(function (r) { return r.status !== 'missing'; }).length;
       stat.textContent = (V.searching ? '找到 ' + V.count + ' 首' : '共 ' + total + ' 個檔案') + (msg ? '　' + msg : '');
       renderSources(); renderDups();
@@ -488,8 +572,9 @@
       srcBox.textContent = '';
       if (!lib.sources.length) { srcBox.textContent = '還沒有來源（加過的檔案或資料夾會列在這裡）'; return; }
       srcBox.appendChild(h('div', null, '來源管理（移除來源會從曲庫移除它的紀錄與擷取產物；原始檔不會被刪除）：'));
+      var srcCounts = {}; lib.records.forEach(function (r) { if (!r.derivedFrom) srcCounts[r.sourceId] = (srcCounts[r.sourceId] || 0) + 1; });
       lib.sources.forEach(function (s) {
-        var n = lib.records.filter(function (r) { return r.sourceId === s.id && !r.derivedFrom; }).length;
+        var n = srcCounts[s.id] || 0;
         var line = h('div', null, '・' + s.label + '（' + (s.type === 'folder' ? '資料夾' : '檔案') + '，' + n + ' 個原始檔）　');
         var b = h('button', null, '移除來源');
         b.onclick = function () { removeFlow(function (inc) { return lib.planSourceRemove(s.id, { includeDerived: inc, isDerivedPath: isDp() }); }, '來源：' + s.label); };
@@ -605,8 +690,8 @@
     bFolder.onclick = function () { pick('folder'); };
     fIn.onchange = function () { var src = fromFileList(fIn.files, false); fIn.value = ''; addFrom('file', src); };
     dIn.onchange = function () { var src = fromFileList(dIn.files, true); dIn.value = ''; addFrom('folder', src); };
-    search.oninput = function () { q = search.value; render(); };
-    sSel.onchange = function () { scope = sSel.value; render(); };
+    search.oninput = function () { q = search.value; wrap.scrollTop = 0; render(); };
+    sSel.onchange = function () { scope = sSel.value; wrap.scrollTop = 0; render(); };
     bDel.onclick = function () {
       var keys = Object.keys(sel).filter(function (k) { return lib.records.some(function (r) { return r.key === k; }); });
       if (!keys.length) { msg = '先勾選要移除的曲目'; render(); return; }
