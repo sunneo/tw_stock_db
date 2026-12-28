@@ -646,10 +646,13 @@ function attach(cpu) {
     }
     if (vec === 0xfa && (op === FLUSH_MAGIC || op === CLEAR_MAGIC || op === COPY_MAGIC || op === PRESENT_MAGIC || op === DISCARD_MAGIC || op === BLIT_MAGIC || op === TEXT_MAGIC)) {
       let r = 0;
+      const rec = globalThis.__faRasterRec;
+      if (rec && rec.beforeCommand) rec.beforeCommand(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0);
       if (gpu) {
         try { r = command(op, cpu.dv.buffer, cpu.dv.byteOffset, cpu.S[3] >>> 0); if (gpu.gl.isContextLost()) throw new Error('WebGL 內容遺失'); }
         catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host: 顯示卡停用，改用軟體：' + stats.lastError); gpu = null; r = 0; if (globalThis.__wineRasterPresent) globalThis.__wineRasterPresent(null); }
       }
+      if (rec && rec.afterCommand) rec.afterCommand(r);
       cpu.S[0] = r; return undefined;
     }
     if (vec === 0xfa && op === RING_MAGIC) {
@@ -671,12 +674,19 @@ function attach(cpu) {
       try {
         for (let i = 0; i < count; i++) {
           const e = head + 16 + i * 320, kind = ringView ? ringView[e >>> 2] : cpu.dv.getUint32(e, true), pp = e + 4;
+          const rec = globalThis.__faRasterRec;
           if (kind === 1) {
+            if (rec) rec.before(BATCH_MAGIC, cpu.dv.buffer, cpu.dv.byteOffset, pp);
             const g = gpu ? gpuDraw(cpu.dv.buffer, cpu.dv.byteOffset, pp, false) : null;
             const n = g !== null ? g : batch(cpu.dv.buffer, cpu.dv.byteOffset, pp);
+            if (rec) rec.after(n);
             stats.batches++; if (n !== 0xFFFFFFFF) { total += n; stats.pixels += n; }
           } else if (kind === 2 || kind === 3) {
-            if (gpu) { const r = command(kind === 2 ? BLIT_MAGIC : CLEAR_MAGIC, cpu.dv.buffer, cpu.dv.byteOffset, pp); total += r; }
+            const cop = kind === 2 ? BLIT_MAGIC : CLEAR_MAGIC;
+            if (rec && rec.beforeCommand) rec.beforeCommand(cop, cpu.dv.buffer, cpu.dv.byteOffset, pp);
+            let r = 0;
+            if (gpu) { r = command(cop, cpu.dv.buffer, cpu.dv.byteOffset, pp); total += r; }
+            if (rec && rec.afterCommand) rec.afterCommand(r);
           }
         }
       } catch (e) { stats.errors++; stats.lastError = String((e && e.stack) || e); console.error('raster_host ring: ' + stats.lastError); }

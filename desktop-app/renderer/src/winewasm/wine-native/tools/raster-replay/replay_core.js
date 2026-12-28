@@ -48,7 +48,7 @@ class Space {
     const fb = this.surface('fb', p[0], p[1]); p[0] = fb.addr;
     let z = null; if (p[3]) { z = this.surface('z', p[3], p[42] * 4); p[3] = z.addr; }
     let tex = 0; if (head.tex) { tex = this.tex.get(head.tex); if (tex === undefined) throw new Error('缺貼圖 ' + head.tex); p[6] = tex; }
-    const words = batch ? 72 : 46, ptr = SCRATCH;
+    const words = Math.min(p.length, 77), ptr = SCRATCH;   // 舊檔 72/46 字組照讀，新檔帶 texver/texflags
     if (batch) {
       let o = SCRATCH + 1024, off = 0;
       const put = (len) => { const a = o; data.copy(this.u8, a, off, off + len); off += len; o = (a + len + 15) & ~15; return a; };

@@ -13,7 +13,7 @@ function createRecorder(dir, env) {
   const every = +(env.RASTER_REC_EVERY || 10), len = +(env.RASTER_REC_LEN || 1), maxBytes = +(env.RASTER_REC_MAX_MB || 1500) * 1048576;
   const dense = String(env.RASTER_REC_DENSE || '').split(',').filter(Boolean).map((s) => { const [r, e, l] = s.split(':'); const [a, b] = r.split('-'); return { a: +a, b: +b, every: +e, len: +l }; });
   const t0 = Date.now();
-  let bytes = 0, burst = -1, cur = null, shadows = new Map(), blobs = new Set(), draws = 0;
+  let bytes = 0, burst = -1, cur = null, curCmd = null, shadows = new Map(), blobs = new Set(), draws = 0, cmds = 0, frames = 0;
 
   function emit(head, payload) {
     let z = null;
@@ -26,6 +26,12 @@ function createRecorder(dir, env) {
     let e = every, l = len, o = 0;
     for (const d of dense) if (t >= d.a && t < d.b) { e = d.every; l = d.len; o = d.a; }
     const k = Math.floor((t - o) / e); return (t - o) - k * e < l ? o * 100000 + k : -1;
+  }
+  function gate() {   // 回傳 t（秒）或 -1（不在錄製時段／超上限）；新 burst 重置影子
+    const t = (Date.now() - t0) / 1000, b = burstOf(t);
+    if (b < 0 || bytes > maxBytes) return -1;
+    if (b !== burst) { burst = b; shadows = new Map(); emit({ k: 'burst', t: +t.toFixed(2), b }); }
+    return t;
   }
   // 與上次繪圖後的影子比對，把客體在兩次繪圖之間寫過的列段記下來（含 Clear、Blt、Lock、客體自己畫的三角形）
   function sync(kind, addr, mem, rowBytes, rows) {
@@ -52,11 +58,9 @@ function createRecorder(dir, env) {
     before(op, buffer, base, ptr) {
       cur = null;
       if (op !== MAGIC && op !== BATCH_MAGIC) return;
-      const t = (Date.now() - t0) / 1000, b = burstOf(t);
-      if (b < 0 || bytes > maxBytes) return;
-      if (b !== burst) { burst = b; shadows = new Map(); emit({ k: 'burst', t: +t.toFixed(2), b }); }
+      const t = gate(); if (t < 0) return;
       const mem = new Uint8Array(buffer, base), dv = new DataView(buffer, base);
-      const words = op === BATCH_MAGIC ? 72 : 46, p = [];
+      const words = 77, p = [];   // 72/73 texver、75 iw magic、76 texflags：截斷會讓重播走慢路徑（影子比對）
       for (let i = 0; i < words; i++) p.push(dv.getUint32(ptr + i * 4, true));
       const fb = p[0], pitch = p[1] | 0, zp = p[3], sw = p[42], tex = p[6], tpitch = p[7] | 0, kind = p[8], th = p[10];
       let h;
@@ -94,7 +98,34 @@ function createRecorder(dir, env) {
       if (c.zp) { const zNow = Buffer.from(c.buffer, c.base + c.zp, c.sw * 4 * c.h); zNow.copy(c.sz.data); head.zh = fnv32(zNow); }
       emit(head, c.payload); draws++;
     },
-    stats: () => ({ draws, bytes, textures: blobs.size }),
+    /* 2D/呈現指令（ring kind2/3 與直接敲門共用）：參數原樣 18 字組，種類由 op 魔數分。
+     * blit/clear 先 sync 來源/目的表面（客體寫入），做完刪目的影子（GPU 結果不在客體記憶體，
+     * 下一筆 draw 的 sync 會整張重錄）；present 另外發 frame 切分。 */
+    beforeCommand(op, buffer, base, ptr) {
+      curCmd = null;
+      const t = gate(); if (t < 0) return;
+      const mem = new Uint8Array(buffer, base), dv = new DataView(buffer, base), p = [];
+      for (let i = 0; i < 18; i++) p.push(dv.getUint32(ptr + i * 4, true));
+      const kind = op === 0x58415253 ? 'blit' : op === 0x43415253 ? 'clear' : op === 0x50415253 ? 'present' : 'cmd';
+      if (kind === 'blit') {
+        if (p[0] && (p[3] | 0) > 0 && (p[2] | 0) > 0) sync('fb', p[0], mem, p[3] | 0, p[2] | 0);
+        if (p[4] && (p[7] | 0) > 0 && (p[6] | 0) > 0) sync('fb', p[4], mem, p[7] | 0, p[6] | 0);
+      } else if (kind === 'clear' && p[1] && (p[4] | 0) > 0 && (p[3] | 0) > 0) {
+        sync(p[0] === 1 ? 'fb' : 'z', p[1], mem, p[4] | 0, p[3] | 0);
+      } else if (kind === 'present' && p[0] && (p[3] | 0) > 0 && (p[2] | 0) > 0) {
+        sync('fb', p[0], mem, p[3] | 0, p[2] | 0);
+      }
+      curCmd = { kind, op, t: +t.toFixed(3), p };
+    },
+    afterCommand(r) {
+      const c = curCmd; curCmd = null;
+      if (!c) return;
+      emit({ k: c.kind, op: c.op, t: c.t, p: c.p, r: r | 0 }); cmds++;
+      if (c.kind === 'blit') shadows.delete('fb' + c.p[4]);
+      else if (c.kind === 'clear') shadows.delete((c.p[0] === 1 ? 'fb' : 'z') + c.p[1]);
+      else if (c.kind === 'present') { emit({ k: 'frame', i: frames, t: c.t }); frames++; }
+    },
+    stats: () => ({ draws, cmds, frames, bytes, textures: blobs.size }),
     close: () => fs.closeSync(fd),
   };
 }
