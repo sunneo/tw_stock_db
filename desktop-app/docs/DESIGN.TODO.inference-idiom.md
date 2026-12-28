@@ -191,3 +191,29 @@ dequant 計算、norm/attention 等小 op 的 dispatch 與不可平行段——
 不要再花輪次調 poll/mask/strict。profile 維持 mask 0x55 + poll100
 （無害、避 HT），不宣稱其單獨收益。
 下一步（里程碑 4）：observe+idiom 接線只記帳——hot shape 與 coverage counters。
+
+## observe+idiom 記帳接線（2026-12-29，排程里程碑 4）
+
+`inference_idiom.js` 新增只記帳、不改行為的 observer（flag `observe`/`idiom` 預設仍關）：
+
+- `decoderOps(layers)`：decoder op 模板（每層 rmsnorm→gemm(qkv)→rope→attention→kv→
+  gemm(o)→residual→rmsnorm→gemm→silu_mul→gemm→residual，尾段 rmsnorm→gemm(lm_head)→sampler）。
+  layers 由 caller 給；Qwen3-0.6B GGUF metadata `qwen3.block_count=28`（實機讀 header 確認），
+  共 339 ops/token。
+- `createObserver({flags, maxShapes})`：per hot-shape 聚合 count/tokens/sec/secPerToken、
+  idiom hits、covered/total ops；條目有界（預設 128，滿了只計 overflow 不長大）；
+  `snapshot()` 依 sec 排序並給總 coverage 與 idiomTotals。runtime `observe(shape, opSeq, sample)`
+  串接 tier+observer，`observerSnapshot()` 讀帳；flag 全關時 record no-op、generic 結果不變
+  （differential 測試涵蓋）。
+- coverage 量測發現：原 idiom 表蓋 311/339=0.917，唯一未蓋是每層 o-proj gemm；
+  新增 idiom `attn-out-residual`（kv→gemm→residual，o-proj+residual fusion 候選）後 coverage=1.0。
+  每 token hits：norm-qkv-rope/attention-kv/attn-out-residual/silu-mlp 各 28、residual-norm 56、
+  sampler-tail 1。coverage 滿不代表可全 fusion——它只排 tuning 順序，收益仍要逐 idiom A/B 秒/token。
+- 記帳 overhead（insydesp1 node v20、nice 10、單 thread；`observe_bench.js` 在量測工作區）：
+  每 record 全掃 339 ops match 約 18.6 µs（decode 9.8 ms/token 的 0.19%）；同 opSeq 參考
+  重用 match 結果（template immutable）後 0.42 µs/record（0.004%），shape-only 0.19 µs、
+  disabled 0.12 µs。結論：observe 可常開記帳，成本可忽略；專門化決策仍逐 flag 驗收。
+- 測試 16 ok（VM 與 insydesp1 node 都跑過）。
+
+下一步（里程碑 5）：連續 pattern 預測可行性——early-exit/speculative/trace cache 先設計
+guard+fallback 與 differential，再小步量測（注意小機器 speculative 曾實測反而慢，per-machine 判定）。

@@ -156,4 +156,55 @@ t('selectProfileForShape：per-phase/depth 選 quant/fa，guard 退 null', () =>
   assert.strictEqual(on.selectProfileForShape(prof, { seqLen: 0 }).quant, 'IQ4_XS');
 });
 
+t('observer 記帳：decoderOps(28) coverage、idiom hits、sec/token 聚合', () => {
+  const ops = I.decoderOps(28); // Qwen3-0.6B GGUF block_count=28
+  assert.strictEqual(ops.length, 28 * 12 + 3);
+  const ob = I.createObserver({ flags: { observe: true, idiom: true } });
+  const shape = { model: 'qwen3-0.6b', batchTokens: 1, seqLen: 2048, quant: 'IQ4_XS', device: 'cpu', threadCap: 4 };
+  const r = ob.record(shape, ops, { tokens: 128, sec: 128 * 0.0098 });
+  // attn-out-residual 補上後全蓋（補之前 311/339=0.917，唯一未蓋是每層 o-proj gemm）
+  assert.strictEqual(r.coverage, 1);
+  ob.record(shape, ops, { tokens: 128, sec: 128 * 0.0098 });
+  const snap = ob.snapshot();
+  assert.strictEqual(snap.records, 2);
+  assert.strictEqual(snap.shapeCount, 1);
+  assert.strictEqual(snap.shapes[0].count, 2);
+  assert.ok(Math.abs(snap.shapes[0].secPerToken - 0.0098) < 1e-12);
+  assert.strictEqual(snap.idiomTotals['norm-qkv-rope'], 56);
+  assert.strictEqual(snap.idiomTotals['attention-kv'], 56);
+  assert.strictEqual(snap.idiomTotals['silu-mlp'], 56);
+  assert.strictEqual(snap.idiomTotals['residual-norm'], 112); // 每層 2 次（attn 後、MLP 後）
+  assert.strictEqual(snap.idiomTotals['sampler-tail'], 2);
+  assert.strictEqual(snap.idiomTotals['attn-out-residual'], 56);
+});
+
+t('observer 有界：maxShapes 滿了只計 overflow；flag 關閉完全 no-op', () => {
+  const ob = I.createObserver({ flags: { observe: true, idiom: true }, maxShapes: 2 });
+  for (let i = 0; i < 5; i++) ob.record({ model: 'm' + i, seqLen: 1 }, I.decoderOps(1));
+  const snap = ob.snapshot();
+  assert.strictEqual(snap.shapeCount, 2);
+  assert.strictEqual(snap.overflow, 3);
+  const off = I.createObserver({});
+  assert.strictEqual(off.record({ model: 'm' }, I.decoderOps(28)).disabled, true);
+  assert.strictEqual(off.snapshot().records, 0);
+  // idiom 關閉：記 shape 與時間，不做 match
+  const noIdiom = I.createObserver({ flags: { observe: true } });
+  noIdiom.record({ model: 'm' }, I.decoderOps(28), { tokens: 10, sec: 0.1 });
+  assert.strictEqual(noIdiom.snapshot().totalOps, 0);
+  assert.strictEqual(noIdiom.snapshot().shapes[0].secPerToken, 0.01);
+});
+
+t('runtime observe 只記帳：generic 結果與 flag 全關時相同（differential）', () => {
+  const job = { shape: { model: 'qwen3-0.6b', seqLen: 512, quant: 'IQ4_XS', threadCap: 4 }, generic: () => [1, 2, 3] };
+  const off = I.createRuntime({});
+  const on = I.createRuntime({ flags: { observe: true, idiom: true } });
+  on.observe(job.shape, I.decoderOps(28), { tokens: 128, sec: 1.25 });
+  assert.deepStrictEqual(on.run(job).result, off.run(job).result);
+  assert.strictEqual(on.run(job).path, 'generic');
+  const snap = on.observerSnapshot();
+  assert.strictEqual(snap.records, 1);
+  assert.ok(snap.coverage > 0.8, 'coverage=' + snap.coverage);
+  assert.strictEqual(off.observerSnapshot().records, 0);
+});
+
 console.log('inference_idiom_test: ' + ok + ' ok');

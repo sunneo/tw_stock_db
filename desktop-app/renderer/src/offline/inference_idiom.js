@@ -86,6 +86,7 @@
   const BUILTIN_IDIOMS = [
     { name: 'norm-qkv-rope', ops: ['rmsnorm', 'gemm', 'rope'], note: 'RMSNorm+QKV projection+RoPE，可 fused 成一個 kernel' },
     { name: 'attention-kv', ops: ['attention', 'kv'], note: 'attention 讀 KV；長 context 時是主段，layout/bucket 優先' },
+    { name: 'attn-out-residual', ops: ['kv', 'gemm', 'residual'], note: 'o-proj+residual add；里程碑 4 coverage 量測發現的唯一未蓋 op' },
     { name: 'silu-mlp', ops: ['gemm', 'silu_mul', 'gemm'], note: 'gate/up/down SwiGLU，intermediate 不 materialize' },
     { name: 'residual-norm', ops: ['residual', 'rmsnorm'], note: 'residual add 與下一個 norm 合併，activation 留在 register/cache' },
     { name: 'sampler-tail', ops: ['gemm', 'sampler'], note: 'lm_head+sampler；只讀回 token id，不讀回整份 logits' },
@@ -307,6 +308,86 @@
     };
   }
 
+  // ---- observe 記帳（里程碑 4：只記帳，不改行為）--------------------------
+  // decoder 一層的 op 模板（Qwen3 形狀）：norm→qkv→rope→attention→kv→o→residual→
+  // norm→gate/up→silu→down→residual，最後 final norm→lm_head→sampler。
+  // layers 由 caller 從 model config 給（Qwen3-0.6B GGUF block_count=28），不寫死。
+  function decoderOps(layers) {
+    const n = Math.max(0, Math.floor(Number(layers) || 0));
+    const layer = ['rmsnorm', 'gemm', 'rope', 'attention', 'kv', 'gemm', 'residual',
+      'rmsnorm', 'gemm', 'silu_mul', 'gemm', 'residual'];
+    const ops = [];
+    for (let i = 0; i < n; i++) ops.push.apply(ops, layer);
+    ops.push('rmsnorm', 'gemm', 'sampler');
+    return ops;
+  }
+
+  // 有界記帳：shape 條目上限 maxShapes（預設 128），超過只計 overflow 不再長大，
+  // 與 specialize cache 同一個「總量有界」紀律。flag observe 關閉時 record 是 no-op；
+  // idiom 關閉時只記 shape/時間，不做 match。sample: {tokens, sec} 皆可省略。
+  function createObserver(opt) {
+    const o = opt || {};
+    const flags = normalizeFlags(o.flags);
+    const maxShapes = Math.max(1, o.maxShapes || 128);
+    const registry = createIdiomRegistry(o.idioms);
+    const shapes = new Map(); // key -> entry
+    let overflow = 0, records = 0;
+    return {
+      record(shape, opSeq, sample) {
+        const key = hotShapeKey(shape);
+        if (!flags.observe) return { key, disabled: true };
+        let e = shapes.get(key);
+        if (!e) {
+          if (shapes.size >= maxShapes) { overflow++; return { key, overflow: true }; }
+          e = { key, count: 0, tokens: 0, sec: 0, coveredOps: 0, totalOps: 0, idiomHits: {} };
+          shapes.set(key, e);
+        }
+        records++;
+        e.count++;
+        const s = sample || {};
+        if (isFinite(s.tokens) && s.tokens > 0) e.tokens += s.tokens;
+        if (isFinite(s.sec) && s.sec > 0) e.sec += s.sec;
+        let coverage = 0, hits = 0;
+        if (flags.idiom && opSeq && opSeq.length) {
+          // opSeq 視為 immutable template：同一參考重用 match 結果，
+          // 每 token 記帳不必重掃 339 個 op（實測全掃約 18.6 µs、快取後近 shape-only）。
+          if (e._opsRef !== opSeq) {
+            const m = registry.match(opSeq);
+            const byName = {};
+            for (const h of m.hits) byName[h.idiom] = (byName[h.idiom] || 0) + 1;
+            e._opsRef = opSeq;
+            e._match = { coverage: m.coverage, covered: m.coveredCount, total: m.totalOps, hits: m.hits.length, byName };
+          }
+          coverage = e._match.coverage; hits = e._match.hits;
+          e.coveredOps += e._match.covered;
+          e.totalOps += e._match.total;
+          for (const k of Object.keys(e._match.byName)) e.idiomHits[k] = (e.idiomHits[k] || 0) + e._match.byName[k];
+        }
+        return { key, count: e.count, coverage, hits };
+      },
+      snapshot() {
+        const list = Array.from(shapes.values()).map((e) => ({
+          key: e.key, count: e.count, tokens: e.tokens, sec: e.sec,
+          secPerToken: e.tokens ? e.sec / e.tokens : null,
+          coverage: e.totalOps ? e.coveredOps / e.totalOps : 0,
+          coveredOps: e.coveredOps, totalOps: e.totalOps,
+          idiomHits: Object.assign({}, e.idiomHits),
+        })).sort((a, b) => (b.sec - a.sec) || (b.count - a.count));
+        const idiomTotals = {};
+        let coveredOps = 0, totalOps = 0;
+        for (const e of list) {
+          coveredOps += e.coveredOps; totalOps += e.totalOps;
+          for (const k of Object.keys(e.idiomHits)) idiomTotals[k] = (idiomTotals[k] || 0) + e.idiomHits[k];
+        }
+        return {
+          records, overflow, shapeCount: list.length, maxShapes,
+          coverage: totalOps ? coveredOps / totalOps : 0,
+          coveredOps, totalOps, idiomTotals, shapes: list,
+        };
+      },
+    };
+  }
+
   // ---- runtime：把上面串起來，flag 控制，counters 記帳 ---------------------
   function createRuntime(opt) {
     const o = opt || {};
@@ -314,6 +395,7 @@
     const registry = createIdiomRegistry(o.idioms);
     const cache = createBoundedCache(o.cache || { maxBytes: 64 * 1024 * 1024, maxEntries: 256 });
     const tier = createTierPolicy(o.tier || {});
+    const observer = createObserver({ flags, maxShapes: o.maxShapes, idioms: o.idioms });
     const counters = {
       observed: 0, idiomHits: 0, specializedRuns: 0, genericRuns: 0,
       guardFallbacks: 0, verifyFallbacks: 0, compileCount: 0,
@@ -324,20 +406,19 @@
       counters: () => Object.assign({}, counters),
       cacheStats: () => cache.stats(),
 
-      // 觀察一個 hot shape；回傳是否已 hot、idiom coverage。
-      observe(shape, opSeq) {
+      // 觀察一個 hot shape；回傳是否已 hot、idiom coverage。只記帳，不改行為：
+      // sample {tokens, sec} 供 snapshot 算 sec/token，省略亦可。
+      observe(shape, opSeq, sample) {
         const key = hotShapeKey(shape);
         if (!flags.observe) return { key, hot: false, coverage: 0, disabled: true };
         counters.observed++;
         const t = tier.observe(key);
-        let coverage = 0;
-        if (flags.idiom && opSeq) {
-          const m = registry.match(opSeq);
-          coverage = m.coverage;
-          counters.idiomHits += m.hits.length;
-        }
-        return { key, hot: t.hot, count: t.count, coverage };
+        const rec = observer.record(shape, opSeq, sample);
+counters.idiomHits += rec.hits || 0;
+        return { key, hot: t.hot, count: t.count, coverage: rec.coverage || 0, overflow: !!rec.overflow };
       },
+
+      observerSnapshot: () => observer.snapshot(),
 
       // 執行：專門化路徑（cache 裡有、或 compile 產出）vs generic，guard+verify 把關。
       // job: {shape, guard():bool, compile():{run,bytes}, generic():result,
@@ -403,6 +484,7 @@
     normalizeOp, BUILTIN_IDIOMS, createIdiomRegistry,
     createBoundedCache, compareLogits, createTierPolicy,
     planDispatch, shouldMaterialize, pickProfile, selectProfileForShape,
+    decoderOps, createObserver,
     createRuntime,
   };
 });
