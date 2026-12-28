@@ -608,8 +608,8 @@
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 3325794,
-   "md5": "fdc5e91c98f13815b46881ea81f24a73"
+   "size": 3326392,
+   "md5": "9e17d769f8f4e009b6c9cab2f4d3699b"
   },
   "gpuview": {
    "file": "chunks/gpuview.js",
@@ -658,7 +658,7 @@
     "FA_STUDIO_HOST_FILES"
    ],
    "size": 1906233,
-   "md5": "75760a7ba08eb1e3c95d54f9b0ed7236"
+   "md5": "8cb7a84a2e045c521d614c7c37aab9e8"
   },
   "ref": {
    "file": "chunks/ref.js",
@@ -2397,6 +2397,6 @@
  },
  "core": {
   "size": 7703765,
-  "md5": "3b1273eb2ba1e7b6c455fcdcc1a81a99"
+  "md5": "2ae074983d5b78228b849226adb6d65d"
  }
 }
