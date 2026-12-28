@@ -260,3 +260,46 @@ load1 2.5–6.2；腳本 `pattern_ab.py`/`pattern_ab2.py`、結果 `results/patt
 下一步（里程碑 6）：LoRA eval gate 準備——held-out 題目與 baseline 分數，
 用里程碑 1 的 7 題全 quant 全錯弱點清單起頭，未過 gate 不訓練。
 pattern guard 的 acceptance 記帳接線排在 gate 之後（observe tier 已備）。
+
+## LoRA eval gate 結果（2026-12-29，排程里程碑 6）
+
+held-out 題組 36 題（tool 12／classify 12／buildlog 12，與里程碑 1 的 24 題
+完全不重疊、同格式），greedy、t4、prio -1、load1 1.6–3.0；腳本
+`run_lora_gate.py`、結果 `results/lora_gate.jsonl`（量測工作區，resumable）。
+translate target=fr 計分 bug 已修正重算（原 harness 只認 ja）。
+
+| quant | 總分 | tool | classify | buildlog | median ms/token |
+|---|---:|---:|---:|---:|---:|
+| Q4_K_M | 22/36 | 10/12 | 5/12 | 7/12 | 10.73 |
+| Q5_K_M | 22/36 | 11/12 | 4/12 | 7/12 | 11.44 |
+| IQ4_XS | 21/36 | 11/12 | 4/12 | 6/12 | 9.82 |
+
+判讀：
+
+- **classify 失敗幾乎全是 label 位置偏誤**：10 題全 quant 全錯中 7 題是
+  classify，且答案一律是 prompt 裡**第一個列出的 label**（與內容無關）。
+  里程碑 1 的 classify 題 label 順序恰好多讓正確答案排前面，所以當時分數
+  高估。換 quant 修不了（Q5_K_M 同樣 4/12）——這正是 LoRA／client 格式
+  訓練的目標形狀：hot shape（固定 label 集合）專門化。
+- buildlog 全錯 3 題：file:line 格式被範例 `a.c:1` 帶偏、DISK 誤判
+  NETWORK、expected/got 數字抓反——內容抽取弱點，訓練資料要覆蓋
+  「範例不照抄、對照數字選邊」。
+- tool 已 10–11/12，LoRA 訓練配比應以 classify+buildlog 為主、tool 只做
+  防遺忘回歸。
+
+Gate 判準（未過不訓練、過了才准合併）：
+
+1. 訓練資料不得含 held-out 36 題與里程碑 1 的 24 題（原文與近改寫都算）。
+2. LoRA 版在 held-out 36 題總分 ≥ 28/36（baseline 最佳 22），且 classify
+   ≥ 9/12、buildlog ≥ 9/12、tool ≥ 10/12（防單科灌分／遺忘）。
+3. label 順序置換複測：classify 12 題 label 順序輪換後分數掉幅 ≤ 2 題，
+   證明修的是內容判斷不是位置記憶。
+4. 里程碑 1 的 24 題回歸不退步（Q4_K_M 基準 16/24 嚴格分）。
+5. 秒/token 退步 ≤ 5%（同 quant、同條件 A/B）；LoRA 合併後 quant 流程
+   不變，IQ4_XS 仍是 decode 速度選、Q4_K_M 品質選。
+
+下一步：里程碑清單 1–6 全數完成。後續候選（需使用者確認方向再開新排程
+或續跑）：(a) LoRA 訓練資料產生＋訓練（過上 gate 才合併）；(b) pattern
+guard 的 acceptance 記帳接線（里程碑 5 遺留）；(c) 截距 dequant/dispatch
+深挖（里程碑 3 遺留，需改 llama.cpp 原始碼）。本排程里程碑已完，建議停用
+或改指向 (a)/(b) 之一。
