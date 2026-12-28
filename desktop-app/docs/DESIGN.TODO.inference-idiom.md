@@ -65,3 +65,15 @@ Qwen3-0.6B Q4_K_M decode tg128：
 
 每步驗收：同條件 A/B 秒/token（不是 mock 毫秒）、coverage、counters、fallback 原因分佈；
 未驗收不翻預設、不改名 DESIGN。
+
+## 方向（2026-12-29 使用者）
+
+專職 0.6B，不選 1.7B（除非 1.7B 記憶體能壓到超級低）。先把 0.6B 量測衝到極限；
+tok/s 快到有餘裕後，餘裕拿來換準確率：訓練各種 LoRA（eval gate 先行，held-out 驗證），
+再往外擴張——(LoRA + 0.6B kernel + LoRA) 合併成新的 kernel/weights，
+基於這個核心訓練參數更大的模型。
+
+對應到 pattern：0.6B 是 microkernel，LoRA 是 hot patch／idiom 專門化，
+merge 是 AOT，擴張（widen/deepen、function-preserving init）是把程式重編到更大的 VM，
+多個 LoRA 也可當 MoE experts 由 router 選。速度餘裕是準確率的預算：
+同樣的秒數，可以花在更多 token 的思考、self-consistency 投票、或更大的有效模型上。
