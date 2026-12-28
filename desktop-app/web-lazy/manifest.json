@@ -592,8 +592,8 @@
    "names": [
     "FaMusicLibUI"
    ],
-   "size": 55379,
-   "md5": "b363df682b998cc9d439d9d5c32d03b4"
+   "size": 57447,
+   "md5": "be479714efc5065eee23d76488c0d587"
   },
   "codeui": {
    "file": "chunks/codeui.js",
@@ -2397,6 +2397,6 @@
  },
  "core": {
   "size": 7703819,
-  "md5": "34f5521a6e92d65a297c8858fe493f07"
+  "md5": "3f8202f523ac9db6f1c9c9bbc8377b7d"
  }
 }
