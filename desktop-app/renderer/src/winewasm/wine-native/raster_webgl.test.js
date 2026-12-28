@@ -63,7 +63,7 @@ function makeGL() {
     bufferData: () => rec('bufferData'),
     drawElements: () => { rec('drawElements'); draws.push(snap()); },
     drawArrays: () => { rec('drawArrays'); draws.push(snap()); },
-    isContextLost: () => false,
+    isContextLost: () => false, getError: () => 0,
     activeTexture: (u) => { rec('activeTexture'); st.unit = u - gl.TEXTURE0; },
     clearColor() {}, clearDepth() {}, clear: () => rec('clear'), scissor() {},
     readPixels: (x, y, w, h, f, t, buf) => { rec('readPixels'); if (buf) buf.fill(0); },
@@ -193,7 +193,62 @@ for (const fast of [{ spec: true, zpos: true, hwtex: true }, { spec: false, zpos
   r.discard(FB, 1600 * 600); batch(); r.submit();   // bundle 表面被丟棄後失效、重建不拿舊表面
   batch(); r.submit();
   assert(r.stats.drawBundleHits > 0, 'discard 後 bundle 重建');
+  assert(r.stats.progCacheHits > 0, 'draw program 輸入快取有命中 ' + r.stats.progCacheHits);
+  // submitSeg 快路徑：同狀態兩段被 blit 隔開合併不了、submit 時狀態全同直接畫
+  batch(); blit(5); batch(); r.submit();
+  batch(); r.submit();
+  assert(r.stats.segFast > 0, 'submitSeg 快路徑有命中 ' + r.stats.segFast);
   console.log('raster_webgl blit batch OK 每顆 GL 呼叫', (calls.length / 100).toFixed(2));
+}
+
+// v872 command/ring：參數 view 快取＋scratch 物件、ring Uint32 view 讀種類
+{
+  nextId = 1;
+  const mem = new WebAssembly.Memory({ initial: 128, maximum: 128 }), buffer = mem.buffer;
+  const I = new Int32Array(buffer), U = new Uint32Array(buffer), F = new Float32Array(buffer), W = new Uint16Array(buffer);
+  const FB = 0x10000, FB2 = 0x110000, Z = 0x210000, TEX1 = 0x310000, VA = 0x2000, IA = 0x3000, RING = 0x4000;
+  for (let i = 0; i < 16; i++) { const v = VA / 4 + i * 8;
+    F[v] = (i % 4) * 100; F[v + 1] = ((i / 4) | 0) * 100; F[v + 2] = 0.5; F[v + 3] = 1;
+    U[v + 4] = 0xFFFFFFFF; F[v + 6] = (i % 4) / 4; F[v + 7] = ((i / 4) | 0) / 4; }
+  for (let i = 0; i < 24; i++) W[IA / 2 + i] = i % 16;
+  const gl = makeGL();
+  globalThis.OffscreenCanvas = class { getContext() { return gl; } };
+  globalThis.__wineRasterGl = 'lazy';
+  delete require.cache[require.resolve('./raster_host.js')];
+  const host = require('./raster_host.js');
+  const cpu = { dv: new DataView(buffer), S: new Int32Array(8), memory: mem, opt: null,
+    onInt: () => { throw new Error('不該落到原 onInt'); }, runSlice: () => 0 };
+  I[0x00f011a8 / 4] = 0x434e5953;   // SYNC_MAGIC：lazy 模式不逐批讀回
+  host.attach(cpu); cpu.runSlice(0, 0);   // flag() 依 SYNC_MAGIC 關 strict
+  const knock = (op, ptr) => { cpu.S[0] = op; cpu.S[3] = ptr; cpu.onInt(0xfa, cpu); return cpu.S[0]; };
+  // ring：clear 畫面 + batch + blit + clear 深度，一次敲門依序執行
+  const entry = (i, kind, words) => { const e = RING + 16 + i * 320; I[e / 4] = kind;
+    words.forEach((x, k) => { I[e / 4 + 1 + k] = x; }); };
+  entry(0, 3, [1, FB, 800, 600, 1600, 16, 0x1234, 0, 0, 800, 600]);            // clearColor
+  const batchWords = new Array(77).fill(0);
+  batchWords[0] = FB; batchWords[1] = 1600; batchWords[2] = 16; batchWords[3] = Z; batchWords[4] = 4; batchWords[5] = 1;
+  batchWords[6] = TEX1; batchWords[7] = 256; batchWords[8] = 1; batchWords[9] = 128; batchWords[10] = 128;
+  batchWords[11] = 1; batchWords[12] = 1; batchWords[14] = 1; batchWords[42] = 800; batchWords[57] = 600;
+  batchWords[72] = 7; batchWords[73] = 0x56524554;
+  [VA, 32, 16, IA, 24, 4, 16, 24, -1, 1, 1, 600].forEach((x, k) => batchWords[46 + k] = x);
+  entry(1, 1, batchWords);                                                    // batch
+  entry(2, 2, [FB, 800, 600, 1600, FB2, 800, 600, 1600, 16, 0, 0, 64, 64, 10, 10, 64, 64, -1]);   // blit
+  entry(3, 3, [2, Z, 800, 600, 0, 0, 0x3F800000, 0, 0, 800, 600]);            // clearDepth 1.0
+  I[RING / 4] = 4;
+  const total = knock(host.RING_MAGIC, RING);
+  assert.strictEqual(host.stats.ringEntries, 4, 'ring 四顆全讀到');
+  assert(total >= 3, 'ring clear/batch/blit/clear 都有做，total=' + total);
+  assert(host.stats.cmdFast >= 3, 'command 走 view 快取快路徑 ' + host.stats.cmdFast);
+  // 直接敲 blit/clear 指令（scratch 物件重用，連敲兩次結果一致）
+  const P = 0x8000;
+  [FB, 800, 600, 1600, FB2, 800, 600, 1600, 16, 0, 0, 32, 32, 20, 20, 32, 32, -1]
+    .forEach((x, k) => I[P / 4 + k] = x);
+  assert.strictEqual(knock(0x58415253, P), 1, 'BLIT_MAGIC 第一次');
+  assert.strictEqual(knock(0x58415253, P), 1, 'BLIT_MAGIC 第二次（scratch 重用）');
+  [1, FB2, 800, 600, 1600, 16, 0x5678, 0, 0, 100, 100].forEach((x, k) => I[P / 4 + k] = x);
+  assert.strictEqual(knock(0x43415253, P), 1, 'CLEAR_MAGIC');
+  delete globalThis.OffscreenCanvas; delete globalThis.__wineRasterGl;
+  console.log('raster command/ring OK cmdFast', host.stats.cmdFast);
 }
 
 console.log('raster_webgl OK');

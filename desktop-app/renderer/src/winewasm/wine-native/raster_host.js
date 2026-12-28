@@ -305,19 +305,27 @@ function prepare(buffer, base, paramPtr) {
     if (checkUV && VOl[i]) { const u = VXl[o + 3] * g_tw, v = VXl[o + 4] * g_th; if (!(u > -limUV && u < limUV && v > -limUV && v < limUV)) return -1; }
     else if (uvFlag) { const u = VXl[o + 3] * g_tw, v = VXl[o + 4] * g_th; UVB[i] = VOl[i] && !(u > -limUV && u < limUV && v > -limUV && v < limUV) ? 1 : 0; }
   }
-  if (uvFlag) for (let i = 0; i < n; i++) if (UVB[u16l[ip + i]]) return -1;
+  /* UVB 檢查融進下面三角形迴圈（a/b/c 已讀出，免第二趟掃索引）；type4 尾端不足一顆
+   * 三角形的索引仍照舊檢查，語意與逐索引掃描相同。 */
   if (n > tcap) { tcap = n * 2; TI = new Uint32Array(tcap * 3); TB = new Int32Array(tcap * 4); }
   let nt = 0, nvMax = 0, bx0 = 1 << 30, by0 = 1 << 30, bx1 = 0, by1 = 0; const step = type === 4 ? 3 : 1;
   const TIl = TI, TBl = TB, swl = g_sw;
   /* 常見組合特化：索引三角形清單（type4＋ip），免每三角形判 type/ip；其餘走通用迴圈 */
   if (type === 4 && ip) for (let i = 0, t3 = 0, t4 = 0; i + 2 < n; i += 3) {
     const a = u16l[ip + i], b = u16l[ip + i + 1], c = u16l[ip + i + 2];
+    if (uvFlag && (UVB[a] | UVB[b] | UVB[c])) return -1;
     if (!(VOl[a] & VOl[b] & VOl[c])) continue;
     const A = a * 6, B = b * 6, C = c * 6, ax = VXl[A], ay = VXl[A + 1], bx = VXl[B], by = VXl[B + 1], cx = VXl[C], cy = VXl[C + 1];
     const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (!area || area !== area || (cull === 3 && area < 0) || (cull === 2 && area > 0)) continue;
-    const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(swl, Math.trunc(Math.max(ax, bx, cx)) + 1);
-    const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
+    /* 外框手算夾取，免每三角形 12 次 Math 呼叫；與 trunc 後夾 0..sw/sh 等價
+     * （負值夾 0、大於上限夾上限，NaN 已被 area 檢查擋下）。 */
+    let mnx = ax < bx ? ax : bx; if (cx < mnx) mnx = cx;
+    let mxx = ax > bx ? ax : bx; if (cx > mxx) mxx = cx;
+    let mny = ay < by ? ay : by; if (cy < mny) mny = cy;
+    let mxy = ay > by ? ay : by; if (cy > mxy) mxy = cy;
+    const x0 = mnx <= 0 ? 0 : mnx >= swl ? swl : mnx | 0, x1 = mxx < 0 ? 0 : mxx >= swl - 1 ? swl : (mxx | 0) + 1;
+    const y0 = mny <= 0 ? 0 : mny >= sh ? sh : mny | 0, y1 = mxy < 0 ? 0 : mxy >= sh - 1 ? sh : (mxy | 0) + 1;
     if (x0 >= x1 || y0 >= y1) continue;
     TIl[t3] = a; TIl[t3 + 1] = b; TIl[t3 + 2] = c; TBl[t4] = x0; TBl[t4 + 1] = x1; TBl[t4 + 2] = y0; TBl[t4 + 3] = y1; nt++; t3 += 3; t4 += 4;
     const m = a > b ? (a > c ? a : c) : (b > c ? b : c); if (m >= nvMax) nvMax = m + 1;
@@ -325,18 +333,25 @@ function prepare(buffer, base, paramPtr) {
   } else for (let i = 0; i + 2 < n; i += step) {
     let a = i, b = i + 1, c = i + 2;
     if (type === 5) { b = i + 1 + (i & 1); c = i + 2 - (i & 1); } else if (type === 6) a = 0;
-    if (ip) { a = u16l[ip + a]; b = u16l[ip + b]; c = u16l[ip + c]; }
+    if (ip) { a = u16l[ip + a]; b = u16l[ip + b]; c = u16l[ip + c]; if (uvFlag && (UVB[a] | UVB[b] | UVB[c])) return -1; }
     if (!(VOl[a] & VOl[b] & VOl[c])) continue;
     const A = a * 6, B = b * 6, C = c * 6, ax = VXl[A], ay = VXl[A + 1], bx = VXl[B], by = VXl[B + 1], cx = VXl[C], cy = VXl[C + 1];
     const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (!area || area !== area || (cull === 3 && area < 0) || (cull === 2 && area > 0)) continue;
-    const x0 = Math.max(0, Math.trunc(Math.min(ax, bx, cx))), x1 = Math.min(swl, Math.trunc(Math.max(ax, bx, cx)) + 1);
-    const y0 = Math.max(0, Math.trunc(Math.min(ay, by, cy))), y1 = Math.min(sh, Math.trunc(Math.max(ay, by, cy)) + 1);
+    /* 外框手算夾取，免每三角形 12 次 Math 呼叫；與 trunc 後夾 0..sw/sh 等價
+     * （負值夾 0、大於上限夾上限，NaN 已被 area 檢查擋下）。 */
+    let mnx = ax < bx ? ax : bx; if (cx < mnx) mnx = cx;
+    let mxx = ax > bx ? ax : bx; if (cx > mxx) mxx = cx;
+    let mny = ay < by ? ay : by; if (cy < mny) mny = cy;
+    let mxy = ay > by ? ay : by; if (cy > mxy) mxy = cy;
+    const x0 = mnx <= 0 ? 0 : mnx >= swl ? swl : mnx | 0, x1 = mxx < 0 ? 0 : mxx >= swl - 1 ? swl : (mxx | 0) + 1;
+    const y0 = mny <= 0 ? 0 : mny >= sh ? sh : mny | 0, y1 = mxy < 0 ? 0 : mxy >= sh - 1 ? sh : (mxy | 0) + 1;
     if (x0 >= x1 || y0 >= y1) continue;
     TIl[nt * 3] = a; TI[nt * 3 + 1] = b; TI[nt * 3 + 2] = c; TBl[nt * 4] = x0; TB[nt * 4 + 1] = x1; TB[nt * 4 + 2] = y0; TB[nt * 4 + 3] = y1; nt++;
     const m = a > b ? (a > c ? a : c) : (b > c ? b : c); if (m >= nvMax) nvMax = m + 1;
     if (x0 < bx0) bx0 = x0; if (x1 > bx1) bx1 = x1; if (y0 < by0) by0 = y0; if (y1 > by1) by1 = y1;
   }
+  if (uvFlag && (type === 4 || n < 3)) for (let i = type === 4 && n >= 3 ? n - (n % 3) : 0; i < n; i++) if (UVB[u16l[ip + i]]) return -1;   // 尾端不足一顆／n<3 的索引
   prepNv = nvMax; prepBBox[0] = bx0; prepBBox[1] = by0; prepBBox[2] = bx1; prepBBox[3] = by1;
   return nt;
 }
@@ -357,13 +372,17 @@ function batch(buffer, base, paramPtr) {
 }
 
 /* ---- 顯示卡（raster_webgl.js）：把一次繪圖整理成「頂點陣列＋三角形清單＋狀態字組」 ---- */
+const collectScratch = { q: 0, nt: 0, nv: 0, ti: null, tb: null, vx: null, vc: null, vs: null, bbox: null, zIn: true };
 function collect(buffer, base, paramPtr, single) {
   views(buffer, base); const q = paramPtr >>> 2;
   let d;
   if (!single) {
     const nt = prepare(buffer, base, paramPtr);
     if (nt < 0) return null;
-    d = { q, nt, nv: prepNv, ti: TI, tb: TB, vx: VX, vc: VC, vs: VS, bbox: nt ? prepBBox : null, zIn: prepZIn };   // vx 每頂點 6 個：x y z u v iw
+    /* 回傳物件重用 scratch（vx/ti 本來就是 scratch，下次 collect 就覆寫，呼叫端不可留存） */
+    d = collectScratch;
+    d.q = q; d.nt = nt; d.nv = prepNv; d.ti = TI; d.tb = TB; d.vx = VX; d.vc = VC; d.vs = VS;
+    d.bbox = nt ? prepBBox : null; d.zIn = prepZIn;   // vx 每頂點 6 個：x y z u v iw
   } else {
     setup(q);
     const vx = new Float32Array(18), vc = new Uint32Array(3), vs = new Uint32Array(3);
@@ -425,7 +444,7 @@ function collect(buffer, base, paramPtr, single) {
         vc[t3 + k] = svc[s]; vs[t3 + k] = svs[s]; ti[t3 + k] = t3 + k;
       }
     }
-    return { q: d.q, nt: d.nt, nv, ti, tb: d.tb, vx, vc, vs, bbox: d.bbox, zIn: d.zIn };
+    d.nv = nv; d.ti = ti; d.vx = vx; d.vc = vc; d.vs = vs; return d;   // q/nt/tb/bbox/zIn 不變，scratch 原地換展開後的陣列
   }
   return d;
 }
@@ -493,36 +512,77 @@ function gpuDraw(buffer, base, ptr, single) {
  * SRAD 0 位址 1 長度
  * SRAX（縮放／色鍵搬移）0..3 來源位址 寬 高 pitch 4..7 目的同上 8 bpp 9..12 來源矩形 13..16 目的矩形（x y 寬 高） 17 色鍵（-1＝無）
  * SRAT（565 畫面上的文字，反鋸齒照表混色）0..3 濃度圖位址 寬 高 編號（每點 1 位元組：0 不畫，k＝對照表第 k-1 級） 4..6 對照表位址 級數 編號（每級 128 位元組：紅 32、綠 64、藍 32） 7..10 目的位址 寬 高 pitch 11..16 sx sy dx dy 寬 高；編號變了才重傳 */
+/* command 參數 view 快取＋scratch 物件：ring 每顆 blit/clear 都敲一次，逐顆 new
+ * Int32Array＋surf/rect 物件＋陣列是純配置。gpu.* 只即時讀這些欄位、不留存
+ * （blit pair 快取複製欄位、clearRect 即時算矩形），scratch 重用安全。
+ * ptr 未對齊 4 位元組時退回舊路徑（客體參數區本來就對齊）。 */
+let cmdBuf = null, cmdBase = -1, cmdI32 = null, cmdF32 = null;
+const cmdSurfA = { addr: 0, w: 0, h: 0, pitch: 0 }, cmdSurfB = { addr: 0, w: 0, h: 0, pitch: 0 };
+const cmdRectA = [0, 0, 0, 0], cmdRectB = [0, 0, 0, 0];
+const cmdTextC = { addr: 0, w: 0, h: 0, id: 0 }, cmdTextL = { addr: 0, n: 0, id: 0 }, cmdTextD = { addr: 0, w: 0, h: 0, pitch: 0 };
+const cmdGeom = { w: 0, h: 0, pitch: 0, bpp: 0 };
 function command(op, buffer, base, ptr) {
-  const p = new Int32Array(buffer, base + ptr, op === BLIT_MAGIC ? 18 : op === TEXT_MAGIC ? 17 : 12), u = (i) => p[i] >>> 0;
-  if (op === TEXT_MAGIC) return gpu.text(buffer, base, { addr: u(0), w: p[1], h: p[2], id: u(3) }, { addr: u(4), n: p[5], id: u(6) }, { addr: u(7), w: p[8], h: p[9], pitch: p[10] }, p[11], p[12], p[13], p[14], p[15], p[16]) ? 1 : 0;
+  if (ptr & 3) {   // 未對齊：舊路徑（正確性優先）
+    const dv = new DataView(buffer, base + ptr), p = [], u = (i) => p[i] >>> 0;
+    for (let i = 0; i < 18; i++) p[i] = dv.getInt32(i * 4, true);
+    if (op === TEXT_MAGIC) return gpu.text(buffer, base, { addr: u(0), w: p[1], h: p[2], id: u(3) }, { addr: u(4), n: p[5], id: u(6) }, { addr: u(7), w: p[8], h: p[9], pitch: p[10] }, p[11], p[12], p[13], p[14], p[15], p[16]) ? 1 : 0;
+    if (op === BLIT_MAGIC) {
+      const surf = (i) => ({ addr: u(i), w: p[i + 1], h: p[i + 2], pitch: p[i + 3] });
+      return gpu.blit(buffer, base, surf(0), surf(4), p[8], [p[9], p[10], p[11], p[12]], [p[13], p[14], p[15], p[16]], p[17]) ? 1 : 0;
+    }
+    if (op === CLEAR_MAGIC) {
+      const rect = [p[7], p[8], p[9], p[10]];
+      if (p[0] === 1) return gpu.clearColor(buffer, base, u(1), p[2], p[3], p[4], p[5], u(6), rect) ? 1 : 0;
+      return gpu.clearDepth(buffer, base, u(1), p[2], p[3], dv.getFloat32(24, true), rect) ? 1 : 0;
+    }
+    // 其餘指令參數區本來就對齊，走到這裡表示異常，照對齊路徑的欄位讀法會錯位——直接不做
+    return 0;
+  }
+  if (buffer !== cmdBuf || base !== cmdBase) {
+    cmdBuf = buffer; cmdBase = base;
+    const n = (buffer.byteLength - base) >>> 2;
+    cmdI32 = new Int32Array(buffer, base, n); cmdF32 = new Float32Array(buffer, base, n);
+  }
+  const p = cmdI32, q = ptr >>> 2;
+  stats.cmdFast = (stats.cmdFast || 0) + 1;
   if (op === BLIT_MAGIC) {
-    const surf = (i) => ({ addr: u(i), w: p[i + 1], h: p[i + 2], pitch: p[i + 3] });
-    return gpu.blit(buffer, base, surf(0), surf(4), p[8], [p[9], p[10], p[11], p[12]], [p[13], p[14], p[15], p[16]], p[17]) ? 1 : 0;
+    cmdSurfA.addr = p[q] >>> 0; cmdSurfA.w = p[q + 1]; cmdSurfA.h = p[q + 2]; cmdSurfA.pitch = p[q + 3];
+    cmdSurfB.addr = p[q + 4] >>> 0; cmdSurfB.w = p[q + 5]; cmdSurfB.h = p[q + 6]; cmdSurfB.pitch = p[q + 7];
+    cmdRectA[0] = p[q + 9]; cmdRectA[1] = p[q + 10]; cmdRectA[2] = p[q + 11]; cmdRectA[3] = p[q + 12];
+    cmdRectB[0] = p[q + 13]; cmdRectB[1] = p[q + 14]; cmdRectB[2] = p[q + 15]; cmdRectB[3] = p[q + 16];
+    return gpu.blit(buffer, base, cmdSurfA, cmdSurfB, p[q + 8], cmdRectA, cmdRectB, p[q + 17]) ? 1 : 0;
+  }
+  if (op === CLEAR_MAGIC) {
+    cmdRectA[0] = p[q + 7]; cmdRectA[1] = p[q + 8]; cmdRectA[2] = p[q + 9]; cmdRectA[3] = p[q + 10];
+    if (p[q] === 1) return gpu.clearColor(buffer, base, p[q + 1] >>> 0, p[q + 2], p[q + 3], p[q + 4], p[q + 5], p[q + 6] >>> 0, cmdRectA) ? 1 : 0;
+    return gpu.clearDepth(buffer, base, p[q + 1] >>> 0, p[q + 2], p[q + 3], cmdF32[q + 6], cmdRectA) ? 1 : 0;
+  }
+  if (op === TEXT_MAGIC) {
+    cmdTextC.addr = p[q] >>> 0; cmdTextC.w = p[q + 1]; cmdTextC.h = p[q + 2]; cmdTextC.id = p[q + 3] >>> 0;
+    cmdTextL.addr = p[q + 4] >>> 0; cmdTextL.n = p[q + 5]; cmdTextL.id = p[q + 6] >>> 0;
+    cmdTextD.addr = p[q + 7] >>> 0; cmdTextD.w = p[q + 8]; cmdTextD.h = p[q + 9]; cmdTextD.pitch = p[q + 10];
+    return gpu.text(buffer, base, cmdTextC, cmdTextL, cmdTextD, p[q + 11], p[q + 12], p[q + 13], p[q + 14], p[q + 15], p[q + 16]) ? 1 : 0;
   }
   if (op === FLUSH_MAGIC) {
-    if (p[2] === 2) return gpu.ahead(u(0), u(1)) ? 2 : 1;   // 只問：顯示卡那份是不是比客體新（不讀回）
+    if (p[q + 2] === 2) return gpu.ahead(p[q] >>> 0, p[q + 1] >>> 0) ? 2 : 1;   // 只問：顯示卡那份是不是比客體新（不讀回）
     const g = gpu.stats, n = g.colorReads + g.zReads;
-    gpu.flush(buffer, base, p[2] ? 'color' : undefined, u(0), u(1));
-    let why = ''; for (let a = base + u(3), m = new Uint8Array(buffer), i = 0; u(3) && i < 40 && m[a + i]; i++) why += String.fromCharCode(m[a + i]);
+    gpu.flush(buffer, base, p[q + 2] ? 'color' : undefined, p[q] >>> 0, p[q + 1] >>> 0);
+    let why = ''; const wa = p[q + 3] >>> 0;
+    for (let a = base + wa, m = new Uint8Array(buffer), i = 0; wa && i < 40 && m[a + i]; i++) why += String.fromCharCode(m[a + i]);
     const t = stats.sync[why] || (stats.sync[why] = { calls: 0, reads: 0 }); t.calls++; t.reads += g.colorReads + g.zReads - n;
     return 1;
   }
-  if (op === DISCARD_MAGIC) { gpu.discard(u(0), u(1)); return 1; }
-  if (op === CLEAR_MAGIC) {
-    const rect = [p[7], p[8], p[9], p[10]];
-    if (p[0] === 1) return gpu.clearColor(buffer, base, u(1), p[2], p[3], p[4], p[5], u(6), rect) ? 1 : 0;
-    return gpu.clearDepth(buffer, base, u(1), p[2], p[3], new Float32Array(p.buffer, p.byteOffset + 24, 1)[0], rect) ? 1 : 0;
-  }
-  if (op === COPY_MAGIC) return gpu.copy(buffer, base, u(0), u(1), p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]) ? 1 : 0;
+  if (op === DISCARD_MAGIC) { gpu.discard(p[q] >>> 0, p[q + 1] >>> 0); return 1; }
+  if (op === COPY_MAGIC) return gpu.copy(buffer, base, p[q] >>> 0, p[q + 1] >>> 0, p[q + 2], p[q + 3], p[q + 4], p[q + 5], p[q + 6], p[q + 7], p[q + 8], p[q + 9], p[q + 10], p[q + 11]) ? 1 : 0;
   /* 呈現：要有人接手把畫布放到畫面上（globalThis.__wineRasterPresent），否則讓客體照原路呈現 */
   const show = globalThis.__wineRasterPresent;
-  if (!show) { gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); return 0; }
+  if (!show) { gpu.flush(buffer, base, 'color', p[q] >>> 0, (p[q + 3] >>> 0) * (p[q + 2] >>> 0)); return 0; }
   /* 帶現在的尺寸去認表面：同位址的舊尺寸（切解析度前）不可呈現。認不到就先把顯示卡內容
    * 同步回客體這段範圍，客體自己呈現才不會拿到舊畫面。 */
-  if (!gpu.presentSurface(buffer, base, u(0), u(10), { w: p[1], h: p[2], pitch: p[3], bpp: p[4] })) {
-    gpu.flush(buffer, base, 'color', u(0), u(3) * u(2)); show(null); return 0; }
-  stats.frames++; show(gpu.gl.canvas, { x: p[5], y: p[6], width: p[7], height: p[8], hwnd: u(9) });
+  cmdGeom.w = p[q + 1]; cmdGeom.h = p[q + 2]; cmdGeom.pitch = p[q + 3]; cmdGeom.bpp = p[q + 4];
+  if (!gpu.presentSurface(buffer, base, p[q] >>> 0, p[q + 10] >>> 0, cmdGeom)) {
+    gpu.flush(buffer, base, 'color', p[q] >>> 0, (p[q + 3] >>> 0) * (p[q + 2] >>> 0)); show(null); return 0; }
+  stats.frames++; show(gpu.gl.canvas, { x: p[q + 5], y: p[q + 6], width: p[q + 7], height: p[q + 8], hwnd: p[q + 9] >>> 0 });
   return 1;
 }
 
@@ -594,12 +654,23 @@ function attach(cpu) {
     }
     if (vec === 0xfa && op === RING_MAGIC) {
       // 客體 ring：多批 D3D batch／2D blit／clear 累積後一次敲門，逐 entry 照原路徑執行（順序不變）
-      const head = cpu.S[3] >>> 0, count = cpu.dv.getUint32(head, true);
+      const head = cpu.S[3] >>> 0;
+      /* ring header/entry 種類改 Uint32Array view 讀（DataView getUint32 逐顆呼叫貴）；
+       * view 依 buffer/base 快取，記憶體長大換 buffer 自動重建；head 未對齊退回 DataView。 */
+      let ringView = null, count;
+      if (!(head & 3)) {
+        if (cpu.dv.buffer !== cmdBuf || cpu.dv.byteOffset !== cmdBase) {
+          cmdBuf = cpu.dv.buffer; cmdBase = cpu.dv.byteOffset;
+          const n = (cmdBuf.byteLength - cmdBase) >>> 2;
+          cmdI32 = new Int32Array(cmdBuf, cmdBase, n); cmdF32 = new Float32Array(cmdBuf, cmdBase, n);
+        }
+        ringView = cmdI32; count = ringView[head >>> 2] >>> 0;
+      } else count = cpu.dv.getUint32(head, true);
       const t0 = performance.now(); let total = 0;
       stats.ringKnocks++; stats.ringEntries += count;
       try {
         for (let i = 0; i < count; i++) {
-          const e = head + 16 + i * 320, kind = cpu.dv.getUint32(e, true), pp = e + 4;
+          const e = head + 16 + i * 320, kind = ringView ? ringView[e >>> 2] : cpu.dv.getUint32(e, true), pp = e + 4;
           if (kind === 1) {
             const g = gpu ? gpuDraw(cpu.dv.buffer, cpu.dv.byteOffset, pp, false) : null;
             const n = g !== null ? g : batch(cpu.dv.buffer, cpu.dv.byteOffset, pp);

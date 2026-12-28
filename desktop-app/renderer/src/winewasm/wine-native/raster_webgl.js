@@ -174,13 +174,15 @@ function decodeTexels(texel, out, kind, u16, u32, pitch, w, h) {
     out[o] = c >>> 16; out[o + 1] = c >>> 8; out[o + 2] = c; out[o + 3] = c >>> 24;
   }
 }
-function copyVerts(vf, vu, o, d) {
+/* 頂點＋索引一次抄完（融合 copyVerts/copyIndex，免第二次呼叫與重讀 d 欄位） */
+function copyDraw(vf, vu, o, d, idata, at, first) {
   const n = d.nv, vx = d.vx, vc = d.vc, vs = d.vs;
   for (let i = 0, v = 0; i < n; i++, o += 8, v += 6) {   // vx 每頂點 x y z u v iw
     vf[o] = vx[v]; vf[o + 1] = vx[v + 1]; vf[o + 2] = vx[v + 2]; vf[o + 3] = vx[v + 5]; vu[o + 4] = vc[i]; vu[o + 5] = vs[i]; vf[o + 6] = vx[v + 3]; vf[o + 7] = vx[v + 4];
   }
+  const ti = d.ti, ni = d.nt * 3;
+  for (let i = 0; i < ni; i++) idata[at + i] = ti[i] + first;
 }
-function copyIndex(out, at, ti, n, first) { for (let i = 0; i < n; i++) out[at + i] = ti[i] + first; }
 
 function createRenderer(opts) {
   const host = opts.host || require('./raster_host.js');
@@ -222,7 +224,10 @@ function createRenderer(opts) {
   function drawProgram(zpos, st) {
     if (exp.trivial) return trivialProg || (trivialProg = program('#version 300 es\nlayout(location=0) in vec3 aPos; uniform vec2 uSize; void main(){ gl_Position=vec4(aPos.xy/uSize*2.0-1.0,0.0,1.0); }',
       '#version 300 es\nprecision mediump float; out vec4 o; void main(){ o=vec4(0.5); }'));
-    if (lastProg && lastProg.zpos === !!zpos) { if (!fast.spec) return lastProg.p; let eq = true; for (let i = 0; i < 10; i++) if (st[i] !== lastProg.st[i]) { eq = false; break; } if (eq) return lastProg.p; }
+    if (lastProg && lastProg.zpos === !!zpos) { if (!fast.spec) return lastProg.p;
+      const ls = lastProg.st;
+      if (st[0] === ls[0] && st[1] === ls[1] && st[2] === ls[2] && st[3] === ls[3] && st[4] === ls[4]
+        && st[5] === ls[5] && st[6] === ls[6] && st[7] === ls[7] && st[8] === ls[8] && st[9] === ls[9]) return lastProg.p; }
     const key = (zpos ? 1 : 0) + (fast.spec ? ':' + st.join(',') : '');
     let p = programs.get(key);
     if (p) { lastProg = { zpos: !!zpos, st: st.slice(), p }; return p; }
@@ -305,21 +310,42 @@ function createRenderer(opts) {
       gl.bufferData(gl.ARRAY_BUFFER, vdata, gl.STREAM_DRAW, 0, pv * 32);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata, gl.STREAM_DRAW, 0, pi);
     }
-    let prevBlit = false;
-    for (const d of segs) {
+    let prevBlit = false, segCount = 0;
+    for (let si = 0; si < segs.length; si++) {
+      const d = segs[si];
       if (d.bl) { executeBlit(d); prevBlit = true; cs = null; continue; }
       if (prevBlit) {   // blit 改過 VAO/scissor，三角形段前還原並全設狀態（cs 已清）
         gl.disable(gl.SCISSOR_TEST); gl.bindVertexArray(vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
         blitCs = null; prevBlit = false;
       }
-      stats.segs++; submitSeg(d);
+      segCount++; submitSeg(d);
     }
+    stats.segs += segCount;
     if (prevBlit) { gl.disable(gl.SCISSOR_TEST); blitCs = null; cs = null; }
     segs.length = 0; pv = pi = 0; stats.submits++;
   }
   function submitSeg(d) {
     const u = d.prog.u, c = cs;
+    /* 快路徑：與上一段 GL 狀態全同（同 fbo/尺寸/program/貼圖/sampler/blend/z，
+     * 且 program 的 uniform 尺寸/貼圖尺寸/aref 已是這段的值）就直接畫，免逐項比對。
+     * spec 模式狀態已編進 program；非 spec 還要 st 逐項相同才算全同。
+     * exp 除錯路徑（scissor/timer/noDraw）不走快路徑。 */
+    if (c && !exp.scissor1 && !exp.timerExt && !exp.noDraw
+      && c.fbo === d.fbo && c.w === d.w && c.h === d.h && c.prog === d.prog
+      && c.tex === d.tex && c.sampler === d.sampler && c.tw === d.tw && c.th === d.th && c.aref === d.aref
+      && c.blendKey === d.blendKey && c.zKey === d.zKey
+      && d.prog._szw === d.w && d.prog._szh === d.h
+      && (!u.uDim || (d.prog._tw === d.tw && d.prog._th === d.th))
+      && (!u.uARef || d.prog._aref === d.aref)
+      && (fast.spec || (d.prog._st && d.st && d.prog._st[0] === d.st[0] && d.prog._st[1] === d.st[1]
+        && d.prog._st[2] === d.st[2] && d.prog._st[3] === d.st[3] && d.prog._st[4] === d.st[4]
+        && d.prog._st[5] === d.st[5] && d.prog._st[6] === d.st[6] && d.prog._st[7] === d.st[7]
+        && d.prog._st[8] === d.st[8] && d.prog._st[9] === d.st[9]))) {
+      gl.drawElements(gl.TRIANGLES, d.count, gl.UNSIGNED_INT, d.start * 4);
+      stats.segFast = (stats.segFast || 0) + 1; stats.stateSkips += 10;
+      return;
+    }
     let skips = 0;
     if (!c || c.fbo !== d.fbo) gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo); else skips++;
     if (!c || c.w !== d.w || c.h !== d.h) gl.viewport(0, 0, d.w, d.h); else skips++;
@@ -337,12 +363,12 @@ function createRenderer(opts) {
     /* cs 非空時作用中的貼圖單位必是 0（submit 只用 0；用到 1／2 的路徑都 invalidate），只換綁定 */
     if (!c || c.tex !== d.tex) { if (!c) gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, d.tex); } else skips++;
     if (!c || c.sampler !== d.sampler) gl.bindSampler(0, d.sampler); else skips++;
-    const blendKey = d.blend ? d.blend * 2 + (d.opaque ? 1 : 0) : 0;
+    const blendKey = d.blendKey;
     if (!c || c.blendKey !== blendKey) {
       if (!d.blend) gl.disable(gl.BLEND);
       else { gl.enable(gl.BLEND); if (d.blend > 255) gl.blendFunc(blendOf(d.blend >> 4, d.opaque), blendOf(d.blend, d.opaque)); else if (d.blend === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE); }
     } else skips++;
-    const zKey = d.z ? d.zfn * 2 + (d.zwr ? 1 : 0) : 0;
+    const zKey = d.zKey;
     if (!c || c.zKey !== zKey) {
       if (d.z) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(d.zfn === 4 ? gl.LEQUAL : d.zfn === 2 ? gl.LESS : gl.ALWAYS); gl.depthMask(!!d.zwr); }
       else { gl.disable(gl.DEPTH_TEST); gl.depthMask(true); }
@@ -622,13 +648,6 @@ function createRenderer(opts) {
     fbos.set(key, f); lastTarget = f; return f.fbo;
   }
 
-  function same(a, b) {
-    if (a.fbo !== b.fbo || a.prog !== b.prog || a.tex !== b.tex || a.sampler !== b.sampler || a.blend !== b.blend || a.aref !== b.aref || a.tw !== b.tw || a.th !== b.th) return false;
-    if (!a.z !== !b.z || (a.z && (a.zfn !== b.zfn || a.zwr !== b.zwr))) return false;
-    if (!fast.spec) for (let i = 0; i < a.st.length; i++) if (a.st[i] !== b.st[i]) return false;
-    return true;
-  }
-
   /* 貼圖快取：位址＋格式當鍵，內容（含每列填充）改變才重新解碼上傳。
    * 只改一部分列時（動態貼圖常見）只解碼＋上傳改過的列範圍：先全比對，改了再二分找首末改列
    * （wasm 比對掃的是位元組，二分多掃幾倍仍遠比整張解碼＋上傳便宜）。 */
@@ -710,7 +729,10 @@ function createRenderer(opts) {
     return t.tex;
   }
 
-  const wantScratch = {}; const stScratch = new Array(10);
+  const stScratch = new Array(10);
+  /* draw program 輸入快取：狀態欄位全同就重用上次 program，免填 stScratch＋drawProgram 比對。
+   * stScratch 內容在輸入相同時本來就正確（非 spec seg.st slice 照樣可用）。 */
+  let lastProgKey = null, lastProgCache = null;
   /* 參數 view 快取＋計時取樣：每批 new Int32Array 與兩次 performance.now() 是純配置/呼叫，
    * 500 批/幀時看得見。計時 64 批取 1 批放大 64 倍，stats.uploadMs/drawMs 維持近似總量。 */
   let pBuf = null, pBase = -1, pPtr = -1, pSingle = null, pView = null, drawSeq = 0;
@@ -762,28 +784,46 @@ function createRenderer(opts) {
     // 特化時把沒作用的狀態歸零，減少變體數
     const textured = p[14] !== 0 && kind !== 0, hw = fast.hwtex;
     const st = stScratch;
-    st[0] = textured ? 1 : 0; st[1] = textured ? p[11] : 0; st[2] = textured ? p[12] : 0; st[3] = textured && !hw ? p[13] : 0;
-    st[4] = p[14]; st[5] = p[14] ? p[15] : 0; st[6] = p[16] > 255 ? 4 : p[16]; st[7] = p[17] ? 1 : 0; st[8] = p[17] ? p[19] : 0; st[9] = bpp;
-    if (!fast.spec) { st[0] = kind; st[1] = p[11]; st[2] = p[12]; st[3] = p[13]; st[5] = p[15]; st[7] = p[17]; st[8] = p[19]; }
-    const prog = drawProgram(zpos, st);
-    const want = wantScratch;
-    want.fbo = fbo; want.prog = prog; want.st = st; want.w = c.w; want.h = c.h; want.tw = tex ? (tw || 1) : 1; want.th = tex ? (th || 1) : 1;
-    want.aref = p[17] ? p[18] : 0; want.tex = tex || dummy; want.sampler = hw && tex ? samplers[p[13] ? 1 : 0] : null;
-    want.blend = p[16]; want.opaque = bpp === 16; want.z = z; want.zfn = zfn; want.zwr = zwr;
+    let prog;
+    const pk = lastProgKey;
+    if (pk && pk.zpos === zpos && pk.kind === kind && pk.bpp === bpp
+      && pk.p11 === p[11] && pk.p12 === p[12] && pk.p13 === p[13] && pk.p14 === p[14]
+      && pk.p15 === p[15] && pk.p16 === p[16] && pk.p17 === p[17] && pk.p19 === p[19]) {
+      prog = lastProgCache; stats.progCacheHits = (stats.progCacheHits || 0) + 1;
+    } else {
+      st[0] = textured ? 1 : 0; st[1] = textured ? p[11] : 0; st[2] = textured ? p[12] : 0; st[3] = textured && !hw ? p[13] : 0;
+      st[4] = p[14]; st[5] = p[14] ? p[15] : 0; st[6] = p[16] > 255 ? 4 : p[16]; st[7] = p[17] ? 1 : 0; st[8] = p[17] ? p[19] : 0; st[9] = bpp;
+      if (!fast.spec) { st[0] = kind; st[1] = p[11]; st[2] = p[12]; st[3] = p[13]; st[5] = p[15]; st[7] = p[17]; st[8] = p[19]; }
+      prog = drawProgram(zpos, st);
+      lastProgKey = { zpos, kind, bpp, p11: p[11], p12: p[12], p13: p[13], p14: p[14], p15: p[15], p16: p[16], p17: p[17], p19: p[19] };
+      lastProgCache = prog;
+    }
+    /* seg 合併比對 inline（免 wantScratch 逐欄寫入＋same() 呼叫）；欄位語意同舊 same() */
+    const segTw = tex ? (tw || 1) : 1, segTh = tex ? (th || 1) : 1, segAref = p[17] ? p[18] : 0;
+    const segTex = tex || dummy, segSampler = hw && tex ? samplers[p[13] ? 1 : 0] : null;
     if (segs.length && (pv + d.nv > MAX_PEND_VERTS || segs.length >= 1024)) submit();
     let seg = segs[segs.length - 1];
-    if (!seg || seg.bl || opts.noMerge || !same(seg, want)) {
-      /* spec 特化時 st 已編進著色器，same/submitSeg 都不讀 seg.st，免每 seg slice 一份 */
-      seg = { fbo, prog, st: fast.spec ? null : st.slice(), w: c.w, h: c.h, tw: want.tw, th: want.th, aref: want.aref, tex: want.tex, sampler: want.sampler,
-        blend: p[16], opaque: want.opaque, z, zfn, zwr, start: pi, count: 0 };
+    if (!seg || seg.bl || opts.noMerge
+      || seg.fbo !== fbo || seg.prog !== prog || seg.tex !== segTex || seg.sampler !== segSampler
+      || seg.blend !== p[16] || seg.aref !== segAref || seg.tw !== segTw || seg.th !== segTh
+      || !seg.z !== !z || (seg.z && (seg.zfn !== zfn || seg.zwr !== zwr))
+      || (!fast.spec && (seg.st[0] !== st[0] || seg.st[1] !== st[1] || seg.st[2] !== st[2] || seg.st[3] !== st[3]
+        || seg.st[4] !== st[4] || seg.st[5] !== st[5] || seg.st[6] !== st[6] || seg.st[7] !== st[7]
+        || seg.st[8] !== st[8] || seg.st[9] !== st[9]))) {
+      /* spec 特化時 st 已編進著色器，合併比對/submitSeg 都不讀 seg.st，免每 seg slice 一份 */
+      seg = { fbo, prog, st: fast.spec ? null : st.slice(), w: c.w, h: c.h, tw: segTw, th: segTh, aref: segAref, tex: segTex, sampler: segSampler,
+        blend: p[16], opaque: bpp === 16, z, zfn, zwr, start: pi, count: 0,
+        blendKey: p[16] ? p[16] * 2 + (bpp === 16 ? 1 : 0) : 0, zKey: z ? zfn * 2 + (zwr ? 1 : 0) : 0 };
       segs.push(seg);
     }
-    reserve(d.nv, d.nt * 3);
-    copyVerts(vf, vu, pv * 8, d); copyIndex(idata, pi, d.ti, d.nt * 3, pv);
+    if ((pv + d.nv) * 32 > vdata.byteLength || pi + d.nt * 3 > idata.length) reserve(d.nv, d.nt * 3);
+    copyDraw(vf, vu, pv * 8, d, idata, pi, pv);
     pv += d.nv; pi += d.nt * 3; seg.count += d.nt * 3;
-    const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(c.w, x1), cy1 = Math.min(c.h, y1);
-    unionInto(c, cx0, cy0, cx1, cy1);
-    if (z && zwr) unionInto(z, cx0, cy0, cx1, cy1);
+    const cx0 = x0 > 0 ? x0 : 0, cy0 = y0 > 0 ? y0 : 0, cx1 = x1 < c.w ? x1 : c.w, cy1 = y1 < c.h ? y1 : c.h;
+    { const r = c.gpu; if (!r) c.gpu = [cx0, cy0, cx1, cy1];
+      else if (cx0 < r[0] || cy0 < r[1] || cx1 > r[2] || cy1 > r[3]) c.gpu = union(r, cx0, cy0, cx1, cy1); }
+    if (z && zwr) { const r = z.gpu; if (!r) z.gpu = [cx0, cy0, cx1, cy1];
+      else if (cx0 < r[0] || cy0 < r[1] || cx1 > r[2] || cy1 > r[3]) z.gpu = union(r, cx0, cy0, cx1, cy1); }
     stats.draws++; stats.tris += d.nt; if (timed) stats.drawMs += (now() - t0) * 64;
     if (mode === 'each' || api.strict) { readColor(c, buffer, base); if (z) readDepth(z, buffer, base); }
     return true;
@@ -808,7 +848,7 @@ function createRenderer(opts) {
   function clearColor(buffer, base, addr, w, h, pitch, bpp, value, rect) {
     if (gl.isContextLost() || (bpp !== 16 && bpp !== 32) || pitch <= 0 || (pitch & 3) || pitch < w * (bpp >>> 3) || w <= 0 || h <= 0 || w > maxTex || h > maxTex || !fits(buffer, base, addr, pitch * h)) return false;
     const c = colorSurface(buffer, base, addr, w, h, pitch, bpp, true);
-    const r = clearRect(c, new Uint8Array(buffer, base), rect, uploadColor);
+    const r = clearRect(c, memOf(buffer, base), rect, uploadColor);
     if (r) {
       if (bpp === 16) gl.clearColor((value >>> 11) / 31, ((value >>> 5) & 63) / 63, (value & 31) / 31, 1);
       else gl.clearColor((value & 255) / 255, ((value >>> 8) & 255) / 255, ((value >>> 16) & 255) / 255, (value >>> 24) / 255);   // 32 位元貼圖照記憶體順序（B 在紅色通道）
@@ -819,7 +859,7 @@ function createRenderer(opts) {
   function clearDepth(buffer, base, addr, w, h, value, rect) {
     if (gl.isContextLost() || !(value >= 0 && value <= 1) || w <= 0 || h <= 0 || w > maxTex || h > maxTex || !fits(buffer, base, addr, w * 4 * h)) return false;
     const z = depthSurface(buffer, base, addr, w, h, true);
-    const r = clearRect(z, new Uint8Array(buffer, base), rect, uploadDepth);
+    const r = clearRect(z, memOf(buffer, base), rect, uploadDepth);
     if (r) { gl.depthMask(true); gl.clearDepth(value); gl.clear(gl.DEPTH_BUFFER_BIT); z.gpu = union(z.gpu, ...r); gl.disable(gl.SCISSOR_TEST); }
     stats.zClears++; return true;
   }
@@ -829,7 +869,7 @@ function createRenderer(opts) {
     if (!fits(buffer, base, src, pitch * h) || !fits(buffer, base, dst, pitch * h)) return false;
     const key = src + '/' + w + '/' + pitch + '/' + bpp, a = colors.get(key);
     if (!a || a.h !== h) return false;
-    const mem = new Uint8Array(buffer, base);
+    const mem = memOf(buffer, base);
     uploadColor(a, mem); submit();
     const b = colorSurface(buffer, base, dst, w, h, pitch, bpp, true);
     clearRect(b, mem, [dx, dy, dx + cw, dy + ch], uploadColor);   // 只為了讓目的地跟上客體記憶體、設好裁切
@@ -841,11 +881,12 @@ function createRenderer(opts) {
   /** 兩個表面間搬矩形，可縮放、可帶來源色鍵（key<0＝無）。目的地不在顯示卡上回 false（留在記憶體做比較省）。
    *  矩形要整個落在表面內。32 位元色鍵只處理高位元組為 0 的鍵值（客體是整個 32 位元比對）。 */
   function blit(buffer, base, s, d, bpp, sr, dr, key) {
-    const [sx, sy, sw, sh] = sr, [dx, dy, dw, dh] = dr;
+    const sx = sr[0], sy = sr[1], sw = sr[2], sh = sr[3], dx = dr[0], dy = dr[1], dw = dr[2], dh = dr[3];
     if (gl.isContextLost() || (bpp !== 16 && bpp !== 32) || s.addr === d.addr) return false;
     if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx + sw > s.w || sy + sh > s.h || dx + dw > d.w || dy + dh > d.h) return false;
     if (sw > 4096 || dw > 4096 || sh > 4096 || dh > 4096 || (key >= 0 && key > (bpp === 16 ? 0xffff : 0xffffff))) return false;
-    for (const t of [s, d]) if (t.pitch <= 0 || (t.pitch & 3) || t.pitch < t.w * (bpp >>> 3) || t.w > maxTex || t.h > maxTex) return false;
+    if (s.pitch <= 0 || (s.pitch & 3) || s.pitch < s.w * (bpp >>> 3) || s.w > maxTex || s.h > maxTex) return false;
+    if (d.pitch <= 0 || (d.pitch & 3) || d.pitch < d.w * (bpp >>> 3) || d.w > maxTex || d.h > maxTex) return false;
     if (!fits(buffer, base, s.addr, s.pitch * s.h) || !fits(buffer, base, d.addr, d.pitch * d.h)) return false;
     const mem = memOf(buffer, base);
     let a, b;
@@ -880,7 +921,7 @@ function createRenderer(opts) {
   function text(buffer, base, c, l, d, sx, sy, dx, dy, w, h) {
     if (gl.isContextLost() || w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx + w > c.w || sy + h > c.h || dx + w > d.w || dy + h > d.h || c.w > 4096 || c.h > 4096 || l.n < 1 || l.n > 24) return false;
     const b = colors.get(d.addr + '/' + d.w + '/' + d.pitch + '/16'); if (!b || b.h !== d.h || !fits(buffer, base, d.addr, d.pitch * d.h)) return false;
-    uploadColor(b, new Uint8Array(buffer, base)); submit(); invalidateGlState();
+    uploadColor(b, memOf(buffer, base)); submit(); invalidateGlState();
     if (!textProg) textProg = program(QUAD_VS, TEXT_FS);
     gl.activeTexture(gl.TEXTURE0); const cls = bytes(buffer, base, 'c', c.id, c.addr, c.w, c.h), lut = bytes(buffer, base, 'l', l.id, l.addr, 128, l.n);
     if (!textCopy || textCopy.w < b.w || textCopy.h < b.h) { if (textCopy) gl.deleteTexture(textCopy.tex); textCopy = { w: b.w, h: b.h, tex: makeTex(gl.RGB565, b.w, b.h) }; }
@@ -937,7 +978,7 @@ function createRenderer(opts) {
     if (gl.isContextLost()) return false;
     let c = null; for (const s of colors.values()) if (s.addr === addr && (!geom || (s.w === geom.w && s.h === geom.h && s.rowBytes === geom.pitch && s.bpp === geom.bpp))) c = s;
     if (!c) return false;
-    uploadColor(c, new Uint8Array(buffer, base));
+    uploadColor(c, memOf(buffer, base));
     blitToCanvas(c, ramp ? new Uint16Array(buffer.slice(base + ramp, base + ramp + 1536)) : null); stats.presents++; return true;
   }
   /* 把最後畫的畫面直接貼到畫布（量測工具用） */
