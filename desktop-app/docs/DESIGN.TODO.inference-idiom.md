@@ -77,3 +77,21 @@ tok/s 快到有餘裕後，餘裕拿來換準確率：訓練各種 LoRA（eval g
 merge 是 AOT，擴張（widen/deepen、function-preserving init）是把程式重編到更大的 VM，
 多個 LoRA 也可當 MoE experts 由 router 選。速度餘裕是準確率的預算：
 同樣的秒數，可以花在更多 token 的思考、self-consistency 投票、或更大的有效模型上。
+
+## 有沒有戲（2026-12-29 量測判定，insydesp1 t4 上限、prio -1、BMC 共用）
+
+有，但打點跟 Wine 不完全一樣：
+
+- 記憶體頻寬天花板（stream copy，t4）54.2 GB/s；decode 有效頻寬 Q8_0 49.4、Q4_0/IQ4_XS 約 45.5、
+  Q4_K_M 42.9 GB/s，已達天花板 79–91%。純串流再榨的空間有限。
+- quant 尺寸 vs ms/token 回歸（t4 八種 quant）：邊際 61.5 GB/s、截距約 2.9 ms。
+  截距是與 bytes 無關的固定成本（dispatch/同步/dequant 計算/norm/attention/sampler），
+  佔 Q4_K_M decode 約 26%。idiom/fusion/threadpool 若砍掉一半截距，約 +13% tok/s——這是主要戰場。
+- quant/layout 選擇本身已有戲：decode Q4_0/IQ4_XS 比 Q4_K_M 快約 10–14%、Q2_K 快 32%（品質待 eval）；
+  prefill 則 Q4_K_M 最快。per-phase profile 選擇是 pattern 的第一個實證。
+- 長 context：attention/KV 成主段（t4 d4096 fa1 44.5 ms/token），flash-attn 在 CPU 長 depth 反而慢
+  （d2048 fa0 18.8 vs fa1 28.2），shape bucket 專門化（fa on/off、KV layout）有明確收益。
+- cpu-mask 綁 P-core 一核一 thread 略贏（10.72 vs 11.14 ms/token），E-core only 明顯慢（14.90）；
+  poll100 略贏 poll0。threadpool/affinity 是 Wine 同步成本經驗的直接對應。
+- 結論：pattern 成立，但優先序是 profileSelect（quant/fa/affinity per shape）→ 截距削減
+  （fusion、dispatch batch、threadpool）→ KV/attention layout；不是先寫新 matmul kernel。
