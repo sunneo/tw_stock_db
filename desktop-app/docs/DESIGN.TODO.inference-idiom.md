@@ -166,3 +166,28 @@ d2048 大部分收益來自 fa0（單項量測 fa0 18.8 vs fa1 28.2），quant/m
 mask/poll 單項是在 Q4_K_M 上量的，組合不假設可加，A/B 是組合實測。
 下一步（里程碑 3）：截距削減——affinity+poll+fa 已組合驗證，續量 threadpool 參數
 與 sampler/logits 路徑，同條件 A/B 秒/token。
+
+
+## 截距削減實驗（2026-12-29，排程里程碑 3）
+
+IQ4_XS decode tg128 r2、t≤4、prio -1、fa on、d0，profile 組合為基準
+（mask 0x55 strict poll100），每組交錯兩輪（A B C C B A），load1 4.0–5.9
+（BMC 共用，組內比較有效、絕對值 provisional）。腳本 `intercept_ab.py`、
+結果 `results/intercept_ab.jsonl`（量測工作區）。平均 ms/token：
+
+| 組 | 結果 | 判讀 |
+|---|---|---|
+| poll 0 / 50 / 100 | 10.34 / 10.40 / 10.28 | 噪聲內（組內漂移約 ±0.3），poll 不是截距來源 |
+| mask none / 0x55 / 0xF | 10.04 / 10.06 / 12.40 | 無 mask 與 P-core mask 同速；0xF（2 顆 P-core 的 HT 兄弟）慢 23%，affinity 只需避開 HT 擠壓 |
+| strict 0 / 1 | 10.36 / 10.33 | 無差 |
+| load-mode auto / none / mmap+mlock | 10.02 / 10.27 / 9.90 | 噪聲內，mlock 無可分離收益 |
+| threads 2 / 3 / 4 | 15.99 / 12.11 / 10.37 | t4 仍在縮放（t3→t4 −14%），平行段未飽和 |
+| sampler（llama-cli n128）：greedy / default chain / temp0.8+topk40 | 10.64 / 10.47 / 10.57 | sampler chain 差異噪聲內；cli 整體約 10.6 vs bench 約 10.1–10.3（load 較高時段），sampler/logits/detok 合計 < 約 0.4 ms/token、不可分離 |
+
+判讀：2.9 ms 截距不在 threadpool 等待（poll/strict）、不在 sampler/logits、
+不在 load mode；affinity 的價值是避 HT 而非綁核本身。截距剩下的是
+dequant 計算、norm/attention 等小 op 的 dispatch 與不可平行段——
+這正是 observe/idiom 記帳（里程碑 4）要先量 coverage、再談 fusion 的理由；
+不要再花輪次調 poll/mask/strict。profile 維持 mask 0x55 + poll100
+（無害、避 HT），不宣稱其單獨收益。
+下一步（里程碑 4）：observe+idiom 接線只記帳——hot shape 與 coverage counters。
