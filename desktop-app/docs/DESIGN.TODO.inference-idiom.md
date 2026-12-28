@@ -95,3 +95,19 @@ merge 是 AOT，擴張（widen/deepen、function-preserving init）是把程式�
   poll100 略贏 poll0。threadpool/affinity 是 Wine 同步成本經驗的直接對應。
 - 結論：pattern 成立，但優先序是 profileSelect（quant/fa/affinity per shape）→ 截距削減
   （fusion、dispatch batch、threadpool）→ KV/attention layout；不是先寫新 matmul kernel。
+
+## quant × 準確率（2026-12-29，perplexity，Gutenberg 1342，ctx512×20 chunks，t4）
+
+| quant | decode tok/s (t4) | PPL | 判定 |
+|---|---:|---:|---|
+| Q8_0 | 61.9 | 29.30 | 品質基準，太慢 |
+| Q6_K | 79.1 | 29.73 | |
+| Q5_K_M | 88.9 | 30.04 | 速度同 Q4_K_M、品質更好 |
+| Q4_K_M | 89.8 | 31.28 | prefill 最快 |
+| Q4_0 | 98.1 | 32.15 | +9% 速度、PPL +2.8% |
+| IQ4_XS | 102.1 | 32.28 | +14% 速度、PPL +3.2% |
+| Q3_K_M | 100.1 | 34.75 | PPL +11%，不划算 |
+| Q2_K | 118.2 | 60.30 | 品質崩塌，排除 |
+
+decode 首選 IQ4_XS 或 Q4_0（看任務容忍），品質優先 Q5_K_M，prefill Q4_K_M。
+perplexity 只是代理指標，下一步配任務型 eval（tool call / 分類 / build log）驗證。
