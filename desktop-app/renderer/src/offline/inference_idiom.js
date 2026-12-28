@@ -275,6 +275,38 @@
     };
   }
 
+  // 從量測產生的 per-machine profile（profile_gen.py 產出，見 DESIGN 文件）
+  // 依 shape 選設定：phase 決定 quant/ubatch，depth 決定 flash-attn 開關。
+  // guard：profile 缺欄位或 threads 超過 threadCap 就回 null（caller 退 generic 預設），
+  // 不猜、不硬套別台機器的數字。
+  function selectProfileForShape(profile, shape) {
+    const p = profile || {};
+    const s = shape || {};
+    const phase = s.phase || phaseOf(s.batchTokens);
+    const cfg = phase === 'prefill' ? p.prefill : p.decode;
+    if (!cfg || !cfg.quant) return null;
+    const cap = p.threadCap == null ? Infinity : p.threadCap;
+    if ((cfg.threads || 0) > cap) return null;
+    const depth = Math.max(0, Math.floor(Number(s.seqLen) || 0));
+    let fa = cfg.fa;
+    if (phase !== 'prefill') {
+      fa = (cfg.fa0FromDepth != null && depth >= cfg.fa0FromDepth)
+        ? 0 : (cfg.faBelowDepth == null ? 1 : cfg.faBelowDepth);
+    }
+    return {
+      phase, depth,
+      quant: cfg.quant,
+      threads: cfg.threads || null,
+      ubatch: cfg.ubatch || null,
+      cpuMask: cfg.cpuMask || null,
+      cpuStrict: cfg.cpuStrict == null ? null : cfg.cpuStrict,
+      poll: cfg.poll == null ? null : cfg.poll,
+      fa: fa == null ? null : fa,
+      prio: p.prio == null ? null : p.prio,
+      reason: 'profile v' + (p.version || '?') + ' ' + phase + ' depth=' + depth,
+    };
+  }
+
   // ---- runtime：把上面串起來，flag 控制，counters 記帳 ---------------------
   function createRuntime(opt) {
     const o = opt || {};
@@ -357,6 +389,11 @@
         if (!flags.profileSelect) return null;
         return pickProfile(candidates, opt2);
       },
+
+      selectProfileForShape(profile, shape) {
+        if (!flags.profileSelect) return null;
+        return selectProfileForShape(profile, shape);
+      },
     };
   }
 
@@ -365,7 +402,7 @@
     shapeBucket, phaseOf, hotShapeKey,
     normalizeOp, BUILTIN_IDIOMS, createIdiomRegistry,
     createBoundedCache, compareLogits, createTierPolicy,
-    planDispatch, shouldMaterialize, pickProfile,
+    planDispatch, shouldMaterialize, pickProfile, selectProfileForShape,
     createRuntime,
   };
 });

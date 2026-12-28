@@ -137,3 +137,32 @@ t4、prio -1、load1 約 2.6–4.7；腳本與結果在量測工作區 `run_task
   client 端應做容錯抽取（regex/JSON salvage），不要只靠模型守格式——這比換 quant 便宜。
 - 下一步（里程碑 2）：profileSelect 接線，per-phase/depth 選 quant（prefill Q4_K_M、decode IQ4_XS）、
   flash-attn、affinity、poll，產可重現 profile 並 A/B 秒/token。
+
+## profileSelect 接線（2026-12-29，排程里程碑 2）
+
+可重現 profile 產生器在量測工作區 `profile_gen.py`：讀 `results/matrix2.jsonl`（c4 cells）、
+`results/ppl.jsonl`、`results/task_eval.jsonl`，先過品質 gate（PPL ≤ 1.05×Q4_K_M 且
+任務嚴格分 ≥14/24，未量測不擋），再選 min 秒/token，產 `results/profile_qwen3_06b.json`。
+gate 擋下 Q5_K_M（任務 13/24）、Q4_0（12/24）、Q3_K_M/Q2_K（PPL）。產出：
+
+- decode：IQ4_XS、t4、cpu-mask 0x55 strict、poll 100、fa depth<512 開 / ≥512 關
+  （512 是近 tie 14.15 vs 14.34 ms/token，門檻 provisional）。
+- prefill：Q4_K_M、ubatch 256（pp512 量測 ub256 1.15 < ub128 1.21 ms/token）。
+- qualityAlt / taskBest 都是 Q4_K_M（gate 內 PPL 最低且任務 16/24 最高）。
+
+JS 接線：`inference_idiom.js` 新增 `selectProfileForShape(profile, shape)`
+（phase 選 quant/ubatch、depth 選 fa；threads 超 threadCap 或 profile 缺欄位回 null 退 generic），
+runtime 以 `profileSelect` flag 把關，預設仍關。測試 13 ok（VM 與 insydesp1 node 都跑過）。
+
+組合 A/B（`profile_ab.py`，tg128 r2、t4、prio -1、A B B A 交錯、load1 2.4–3.4；
+baseline = Q4_K_M fa1 無 mask/poll 預設，profile = 上面 decode 組合）：
+
+| depth | baseline | profile | 差 |
+|---|---:|---:|---:|
+| 0 | 10.52 ms/token（95.0 tok/s） | 9.74 ms/token（102.7 tok/s） | −7.5% 秒/token |
+| 2048 | 27.80 ms/token（36.0 tok/s） | 17.97 ms/token（55.6 tok/s） | −35% 秒/token |
+
+d2048 大部分收益來自 fa0（單項量測 fa0 18.8 vs fa1 28.2），quant/mask/poll 是小項；
+mask/poll 單項是在 Q4_K_M 上量的，組合不假設可加，A/B 是組合實測。
+下一步（里程碑 3）：截距削減——affinity+poll+fa 已組合驗證，續量 threadpool 參數
+與 sampler/logits 路徑，同條件 A/B 秒/token。

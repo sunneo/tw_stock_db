@@ -128,4 +128,32 @@ t('runtime guard 失敗：不 compile、直接 generic', () => {
   assert.strictEqual(compiles, 0);
 });
 
+t('selectProfileForShape：per-phase/depth 選 quant/fa，guard 退 null', () => {
+  // fixture 對應 profile_gen.py 在 insydesp1 量測產生的 profile 形狀
+  const prof = {
+    version: 1, threadCap: 4, prio: -1,
+    decode: { quant: 'IQ4_XS', threads: 4, cpuMask: '0x55', cpuStrict: 1, poll: 100, faBelowDepth: 1, fa0FromDepth: 512 },
+    prefill: { quant: 'Q4_K_M', threads: 4, ubatch: 256, fa: 1 },
+  };
+  const d0 = I.selectProfileForShape(prof, { batchTokens: 1, seqLen: 0 });
+  assert.strictEqual(d0.quant, 'IQ4_XS');
+  assert.strictEqual(d0.fa, 1);
+  assert.strictEqual(d0.cpuMask, '0x55');
+  const d2048 = I.selectProfileForShape(prof, { batchTokens: 1, seqLen: 2048 });
+  assert.strictEqual(d2048.fa, 0); // 長 depth CPU flash-attn 反而慢，量測判定
+  const pp = I.selectProfileForShape(prof, { batchTokens: 512, seqLen: 512 });
+  assert.strictEqual(pp.phase, 'prefill');
+  assert.strictEqual(pp.quant, 'Q4_K_M');
+  assert.strictEqual(pp.ubatch, 256);
+  // guard：threads 超 cap / profile 缺欄位 -> null，caller 退 generic
+  assert.strictEqual(I.selectProfileForShape(
+    { threadCap: 4, decode: { quant: 'X', threads: 8 } }, { seqLen: 0 }), null);
+  assert.strictEqual(I.selectProfileForShape(null, { seqLen: 0 }), null);
+  // runtime flag 關閉時不選（行為不變）
+  const off = I.createRuntime({});
+  assert.strictEqual(off.selectProfileForShape(prof, { seqLen: 0 }), null);
+  const on = I.createRuntime({ flags: { profileSelect: true } });
+  assert.strictEqual(on.selectProfileForShape(prof, { seqLen: 0 }).quant, 'IQ4_XS');
+});
+
 console.log('inference_idiom_test: ' + ok + ' ok');
