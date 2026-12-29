@@ -639,3 +639,27 @@ fallbacks=0）。
 
 下一步不變：load1 ≤8 的輪次跑 `run_profile_kernel_e2e.py 8`
 分段至 24 列，`summarize_profile_kernel_e2e.py` 彙總後進里程碑 5。
+
+### 里程碑 4 完成 + 里程碑 5（10:04 輪）：E2E 24/24，merged 12/12 vs base 5/12
+
+insydesp1 load1 降至 3.98（量測期間 2.78–3.58），本輪以
+`run_profile_kernel_e2e.py 8` 三段跑完 24 列（merged/base 各 12：
+classify 6 + buildlog 6，交錯同條件、t4/mask 0x55/poll 100/prio -1），
+結果 `results/profile_kernel_e2e.jsonl`，彙總器 exit 0 COMPLETE。
+
+- merged_v2-IQ4_XS（profile 選型、sha256 ff78afe7… 驗證通過、
+  kernelSelections=1、fallbacks=0）：**12/12**（classify 6/6、
+  buildlog 6/6），median 104.2 tok/s ≈ **0.00960 秒/token**
+  （範圍 95.1–106.1 tok/s）。
+- base-IQ4_XS（同條件對照）：**5/12**（classify 2/6、buildlog 3/6；
+  錯 h-cls-sent-neg2、h-cls-topic-sci2/sport2/fin2、h-log-ts2/
+  file2/failed2），median 101.95 tok/s ≈ **0.00981 秒/token**
+  （範圍 86.6–106.9 tok/s）。
+- 秒/token 差約 −2.2%，兩臂範圍大幅重疊，視為噪聲內、無速度代價；
+  準確率差（12/12 vs 5/12）與 held-out gate（35/36）方向一致。
+
+里程碑 1–5 至此完成：profile v2 decode 預設 merged_v2-IQ4_XS
+（prefill merged_v2-Q4_K_M）、selectProfileForShape kernel 欄位 +
+missing/hash-mismatch fallback 計數、client 接線（flag 關行為不變）、
+E2E 驗證如上。未 push、未 deploy。排程 inference-06b 依計畫停用，
+等使用者定下一步（LoRA v3 或其他）。
