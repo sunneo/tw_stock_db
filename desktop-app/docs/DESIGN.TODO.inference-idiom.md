@@ -770,3 +770,38 @@ llama-cli gate 驗證，桌面 Windows 實機生成待驗。UI 模型清單
 `/llama/model` + `/llama/generate` 以 modelId 使用。
 
 未 push、未 deploy。
+
+## ngram acceptance guard 接線（2026-12-29 晚，insydesp1）
+
+里程碑 5 的 guard 從設計變成 code：`inference_idiom.js` 新增 flag
+`speculativeGuard`（預設關，關時完全 no-op/differential）與
+`createSpeculativeGuard` / `repetitionScore`，runtime 新增
+`speculativeDecision` / `recordSpeculative` / `speculativeSnapshot` + counters。
+
+狀態機（per key，key 可為 hot shape 或 workload 類別，有界 128）：
+`off →（repetition ≥0.35）probe 開 →（接受率 EMA ≥0.35 且秒/token 不輸
+baseline，≥2 樣本）on 常開 →（接受率 EMA <0.18、或秒/token 輸 baseline
+>2%、或連續 2 次壞樣本）cooldown 冷卻 16 tick → off 可再 probe`。
+hysteresis 靠冷卻而非 EMA 遲鈍。spec 沒開的生成只更新 baseline EMA，
+不記壞帳。預設 config = 里程碑 5 量到的最佳組 ngram-simple n3/m12/min-hits2。
+`repetitionScore` 是 ngram draft 接受率的純函式代理（模擬 lookup+verify），
+真接受率（accepted/drafted）有來源時優先用真值。
+
+線上模擬驗證（量測工作區 `run_spec_guard.js`，merged_v3-IQ4_XS、llama-cli、
+t4、load1 2.5–6.0，原始數據 `results/spec_guard.jsonl`）：repetitive/prose/code
+交錯 2 輪、每步 guard 決策 + 配對 none baseline：
+
+| workload | guard 決策 | guard ms/token | baseline ms/token | 答案一致 |
+|---|---|---:|---:|---|
+| repetitive | probe→on（2/2 開） | **6.99** | 10.66 | 是 |
+| prose | off（0/2） | 10.33 | 10.31 | 是 |
+| code | off（0/2） | 10.49 | 10.42 | 是 |
+
+重複型 −34% 秒/token、散文/程式碼不開所以不吃 +2~15% 罰則，輸出與
+baseline 逐字相同（greedy speculative 本應等價，hash 驗證）。
+測試 `inference_idiom_test.js` 21 ok（新增 4 項 guard 測試）。
+
+未接：產品 `local-proxy.js` 的 node-llama-cpp 路線目前沒有暴露 ngram
+speculative 參數（`llamaGenerate` 無 spec 選項），guard 現在是決策 seam +
+llama-cli 驅動驗證；要進產品生成路徑需 node-llama-cpp 支援 spec 參數
+或改走 llama-server 子行程，屬下一步。flag 預設關，未 push、未 deploy。

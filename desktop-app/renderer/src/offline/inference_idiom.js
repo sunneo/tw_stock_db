@@ -13,6 +13,10 @@
  *   batchDispatch  連續可合併的 dispatch 合成少數 submit，readback/sync 是 barrier
  *   lazyMaterialize 不產生沒人需要的 intermediate（lazy dequant / lazy readback 的決策點）
  *   profileSelect  per-machine profile 選 sec/token 最小者，但尊重 thread cap（共用機器不搶滿）
+ *   speculativeGuard ngram speculative（trace cache 形狀）的線上 acceptance guard：
+ *                  repetition 夠高才 probe 開、接受率 EMA 夠高才 promote 常開、
+ *                  接受率低或秒/token 比 baseline 差就 demote 冷卻（里程碑 5 量測：
+ *                  n3/m12/min-hits2 重複型 -31.8%，散文/程式碼反而變慢，不能全域開）
  * 專門化路徑一律 guard + fallback：guard 不過或 differential 驗證不過就退回 generic，並記原因。
  * 驗證用 logits tolerance + argmax 一致，不要求 bit-identical（fused reduction 順序會變）。
  *
@@ -33,6 +37,7 @@
     batchDispatch: false,
     lazyMaterialize: false,
     profileSelect: false,
+    speculativeGuard: false,
   };
 
   function normalizeFlags(flags) {
@@ -470,6 +475,153 @@
     };
   }
 
+
+  // ---- speculative acceptance guard（里程碑 5 的 guard 接線）------------------
+  // 量測結論（DESIGN 里程碑 5）：ngram-simple n3/m12/min-hits2 在重複型 workload
+  // 砍約 1/3 秒/token，散文/程式碼 +2~15% 變慢。所以不能全域開，要線上 guard：
+  // 先以 repetition score（ngram draft 的接受率代理，純函式可先算）決定 probe，
+  // 再以實際接受率 EMA + 秒/token 對 baseline 的比較 promote/demote，hysteresis 防抖。
+  const DEFAULT_SPECULATIVE = { type: 'ngram-simple', sizeN: 3, sizeM: 12, minHits: 2 };
+
+  function tokenizeForRepetition(input) {
+    if (Array.isArray(input)) return input.map(String);
+    return String(input || '').split(/\s+/).filter(Boolean);
+  }
+
+  // 模擬 ngram-simple：每個位置以過去 n 個 token 查歷史延續，預測接下來 m 個，
+  // 與實際 token 逐一比對（第一個不符就停，符合 speculative verify 語意）。
+  // 回傳接受率代理 score=accepted/drafted 與 hit 率；drafted=0 時 score=0。
+  function repetitionScore(input, opt) {
+    const o = opt || {};
+    const n = Math.max(1, o.sizeN || DEFAULT_SPECULATIVE.sizeN);
+    const m = Math.max(1, o.sizeM || DEFAULT_SPECULATIVE.sizeM);
+    const toks = tokenizeForRepetition(input);
+    const hist = new Map(); // ngram key -> {count, next: [tokens]}
+    let hits = 0, drafted = 0, accepted = 0, positions = 0;
+    for (let i = n; i < toks.length; i++) {
+      const key = toks.slice(i - n, i).join('\u0001');
+      const h = hist.get(key);
+      positions++;
+      if (h && h.count >= (o.minHits || DEFAULT_SPECULATIVE.minHits)) {
+        hits++;
+        for (let j = 0; j < Math.min(m, h.next.length, toks.length - i); j++) {
+          drafted++;
+          if (h.next[j] === toks[i + j]) accepted++; else break;
+        }
+      }
+      const prevKey = toks.slice(Math.max(0, i - n), i).join('\u0001');
+      if (i - n >= 0) {
+        const e = hist.get(prevKey) || { count: 0, next: [] };
+        e.count++; e.next = toks.slice(i, i + m); hist.set(prevKey, e);
+      }
+    }
+    return { score: drafted ? accepted / drafted : 0, hitRate: positions ? hits / positions : 0,
+             hits, drafted, accepted, tokens: toks.length };
+  }
+
+  function createSpeculativeGuard(opt) {
+    const o = opt || {};
+    const cfg = Object.assign({}, DEFAULT_SPECULATIVE, o.config || {});
+    const promoteScore = o.promoteScore != null ? o.promoteScore : 0.35;
+    const promoteAccept = o.promoteAccept != null ? o.promoteAccept : 0.35;
+    const demoteAccept = o.demoteAccept != null ? o.demoteAccept : 0.18;
+    const minSamples = Math.max(1, o.minSamples || 2);
+    const cooldown = Math.max(1, o.cooldown || 16);
+    const alpha = o.alpha != null ? o.alpha : 0.35;
+    const maxKeys = Math.max(1, o.maxKeys || 128);
+    const states = new Map();
+    let tick = 0, overflow = 0;
+    const counters = { decisions: 0, enabled: 0, probes: 0, promotions: 0, demotions: 0, records: 0 };
+    function stateFor(key) {
+      let st = states.get(key);
+      if (!st) {
+        if (states.size >= maxKeys) { overflow++; return null; }
+        st = { mode: 'off', emaAccept: null, emaSecPerToken: null, baselineEma: null,
+               samples: 0, badStreak: 0, cooldownUntil: 0, lastReason: 'init' };
+        states.set(key, st);
+      }
+      return st;
+    }
+    return {
+      config: cfg,
+      counters: () => Object.assign({}, counters, { overflow, keys: states.size }),
+      // 生成前決策：sample {repetition} 或 {text|tokens}（自動算 repetitionScore）
+      decide(key, sample) {
+        tick++; counters.decisions++;
+        const st = stateFor(String(key));
+        if (!st) return { enable: false, mode: 'off', reason: 'overflow', config: cfg };
+        if (st.mode === 'cooldown' && tick < st.cooldownUntil) {
+          st.lastReason = 'cooldown';
+          return { enable: false, mode: 'cooldown', reason: 'cooldown', config: cfg, emaAccept: st.emaAccept };
+        }
+        if (st.mode === 'cooldown') st.mode = 'off';
+        if (st.mode === 'on') {
+          counters.enabled++;
+          return { enable: true, mode: 'on', reason: 'promoted', config: cfg, emaAccept: st.emaAccept };
+        }
+        const rep = sample && sample.repetition != null ? sample.repetition
+          : repetitionScore(sample && (sample.tokens || sample.text || ''), cfg).score;
+        if (rep >= promoteScore) {
+          if (st.mode !== 'probe') { st.mode = 'probe'; counters.probes++; }
+          counters.enabled++;
+          st.lastReason = 'repetition-probe';
+          return { enable: true, mode: 'probe', reason: 'repetition-probe', repetition: rep, config: cfg, emaAccept: st.emaAccept };
+        }
+        st.lastReason = 'repetition-low';
+        return { enable: false, mode: st.mode, reason: 'repetition-low', repetition: rep, config: cfg, emaAccept: st.emaAccept };
+      },
+      // 生成後記帳：{accepted, drafted} 真接受率，或 {repetition} 代理；
+      // {secPerToken, baselineSecPerToken} 供「開了反而慢」 demote。
+      record(key, sample) {
+        tick++; counters.records++;
+        const st = stateFor(String(key));
+        if (!st) return { mode: 'off', reason: 'overflow' };
+        const sm = sample || {};
+        // spec 沒開的那次生成只更新 baseline，不算接受率樣本、不 demote：
+        // 散文類 workload 本來就該關著，不能因為關著還被記壞帳進冷卻。
+        if (sm.enabled === false) {
+          if (sm.baselineSecPerToken > 0) st.baselineEma = st.baselineEma == null ? sm.baselineSecPerToken
+            : st.baselineEma + alpha * (sm.baselineSecPerToken - st.baselineEma);
+          return { mode: st.mode, reason: 'spec-off-record', emaAccept: st.emaAccept,
+                   emaSecPerToken: st.emaSecPerToken, baselineEma: st.baselineEma, samples: st.samples };
+        }
+        let acc = null;
+        if (sm.drafted > 0) acc = Math.min(1, Math.max(0, (sm.accepted || 0) / sm.drafted));
+        else if (sm.repetition != null) acc = sm.repetition;
+        if (acc != null) st.emaAccept = st.emaAccept == null ? acc : st.emaAccept + alpha * (acc - st.emaAccept);
+        if (sm.secPerToken > 0) st.emaSecPerToken = st.emaSecPerToken == null ? sm.secPerToken
+          : st.emaSecPerToken + alpha * (sm.secPerToken - st.emaSecPerToken);
+        if (sm.baselineSecPerToken > 0) st.baselineEma = st.baselineEma == null ? sm.baselineSecPerToken
+          : st.baselineEma + alpha * (sm.baselineSecPerToken - st.baselineEma);
+        st.samples++;
+        const slower = st.emaSecPerToken != null && st.baselineEma != null
+          && st.emaSecPerToken > st.baselineEma * 1.02;
+        // EMA 反應慢，另計連續壞樣本（接受率崩或當次就比 baseline 慢）：
+        // 連續 2 次壞就 demote，不等 EMA 慢慢掉下來（hysteresis 靠冷卻，不靠遲鈍）。
+        const badSample = (acc != null && acc < demoteAccept)
+          || (sm.secPerToken > 0 && sm.baselineSecPerToken > 0 && sm.secPerToken > sm.baselineSecPerToken * 1.02);
+        st.badStreak = badSample ? st.badStreak + 1 : 0;
+        if (st.samples >= minSamples && st.mode !== 'cooldown'
+            && ((st.emaAccept != null && st.emaAccept < demoteAccept) || slower || st.badStreak >= 2)) {
+          st.mode = 'cooldown'; st.cooldownUntil = tick + cooldown;
+          st.lastReason = slower ? 'slower-than-baseline' : 'acceptance-low';
+          counters.demotions++;
+        } else if (st.mode === 'probe' && st.samples >= minSamples
+            && st.emaAccept != null && st.emaAccept >= promoteAccept && !slower) {
+          st.mode = 'on'; st.lastReason = 'acceptance-promoted'; counters.promotions++;
+        }
+        return { mode: st.mode, reason: st.lastReason, emaAccept: st.emaAccept,
+                 emaSecPerToken: st.emaSecPerToken, baselineEma: st.baselineEma, samples: st.samples };
+      },
+      snapshot() {
+        const out = {};
+        for (const [k, st] of states) out[k] = { mode: st.mode, emaAccept: st.emaAccept,
+          emaSecPerToken: st.emaSecPerToken, baselineEma: st.baselineEma, samples: st.samples, lastReason: st.lastReason };
+        return { states: out, counters: this.counters() };
+      },
+    };
+  }
+
   // ---- runtime：把上面串起來，flag 控制，counters 記帳 ---------------------
   function createRuntime(opt) {
     const o = opt || {};
@@ -478,11 +630,13 @@
     const cache = createBoundedCache(o.cache || { maxBytes: 64 * 1024 * 1024, maxEntries: 256 });
     const tier = createTierPolicy(o.tier || {});
     const observer = createObserver({ flags, maxShapes: o.maxShapes, idioms: o.idioms });
+    const specGuard = createSpeculativeGuard(o.speculative || {});
     const counters = {
       observed: 0, idiomHits: 0, specializedRuns: 0, genericRuns: 0,
       guardFallbacks: 0, verifyFallbacks: 0, compileCount: 0,
       kernelSelections: 0, kernelFallbacks: 0,
       kernelMissing: 0, kernelHashMismatch: 0, kernelUnavailable: 0,
+      specDecisions: 0, specEnabled: 0, specPromotions: 0, specDemotions: 0,
     };
 
     return {
@@ -569,6 +723,28 @@ counters.idiomHits += rec.hits || 0;
         }
         return sel;
       },
+
+      // ngram speculative guard：flag 關時完全不記帳、永遠不啟用（differential）。
+      // key 可給 shape 物件（走 hotShapeKey）或字串（workload 類別）。
+      speculativeDecision(shapeOrKey, sample) {
+        if (!flags.speculativeGuard) return { enable: false, mode: 'off', reason: 'flag-off', disabled: true };
+        const key = typeof shapeOrKey === 'string' ? shapeOrKey : hotShapeKey(shapeOrKey);
+        const d = specGuard.decide(key, sample);
+        counters.specDecisions++;
+        if (d.enable) counters.specEnabled++;
+        return d;
+      },
+      recordSpeculative(shapeOrKey, sample) {
+        if (!flags.speculativeGuard) return { mode: 'off', reason: 'flag-off', disabled: true };
+        const key = typeof shapeOrKey === 'string' ? shapeOrKey : hotShapeKey(shapeOrKey);
+        const before = specGuard.counters();
+        const r = specGuard.record(key, sample);
+        const after = specGuard.counters();
+        counters.specPromotions += after.promotions - before.promotions;
+        counters.specDemotions += after.demotions - before.demotions;
+        return r;
+      },
+      speculativeSnapshot: () => specGuard.snapshot(),
     };
   }
 
@@ -579,6 +755,7 @@ counters.idiomHits += rec.hits || 0;
     createBoundedCache, compareLogits, createTierPolicy,
     planDispatch, shouldMaterialize, pickProfile, selectProfileForShape, resolveKernel,
     decoderOps, createObserver,
+    DEFAULT_SPECULATIVE, repetitionScore, createSpeculativeGuard,
     createRuntime,
   };
 });

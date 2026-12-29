@@ -296,4 +296,53 @@ t('runtime observe 只記帳：generic 結果與 flag 全關時相同（differen
   assert.strictEqual(off.observerSnapshot().records, 0);
 });
 
+t('speculative guard：repetitionScore 分辨重複型與散文', () => {
+  const rep = Array.from({ length: 12 }, (_, i) => '[build] module_' + String(i + 1).padStart(3, '0') + ' compiled ok in 12 ms').join('\n');
+  const prose = 'The history of steam engines spans several centuries of invention and industry and transport across many countries and cultures with different outcomes';
+  const r = I.repetitionScore(rep), q = I.repetitionScore(prose);
+  assert.ok(r.score > 0.35, 'rep score=' + r.score);
+  assert.ok(q.score < 0.35, 'prose score=' + q.score);
+  assert.strictEqual(I.repetitionScore('').score, 0);
+});
+
+t('speculative guard：probe→promote 常開，接受率崩→demote 冷卻後可再 probe', () => {
+  const g = I.createSpeculativeGuard({ cooldown: 3 });
+  assert.strictEqual(g.decide('log', { repetition: 0.1 }).enable, false);
+  assert.strictEqual(g.decide('log', { repetition: 0.8 }).mode, 'probe');
+  g.record('log', { accepted: 80, drafted: 100, secPerToken: 0.007, baselineSecPerToken: 0.010 });
+  assert.strictEqual(g.record('log', { accepted: 75, drafted: 100, secPerToken: 0.007, baselineSecPerToken: 0.010 }).mode, 'on');
+  assert.strictEqual(g.decide('log', { repetition: 0 }).enable, true); // promoted 後不看 repetition
+  g.record('log', { accepted: 2, drafted: 100, secPerToken: 0.012, baselineSecPerToken: 0.010 });
+  const dem = g.record('log', { accepted: 1, drafted: 100, secPerToken: 0.012, baselineSecPerToken: 0.010 });
+  assert.strictEqual(dem.mode, 'cooldown');
+  assert.strictEqual(g.decide('log', { repetition: 0.9 }).enable, false); // 冷卻中
+  g.decide('x', { repetition: 0 }); g.decide('x', { repetition: 0 }); g.decide('x', { repetition: 0 });
+  assert.strictEqual(g.decide('log', { repetition: 0.9 }).enable, true); // 冷卻結束可再 probe
+  const c = g.counters();
+  assert.ok(c.promotions >= 1 && c.demotions >= 1 && c.probes >= 1, JSON.stringify(c));
+});
+
+t('speculative guard：開了反而慢（秒/token 輸 baseline）也會 demote', () => {
+  const g = I.createSpeculativeGuard({});
+  g.decide('code', { repetition: 0.9 });
+  g.record('code', { accepted: 90, drafted: 100, secPerToken: 0.013, baselineSecPerToken: 0.010 });
+  assert.strictEqual(g.record('code', { accepted: 90, drafted: 100, secPerToken: 0.013, baselineSecPerToken: 0.010 }).mode, 'cooldown');
+});
+
+t('runtime speculativeGuard flag 關閉完全 no-op；開啟才決策與記帳', () => {
+  const off = I.createRuntime({});
+  assert.strictEqual(off.speculativeDecision('log', { repetition: 0.99 }).enable, false);
+  assert.strictEqual(off.recordSpeculative('log', { accepted: 9, drafted: 10 }).disabled, true);
+  assert.strictEqual(off.counters().specDecisions, 0);
+  const on = I.createRuntime({ flags: { speculativeGuard: true } });
+  const shape = { model: 'qwen3-0.6b-merged-v3-iq4', seqLen: 512, quant: 'IQ4_XS', threadCap: 4 };
+  assert.strictEqual(on.speculativeDecision(shape, { repetition: 0.8 }).enable, true);
+  on.recordSpeculative(shape, { accepted: 80, drafted: 100, secPerToken: 0.007, baselineSecPerToken: 0.010 });
+  on.recordSpeculative(shape, { accepted: 80, drafted: 100, secPerToken: 0.007, baselineSecPerToken: 0.010 });
+  assert.strictEqual(on.counters().specPromotions, 1);
+  assert.strictEqual(on.speculativeDecision(shape, { repetition: 0 }).mode, 'on');
+  assert.ok(Object.keys(on.speculativeSnapshot().states).length === 1);
+});
+
 console.log('inference_idiom_test: ' + ok + ' ok');
+
