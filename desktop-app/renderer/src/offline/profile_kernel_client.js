@@ -1,9 +1,12 @@
 /* profile_kernel_client.js — offline client 的 kernel 選型接線（純邏輯，UMD：node 可測，
  * 瀏覽器掛 self.FaProfileKernelClient）。
  *
- * 盤點（2026-12-29，merged kernel 里程碑 3）：desktop-app 目前沒有 GGUF / llama.cpp
- * 載入點——renderer 的離線聊天走 gpu/qwen_models.js + qwen_chat.js 的 ONNX q8 WebGPU
- * 路徑，inference_idiom.js 尚未被任何 client 引用。所以接線先做成這個 seam：
+ * 盤點（2026-12-29，merged kernel 里程碑 3；下午查證修正）：GGUF 推論存在
+ * （local-proxy.js node-llama-cpp、LLAMA_MODELS 白名單、HF 官方 Q8_0、
+ * Windows x64 only），但本地 merged GGUF 沒有載入點；renderer 離線聊天走
+ * gpu/qwen_models.js + qwen_chat.js 的 ONNX q8 WebGPU 路徑，LoRA 走既有
+ * 槽版（lora.bin、nr-engine externalData），inference_idiom.js 尚未被任何
+ * client 引用。所以接線先做成這個 seam：
  * 未來的 llama.cpp client（或任何要依 per-machine profile 選 GGUF 的 caller）
  * 只呼叫 createProfileKernelClient(...).select(shape)，flag 與 guard 都在這裡收口，
  * 不必各自重寫 fallback 邏輯。ONNX 路徑不經過這支，行為不受影響。

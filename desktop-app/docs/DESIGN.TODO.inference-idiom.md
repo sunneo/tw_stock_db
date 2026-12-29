@@ -663,3 +663,49 @@ classify 6 + buildlog 6，交錯同條件、t4/mask 0x55/poll 100/prio -1），
 missing/hash-mismatch fallback 計數、client 接線（flag 關行為不變）、
 E2E 驗證如上。未 push、未 deploy。排程 inference-06b 依計畫停用，
 等使用者定下一步（LoRA v3 或其他）。
+
+## 接手查證 + LoRA 槽版交付（2026-12-29 下午，insydesp1）
+
+下午查證修正里程碑 3 的盤點敘述（原述「沒有 GGUF / llama.cpp 載入點」不完整）：
+
+- **離線 LoRA 槽存在且已接線**：qwen3-0.6b 在 `gpu/qwen_models.js` 標 `lora: true`；
+  槽版 ONNX 由 `lora-slot-build.js` / `make_lora_onnx.py build` 產生（196 目標、
+  rank 16 槽、`lora.bin` 固定 40,370,176 bytes），桌面版經 `nr-engine.js`
+  externalData 載入，`main-ext.js` 有 `lora_apply_set` 多 adapter rank 串接合併
+  （超容量整個拒絕、不截斷）。insydesp1 本機已有槽版快取
+  （`~/.config/floating-assistant-desktop/native-lora/slot-model/ccf8734e…/`，
+  layout rank 16 / total_bytes 40,370,176）。
+- **GGUF 推論存在但進不了 merged 檔**：`local-proxy.js` 有 node-llama-cpp 3.22.4
+  路線（`LLAMA_MODELS`），但只吃白名單 modelId、只從 HF 官方 repo 下載 Q8_0、
+  runtime 只支援 Windows x64；merged_v2-IQ4_XS（本地量化、369MB）沒有載入點，
+  要接需改白名單/本地檔來源 + 散布 369MB 檔。profileSelect seam 的 GGUF 選型
+  因此仍是未來 caller 用，不是現行產品路徑。
+- **線上是老師角色**：studio 有 teacher pane / teacher_core，線上模型產樣本、
+  驗證後餵離線訓練；離線 0.6B 是學生/執行端，不是線上模型的替代品敘事。
+
+據此交付走槽版（40MB adapter，不散布 369MB merged）：`adapter_v2` 以
+`make_lora_onnx.pack_bytes`（onnx 套件缺席，stub import 後用原碼；pack 路徑只需
+numpy+safetensors）打包成量測工作區 `lora/adapter_v2.lora.bin`
+（40,370,176 bytes，sha256
+`6ff8bbea396494d785b94d66e42e197267eceedda02895547611289629e9e5b5`，
+effective_rank 16/16；抽查 q_proj/down_proj/gate_proj 三張量，
+slot A@B 與 scale·B_peft@A_peft 最大差 ≤2.9e-10）。
+
+槽版 gate 子集（`run_slot_gate.py`，量測工作區；held-out classify 6 +
+buildlog 6 + tool 4，greedy、t4、load1 2.2–3.4、onnxruntime 1.23.2 CPU、
+prompt 尾 enable_thinking=False 空 think + `/no_think` 文字，
+結果 `results/lora_slot_gate.jsonl`）：
+
+| 臂 | 總分 | tool | classify | buildlog |
+|---|---:|---:|---:|---:|
+| 槽版 q8 + adapter_v2.lora.bin | **16/16** | 4/4 | 6/6 | 6/6 |
+| 槽版 q8 + 全零 lora.bin（base 對照） | 3/16 | 2/4 | 1/6 | 0/6 |
+
+判讀：LoRA v2 內容經 ONNX 槽版路徑完整生效，與 GGUF merged gate
+（35/36）方向一致；zero 臂 classify 仍是 label 位置偏誤、buildlog 格式多字，
+與里程碑 6 診斷相同。速度不可與 GGUF 比：ONNX q8 CPU 每題
+sec/token（含 prefill 攤提、短答案）約 0.076–0.12，是產品現行路徑的成本，
+不是 adapter 成本（兩臂同量級）。下一步候選：(a) 把 adapter_v2.lora.bin
+做成 LoRA 登錄資產（build-lora-asset 流程）供產品套用；(b) v3 修 tool JSON
+殘錯；(c) GGUF 本地檔載入點（改 LLAMA_MODELS 白名單）讓 merged IQ4_XS
+進桌面版。未 push、未 deploy。
