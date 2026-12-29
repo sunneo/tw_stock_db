@@ -709,3 +709,64 @@ sec/token（含 prefill 攤提、短答案）約 0.076–0.12，是產品現行�
 做成 LoRA 登錄資產（build-lora-asset 流程）供產品套用；(b) v3 修 tool JSON
 殘錯；(c) GGUF 本地檔載入點（改 LLAMA_MODELS 白名單）讓 merged IQ4_XS
 進桌面版。未 push、未 deploy。
+
+## (a)(b)(c) 全做（2026-12-29 晚，insydesp1，使用者指定 a→b→c）
+
+### (a) LoRA 登錄資產
+
+`adapter_v2.lora.bin` 以既有 `scripts/build-lora-asset.js` 打成工作室可匯入資產：
+量測工作區 `lora/release_v2/out/inference-idiom-v2.fatrain`
+（40,375,696 bytes，sha256
+`a86c232f81ba5b0ada2d7efe2988d228a1e121f7005df1a8f9478a98f0af5437`；
+descriptor/model_card 在 `lora/release_v2/`，data_sha256 由 train_v1 內容實算
+`efac324b…`，readAsset 讀回驗證通過、warnings 空）。
+
+### (b) LoRA v3 修 tool JSON 殘錯
+
+診斷：v2 adapter 未量化 gate 36/36，殘錯是量化擾動下 tool margin 不足。
+v3 = 從 adapter_v2 續訓（trainer 新增 `--init-adapter`，`train_lora_v3.py`），
+資料 `lora/data/train_v3.jsonl` 642 筆（tool 254：read/search 對照對、
+read_file 8 種問法 × 30 路徑、search 4 種問法；classify 220 + buildlog 160 +
+general 8 replay 防遺忘；exact gate prompt 洩漏 0），dual-format、lr 5e-5、
+81/81 steps。merge + 量化（大檔在量測工作區 `lora/`）：
+
+- `merged_v3-IQ4_XS.gguf` 369,283,648 B，sha256 `62aa7140…797d9`
+- `merged_v3-Q4_K_M.gguf` 396,710,464 B，sha256 `f568bcbf…57609`
+
+gate 全套（`results/lora_gate_v3merged.jsonl`，原條件、load1 3.1–4.1）：
+
+| 條件 | held-out 36 | tool/classify/buildlog | permute | m1 24 |
+|---|---:|---|---:|---:|
+| merged v3 IQ4_XS | 35/36 | **12/12**/12/11 | 11/12 | **24/24** |
+| merged v3 Q4_K_M | **36/36** | 12/12/12/12 | — | — |
+| （對照 v2 IQ4_XS / Q4_K_M） | 35/36、35/36 | 11/12/12、11/12/12 | 11/12 | 23/24、24/24 |
+
+tool 殘錯修掉（h-tool-read2、h-tool-search2、m1 tool-read 全過）；
+IQ4_XS 新殘錯 1 題 buildlog 格式（h-log-version 答 `python 3.11` 多前綴，
+內容對、嚴格格式不過）——量化 margin 洗牌，總分不退、Q4_K_M 滿分。
+槽版 ONNX 子集 v3 為 15/16（tool-run2 誤路由，GGUF 同題正確）：
+**槽版交付維持 v2（16/16），GGUF 交付用 v3**，兩條路徑量化形狀不同，
+不宣稱單一 adapter 全路徑最佳。v3 資產亦已打包
+`lora/release_v3/out/inference-idiom-v3.fatrain`（40,375,285 B，
+sha256 `f7041b83…517`，lora.bin sha256 `251feb17…fe9e`），
+known_limits 已註明槽版子集差異。
+
+### (c) GGUF 本地檔載入點
+
+`desktop-app/local-proxy.js` 新增本地 merged 模型條目
+`qwen3-0.6b-merged-v3-iq4` / `qwen3-0.6b-merged-v3-q4km`
+（`local:true`、釘選 bytes+sha256、無 repo 不下載）：
+使用者把檔案放進 `llama-models/<id>/<file>`，`llamaEnsureModel` 走
+`llamaVerifyLocalModel` 驗大小+sha256 全對才寫 `.complete`，
+缺檔/不符明確報錯並給期望路徑，不靜默退回其他模型；
+`llamaStatus` 暴露 local/file/bytes，install plan 不把本地模型算下載量，
+prompt 走既有 qwen3 空 think 分支，`llamaLoadModel`/`llamaGenerate`
+不需改（modelId 查表即得 file）。測試
+`scripts/local-proxy-llama-local.test.js` 10 ok；真檔（symlink 進暫存
+userData）兩顆 GGUF 都通過 ensure 驗證。未驗：node-llama-cpp runtime
+只支援 Windows x64，insydesp1（Linux）跑不了實際生成——模型本身已由
+llama-cli gate 驗證，桌面 Windows 實機生成待驗。UI 模型清單
+（vlm_core）未加這兩個 id，避免網頁 ONNX 路徑誤選；目前經
+`/llama/model` + `/llama/generate` 以 modelId 使用。
+
+未 push、未 deploy。

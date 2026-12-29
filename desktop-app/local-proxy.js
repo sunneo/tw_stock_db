@@ -520,6 +520,13 @@ const LLAMA_MODELS = {
   "smollm2-360m": { repo: "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF", file: "smollm2-360m-instruct-q8_0.gguf" },
   "granite-4.0-350m": { repo: "ibm-granite/granite-4.0-350m-GGUF", file: "granite-4.0-350m-Q8_0.gguf" },
   "granite-4.0-1b": { repo: "ibm-granite/granite-4.0-1b-GGUF", file: "granite-4.0-1b-Q8_0.gguf" },
+  // 本地 merged 模型（inference-idiom LoRA v3，2026-12-29）：不在 HF、不下載；
+  // 使用者把檔案放進 llama-models/<id>/<file>，llamaEnsureModel 驗大小+sha256 後才寫 .complete。
+  // gate（insydesp1，held-out 36）：IQ4_XS 35/36（tool 12/12）、Q4_K_M 36/36；prompt 走 qwen3 分支。
+  "qwen3-0.6b-merged-v3-iq4": { local: true, file: "merged_v3-IQ4_XS.gguf", bytes: 369283648,
+    sha256: "62aa7140ac007a1cc1c812d659dc28e8294a52ec1da60bbb2b844f26d18797d9" },
+  "qwen3-0.6b-merged-v3-q4km": { local: true, file: "merged_v3-Q4_K_M.gguf", bytes: 396710464,
+    sha256: "f568bcbf9d665719a1cdc1f5928b497c2c6e7fec723efc94af549ac34cc57609" },
 };
 const LLAMA_VARIANT_PKG = { cpu: "@node-llama-cpp/win-x64", vulkan: "@node-llama-cpp/win-x64-vulkan", cuda: "@node-llama-cpp/win-x64-cuda" };
 const _llamaInst = {};      // variant → Llama（getLlama 結果）
@@ -533,7 +540,9 @@ function llamaVariantOk(v) { return v === "cpu" || v === "vulkan" || v === "cuda
 function llamaStatus(ud) {
   const root = llamaRoot(ud);
   const models = {};
-  for (const id of Object.keys(LLAMA_MODELS)) models[id] = { installed: fs.existsSync(path.join(llamaModelsDir(ud), id, ".complete")), repo: LLAMA_MODELS[id].repo };
+  for (const id of Object.keys(LLAMA_MODELS)) { const m = LLAMA_MODELS[id];
+    models[id] = { installed: fs.existsSync(path.join(llamaModelsDir(ud), id, ".complete")), repo: m.repo || null,
+      local: !!m.local, file: m.file, bytes: m.bytes || null }; }
   return {
     version: LLAMA_NLC_VERSION, platform: process.platform, arch: process.arch,
     base: fs.existsSync(path.join(root, "base.complete")),
@@ -618,12 +627,35 @@ async function llamaEnsureRuntime(ud, variant, onProgress) {
   return llamaStatus(ud);
 }
 
+// 本地模型（local:true）：不下載。檔案須由使用者放進 llama-models/<id>/<file>，
+// 大小與 sha256 都與表內釘選值相符才寫 .complete；缺檔/不符明確報錯並給期望路徑，不靜默退回其他模型。
+// entryOverride 只供測試注入小檔規格，產品路徑一律用 LLAMA_MODELS 釘選值。
+async function llamaVerifyLocalModel(ud, modelId, entryOverride) {
+  const m = entryOverride || LLAMA_MODELS[modelId];
+  const dir = path.join(llamaModelsDir(ud), modelId);
+  const filePath = path.join(dir, m.file);
+  if (!fs.existsSync(filePath)) throw new Error("本地模型檔不存在：請把 " + m.file + " 放到 " + filePath + "（" + m.bytes + " bytes，sha256 " + m.sha256 + "）");
+  const size = fs.statSync(filePath).size;
+  if (size !== m.bytes) throw new Error("本地模型檔大小不符：" + filePath + " 是 " + size + " bytes，期望 " + m.bytes);
+  const crypto = require("crypto");
+  const sha256Hex = await new Promise((resolve, reject) => {
+    const h = crypto.createHash("sha256"); const rs = fs.createReadStream(filePath);
+    rs.on("data", (c) => h.update(c)); rs.on("end", () => resolve(h.digest("hex"))); rs.on("error", reject);
+  });
+  if (sha256Hex !== m.sha256) throw new Error("本地模型檔 sha256 不符：" + filePath + " 期望 " + m.sha256);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, ".complete"), new Date().toISOString());
+  return { ok: true, dir, cached: false, local: true, file: m.file, bytes: m.bytes, sha256: m.sha256 };
+}
+
 // 模型：HF tree API 取得檔案大小與 sha256（LFS oid），下載到 llama-models\<id>\，寫 .complete。
+// local:true 的模型改走 llamaVerifyLocalModel（驗本地檔，不下載）。
 async function llamaEnsureModel(ud, modelId, onProgress) {
   const m = LLAMA_MODELS[modelId];
   if (!m) throw new Error("未知的 llama 模型：" + modelId);
   const dir = path.join(llamaModelsDir(ud), modelId);
   if (fs.existsSync(path.join(dir, ".complete"))) return { ok: true, dir, cached: true };
+  if (m.local) return llamaVerifyLocalModel(ud, modelId);
   const treeUrl = "https://huggingface.co/api/models/" + m.repo + "/tree/main?recursive=true";
   const tree = await new Promise((resolve, reject) => {
     https.get(treeUrl, (res) => {
@@ -878,7 +910,9 @@ async function llamaInstallPlan(ud, variants, modelId) {
     items.push({ label: "llama.cpp " + v + " 變體（" + e.map((x) => x[0].split("/").pop()).join("、") + "）", bytes: s.unknown ? null : s.total });
   }
   const m = LLAMA_MODELS[modelId];
-  if (m && !fs.existsSync(path.join(llamaModelsDir(ud), modelId, ".complete"))) {
+  if (m && m.local && !fs.existsSync(path.join(llamaModelsDir(ud), modelId, ".complete"))) {
+    items.push({ label: "本地模型 " + modelId + "（" + m.file + "，需自行放入 llama-models，不下載）", bytes: 0 });
+  } else if (m && !fs.existsSync(path.join(llamaModelsDir(ud), modelId, ".complete"))) {
     items.push({ label: "模型 " + modelId + "（" + m.file + "）", bytes: await llamaHfFileSize(m.repo, m.file) });
   }
   const known = items.every((i) => i.bytes != null);
@@ -1451,4 +1485,4 @@ function createInProcessFetchHandler({ prefixes, getSecrets } = {}) {
   };
 }
 
-module.exports = { startLocalProxy, createInProcessFetchHandler, cudaVerdictFromSmi, CUDA_PRECHECK };
+module.exports = { startLocalProxy, createInProcessFetchHandler, cudaVerdictFromSmi, CUDA_PRECHECK, LLAMA_MODELS, llamaStatus, llamaEnsureModel, llamaVerifyLocalModel, llamaPrompt, llamaInstallPlan };
