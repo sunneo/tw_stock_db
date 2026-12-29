@@ -299,7 +299,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       // unix_min 重建時 file.c 處理 volume device open，屆時移除。
       let cdDevFix = null;
       if (cdPlan && cdromOpenName !== null &&
-          cdromOpenName.toUpperCase() === '\\??\\' + cdPlan.drive[0].toUpperCase() + ':') {
+          (cdromOpenName.toUpperCase() === '\\??\\' + cdPlan.drive[0].toUpperCase() + ':' ||
+           cdromOpenName.toUpperCase() === '\\DOSDEVICES\\' + cdPlan.drive[0].toUpperCase() + ':')) {
         try {
           const oa = arg(2) >>> 0, np = cpu.dv.getUint32(oa + 8, true);
           const nl = cpu.dv.getUint16(np, true), maxl = cpu.dv.getUint16(np + 2, true);
@@ -312,8 +313,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             // （NtCreateFile arg8=CreateOptions，FILE_OPEN_FOR_BACKUP_INTENT=0x4000；
             // 只改本地 args 陣列，不動客體 stack）
             if (name === 'NtCreateFile' && args.length > 8) args[8] = ((args[8] | 0x4001) & ~0x40) >>> 0; // +FILE_DIRECTORY_FILE, -FILE_NON_DIRECTORY_FILE
+            // NtOpenFile argc=6，openOptions 在 args[5]；無 backup intent 開目錄回 0xc00000ba
+            if (name === 'NtOpenFile' && args.length > 5) args[5] = ((args[5] | 0x4001) & ~0x40) >>> 0;
             if (process.env.CDDBG) console.log('CDDBG devpath fix', JSON.stringify(cdromOpenName), '-> root');
-          }
+          } else if (process.env.CDDBG) console.log('CDDBG devpath skip maxl', maxl, 'nl', nl, JSON.stringify(cdromOpenName));
         } catch (e) { cdDevFix = null; }
       }
       let st;
@@ -334,7 +337,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         if (isCd) { try { cdromHandles.add(cpu.dv.getUint32(arg(0), true) >>> 0); } catch (e) {} }
       }
       if (cdPlan && name === 'NtClose' && cdromHandles.has(arg(0) >>> 0)) cdromHandles.delete(arg(0) >>> 0);
-      if (cdPlan && name === 'NtQueryVolumeInformationFile' && process.env.CDDBG) console.log('CDDBG query handle', (arg(0)>>>0).toString(16), 'cls', arg(4), 'tracked', [...cdromHandles].map(h=>h.toString(16)).join(','));
+      if (cdPlan && name === 'NtQueryVolumeInformationFile' && process.env.CDDBG) console.log('CDDBG query handle', (arg(0)>>>0).toString(16), 'cls', arg(4), 'len', arg(3) >>> 0, 'tracked', [...cdromHandles].map(h=>h.toString(16)).join(','));
       if (cdPlan && name === 'NtQueryVolumeInformationFile' && cdromHandles.has(arg(0) >>> 0)) {
         const iosb = arg(1) >>> 0, buf = arg(2) >>> 0, len = arg(3) >>> 0, cls = arg(4) >>> 0;
         const dv = cpu.dv;
@@ -352,6 +355,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           dv.setUint8(buf + 16, 0);                                         // SupportsObjects
           new Uint8Array(memory.buffer).set(label.subarray(0, Math.max(0, len - 18)), buf + 18);  // VolumeLabel offset 18 (WCHAR alignment after BOOLEAN)
           putIosb(18 + label.length); st = STATUS_SUCCESS;
+          if (process.env.CDDBG) console.log('CDDBG volumeinfo label', JSON.stringify(cdPlan.volumeId || ''), 'len', len);
         } else if (cls === 5 && len >= 12) {   // FileFsAttributeInformation
           const fsn = Buffer.from('CDFS', 'utf16le');
           dv.setUint32(buf, 0x00000001, true);  // FILE_CASE_SENSITIVE_SEARCH（唯讀光碟不宣稱寫入屬性）
@@ -359,7 +363,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           dv.setUint32(buf + 8, fsn.length, true);
           new Uint8Array(memory.buffer).set(fsn.subarray(0, Math.max(0, len - 12)), buf + 12);
           putIosb(12 + fsn.length); st = STATUS_SUCCESS;
-        }
+          if (process.env.CDDBG) console.log('CDDBG attrinfo fs CDFS len', len);
+        } else if (process.env.CDDBG) console.log('CDDBG query miss cls', cls, 'len', len);
       }
       if (process.env.UNIX_TRACE && (name === 'NtOpenFile' || name === 'NtOpenKey')) { const oa = args[2] >>> 0; const np = memory.buffer.byteLength ? new DataView(memory.buffer).getUint32(oa + 8, true) : 0; const nl = new DataView(memory.buffer).getUint16(np, true); const nb = new DataView(memory.buffer).getUint32(np + 4, true); console.log('UNIXNAME', name, Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le')); }
       if (process.env.UNIX_TRACE) console.log('UNIX', name, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16));
