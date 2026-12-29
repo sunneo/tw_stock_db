@@ -5,7 +5,7 @@ const root = path.join(__dirname, '../..'); // Windows 檢出是 CRLF，抽取�
 const fa = fs.readFileSync(path.join(root, 'renderer/src/floating-assistant.js'), 'utf8').replace(/\r\n/g, '\n'); const dt = fs.readFileSync(path.join(root, 'renderer/src/deck/deck_tools.js'), 'utf8');
 let ok = 0; const bad = []; const check = (n, c) => { if (c) ok++; else bad.push(n); };
 check('簡報領域工具清單有 generate_image', /const DOMAIN_TOOLS = \['generate_image'/.test(dt));
-check('子任務執行器有自動追加（autoGrantTool），跟申請共用上限', /function autoGrantTool\(fnName\)/.test(fa) && /toolEscalationCount >= SUBAGENT_MAX_TOOL_ESCALATIONS\) return false/.test(fa));
+check('子任務執行器有自動追加（autoGrantTool），名額跟主動申請分開算', /function autoGrantTool\(fnName\)/.test(fa) && /autoGrantCount >= SUBAGENT_MAX_TOOL_ESCALATIONS\) return false/.test(fa));
 check('高風險工具不自動追加', /run_command\|bash_execute\|python_execute\|fs_write_file/.test(fa));
 check('文字寫成的名單外呼叫：先試自動追加', /autoGrantTool\(dc2\.name\)/.test(fa));
 check('名單外的工具描述呼叫不再被當最終答案（會退回並教申請）', /名單外但真的存在的工具/.test(fa) && /它不在你目前的工具名單裡，沒有被執行/.test(fa));
