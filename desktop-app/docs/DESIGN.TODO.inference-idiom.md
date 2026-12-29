@@ -587,3 +587,23 @@ prefill singleLoad 用 ubatch256 + decode kernel verified、模擬 merged
 下一步里程碑 4：E2E——insydesp1 以 profile 選出的 merged IQ4_XS 跑 gate
 子集（held-out classify+buildlog 各至少 6 題）與秒/token，和 base 同條件
 對照，結果 JSONL。
+
+## merged kernel 接入 profileSelect 里程碑 4：E2E driver 就緒，量測待 load（2026-12-29）
+
+E2E driver 已寫好並上傳量測工作區 `run_profile_kernel_e2e.py`（可續跑、
+分段）：選型經真 client seam（`profile_kernel_client.js`、flag
+`profileSelect` 開、真檔 sha256 kernelCheck）取得 merged kernel，base
+對照臂取 profile fallback 檔，兩臂 sha256 都先驗；held-out classify 前 6 +
+buildlog 前 6 題、merged/base 交錯、greedy、profile decode 參數
+（t4、cpu-mask 0x55 strict、poll 100、depth0 fa on、prio -1），結果
+append `results/profile_kernel_e2e.jsonl`（含每列 load1 與秒/token）。
+driver 內建紀律：load1>8 拒跑（exit 3）、中途 load 衝破 8 停下保留已寫列。
+
+本輪（09:19 起）insydesp1 load1 實測 42.2 → 20.8 → 40.2 → 30.4
+（BMC 共用負載），全程 >8，依紀律只做文件/程式、未跑量測——在這種
+load 下跑出的秒/token 與 gate 都不可信。profile v2、merged/base 兩檔
+大小與存在已複核（369,283,648 / 450,456,992 B）。
+
+下一步：load1 ≤8 的輪次直接跑 driver 分段（每段 ≤8 列）至 24 列齊，
+彙總兩臂 classify/buildlog 分數與 median 秒/token，再進里程碑 5
+（DESIGN 收尾 + commit + 停用排程）。
