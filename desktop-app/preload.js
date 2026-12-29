@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   // 下載（見 main-ext.js 的 will-download）：存到哪裡由程式決定，完成後通知畫面
   downloads: {
     defaultDir: () => ipcRenderer.invoke("fa:download:defaultDir"),
+    urls: (opts) => ipcRenderer.invoke("fa:download:urls", opts),
     setNext: (dir) => ipcRenderer.invoke("fa:download:setNext", { dir }),
     reveal: (file) => ipcRenderer.invoke("fa:download:reveal", { file }),
     onDone: (cb) => { const h = (_e, info) => { try { cb(info); } catch (_) { /* */ } }; ipcRenderer.on("fa:download:done", h); return () => ipcRenderer.removeListener("fa:download:done", h); },

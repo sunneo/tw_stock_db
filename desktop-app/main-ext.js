@@ -415,6 +415,26 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
       while (fsSync.existsSync(p)) p = path.join(dir, base + " (" + i++ + ")" + ext);
       return p;
     };
+    // 批次下載（download_urls 工具）：見 download-urls.js
+    ipcMain.handle("fa:download:urls", async (_evt, opts = {}) => {
+      try {
+        // 已授權資料夾清單直接讀檔（跟 main.js 的 ROOTS_FILE 同一個）：main.js 不能熱更新，不能靠它多傳參數
+        let roots = [];
+        try { const dir = typeof ctx.userDataDir === "function" ? ctx.userDataDir() : ctx.userDataDir; roots = JSON.parse(await fs.readFile(path.join(dir, "fap-roots.json"), "utf8")).map((r) => r.rootPath).filter(Boolean); } catch (_) { /* 還沒有授權任何資料夾：一律問使用者 */ }
+        const net = ctx.net;
+        return await require("./download-urls.js").downloadUrls(
+          { ...opts, dir: opts.dir ? rawFsPath(opts.dir) : opts.dir },
+          {
+            allowedRoots: roots,
+            fetchImpl: net && net.fetch ? (u, init) => net.fetch(u, init) : undefined,
+            confirm: async ({ dir, count, hosts }) => {
+              if (!ctx.dialog) return false;
+              const r = await ctx.dialog.showMessageBox(ctx.getMainWindow ? ctx.getMainWindow() : null, { type: "question", buttons: ["下載", "取消"], defaultId: 1, cancelId: 1, message: `AI 要下載 ${count} 個檔案到這個資料夾：`, detail: `${dir}\n\n來源網站：${hosts}` });
+              return r.response === 0;
+            },
+          });
+      } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+    });
     ipcMain.handle("fa:download:defaultDir", async () => app.getPath("downloads"));
     ipcMain.handle("fa:download:setNext", async (_evt, { dir } = {}) => { nextDir = dir ? path.resolve(rawFsPath(dir)) : null; nextAt = Date.now(); return { ok: true, dir: nextDir || app.getPath("downloads") }; });
     ipcMain.handle("fa:download:reveal", async (_evt, { file } = {}) => { if (file) shell.showItemInFolder(path.resolve(String(file))); return { ok: true }; });

@@ -845,6 +845,34 @@ function patchCloudflareWording(root) {
   const addFolderBtn = document.getElementById("topbar-add-folder-btn");
   if (addFolderBtn) addFolderBtn.addEventListener("click", showAddFolderDialog);
 
+  // 批次下載：有直接的檔案網址時用這個，不要用瀏覽器一個一個點（主行程抓，不受 CORS 限制）
+  if (window.desktopAPI.download && window.desktopAPI.download.urls) {
+    fa.register_openai_tool(
+      "download_urls",
+      "把一批檔案網址（mp3／mp4／pdf／zip／圖片…）一次下載到這台電腦的資料夾。已經拿到直接網址時一定用這個，不要用瀏覽器逐一點擊或導覽。urls 每項是網址字串，或 {url, name}（直接指定檔名），或 {url, seq, title}（搭配 name_pattern）。使用者指定命名格式時用 name_pattern，例如「流水號-標題」＝ \"{seq}-{title}{ext}\"，檔名消毒由工具做，不用自己寫程式。已存在的檔案會跳過；回傳成功與失敗清單。",
+      async (rawArgs) => {
+        let parsed = {};
+        try { parsed = await fa.repairJsonPayload(String(rawArgs || "{}")); } catch (_) {}
+        const items = Array.isArray(parsed.urls) ? parsed.urls : (parsed.urls || parsed.url ? [parsed.urls || parsed.url] : []);
+        try { return JSON.stringify(await window.desktopAPI.download.urls({ items, dir: parsed.dir || parsed.path, overwrite: !!parsed.overwrite, name_pattern: parsed.name_pattern, strip_regex: parsed.strip_regex, dry_run: !!parsed.dry_run })); }
+        catch (err) { return JSON.stringify({ ok: false, error: String((err && err.message) || err) }); }
+      },
+      {
+        type: "object",
+        properties: {
+          urls: { type: "array", items: { type: ["string", "object"] }, description: "檔案網址陣列；每項是網址字串、{url, name} 或 {url, seq, title}。同一組的多個檔案（例如同一篇的中文版、英文版、封面）給同一個 seq" },
+          name_pattern: { type: "string", description: "選填，命名格式。佔位：{seq}（{seq:03} 補零）、{title}（沒給就用原檔名）、{name}（原主檔名）、{ext}（含點）。例：{seq}-{title}{ext}、{seq:03}-{name}{ext}" },
+          strip_regex: { type: "string", description: "選填，先從原主檔名去掉符合的部分（例如網站固定的前後綴 ^story_(ch|en)_）" },
+          dry_run: { type: "boolean", description: "選填，true 只回傳會用的檔名、不下載；命名有格式要求時先核對一次" },
+          dir: { type: "string", description: "存檔資料夾的絕對路徑（不存在會建立）" },
+          overwrite: { type: "boolean", description: "選填，true 時覆蓋同名檔案；預設跳過" },
+        },
+        required: ["urls", "dir"],
+        additionalProperties: false,
+      }
+    );
+  }
+
   // desktop_ops domain：run_command是這個桌面版新增的唯一「真的碰到系統
   // 層」的工具（檔案讀寫沿用既有fap_*工具，直接透過override後的
   // fileAccessPoints運作，不用另外重複造一套）。
@@ -1559,6 +1587,7 @@ function patchCloudflareWording(root) {
     label: "本機直接檔案存取與程式執行（桌面版限定）",
     toolNames: [
       "run_command",
+      "download_urls",
       "tmux_start_session", "tmux_send_keys", "tmux_capture_pane", "tmux_list_sessions", "tmux_kill_session",
       "fs_read_file", "fs_write_file", "fs_list_files", "fs_find_file", "fs_grep", "fs_stat", "fs_mkdir", "fs_remove",
       "batch_process_items", "analyze_large_file", "get_large_file_analysis_chunk",
