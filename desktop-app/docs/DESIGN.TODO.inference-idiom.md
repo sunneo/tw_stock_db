@@ -486,3 +486,33 @@ client 建議仍為明確設 reasoning off 或等效 enable_thinking=false
 下一步候選（未授權自動執行）：把 merged 模型接進 offline client 的
 profileSelect（decode 選 merged IQ4_XS）、或擴資料修 tool JSON 殘錯再訓 v3；
 是否繼續由使用者決定，本排程的 LoRA 里程碑到此完成。
+
+## merged kernel 接入 profileSelect 里程碑 1：profile v2（2026-12-29）
+
+使用者 2026-12-29 選定 merged LoRA v2 IQ4_XS 為 profileSelect 預設 kernel。
+量測工作區 `profile_gen.py` 已納入 merged kernel 並重產
+`results/profile_qwen3_06b.json`（version 1 → 2）：
+
+- decode 預設 kernel = `merged_v2-IQ4_XS`
+  （`lora/merged_v2-IQ4_XS.gguf`，369,283,648 bytes，sha256
+  `ff78afe7…bc19`，生成時實算 hash 相符）；profile 內附 gate 證據
+  （held-out 35/36、tool/classify/buildlog 11/12/12、permute 11/12、
+  m1 23/24、秒/token vs base −0.6%）與證據檔路徑
+  （`results/lora_gate_v2merged.jsonl`、`results/lora_merged_speed_ab.jsonl`）。
+  fallback = base IQ4_XS（`models/Qwen_Qwen3-0.6B-IQ4_XS.gguf`，
+  sha256 `87c112e5…1341`）；merged 檔缺失或 hash 不符時 profile 生成端
+  直接選 base 並在 `kernel.reason` 寫明，client 端 guard 見里程碑 2。
+- prefill kernel = `merged_v2-Q4_K_M`（不維持 base Q4_K_M）：與 decode
+  同一份 LoRA v2 內容，gate 35/36、permute 11/12、m1 24/24、decode
+  秒/token +0.3%（噪聲內）；若 prefill 選 base，依 prefill 載入的 client
+  會默默失去 LoRA。prefill 證據 ms/token（1.206、ub256）仍是 base 量測，
+  merged prefill 速度未量，留里程碑 4 E2E 補；caveat 已寫入 profile。
+- decode/prefill 是不同檔案：單次載入的 client 應以 decode kernel 跑
+  兩 phase，除非量測證明 reload 划算（caveat 已寫入 profile）。
+- 舊 profile 保留為 `results/profile_qwen3_06b.v1.json` 可回退；
+  `profile_gen.py` 重跑冪等、不覆蓋 v1（已驗證）。
+- `modelFile` 路徑相對量測工作區；client 以自己的 model 目錄解析，
+  載入前必須重驗 sha256（guard 規格寫在 profile `kernel.guard`）。
+
+下一步里程碑 2：`inference_idiom.js` 的 `selectProfileForShape` 回傳
+kernel/model 欄位，merged 缺失/hash 不符 fallback base 並計數，測試補齊。
