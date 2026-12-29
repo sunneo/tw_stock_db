@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-29T13:49:35.903Z",
+  "generatedAt": "2026-12-29T14:23:12.464Z",
   "files": {
     "renderer/index.html": "03413c732b24a8e494b4f6e8f352a101",
-    "renderer/bootstrap.js": "e87186754855a116ee41725c73a01e0f",
-    "renderer/floating-assistant.js": "fb9339c76c7384cbb3bf73a0f9413552",
-    "renderer/floating-assistant.min.js": "fb9339c76c7384cbb3bf73a0f9413552",
+    "renderer/bootstrap.js": "66ed8d52d48bd36caec58dec3b65a76e",
+    "renderer/floating-assistant.js": "75e435aefc6d27c9e6d2df64b88f4db9",
+    "renderer/floating-assistant.min.js": "75e435aefc6d27c9e6d2df64b88f4db9",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -106,6 +106,7 @@
     "computer-use-windows.js": "973156674025724e247045d8bcfa07b7",
     "computer-use.js": "c3921fbbd2cb159988fe0da0877c0fe1",
     "computer-ws.js": "1b25bb55f5f1334fa5f041408f3009af",
+    "download-urls.js": "c5d9eb460f487843f93b000c2ddfe467",
     "edge-tts.js": "135b186b61de5963ae2d3852fb70de5b",
     "fsx-sync.js": "f14777175ba4a3b4d3197c00befc7e82",
     "git_merge3.js": "956325bbf64c8f20e61ac3af50bc0dfc",
@@ -114,7 +115,7 @@
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
     "local-proxy.js": "7434dedfd33a3a571cd7369a585aff8d",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "274c97e058f3fcf10534717ad011d5a9",
+    "main-ext.js": "25ec2543bfa035251c4f1a2a7de8985a",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
@@ -124,14 +125,14 @@
     "training-service.js": "423be4723db872966191f1fa95b20f91",
     "video-report-core.js": "077cb8cc508472e1cbad5d81cf0d76d8",
     "video-report-pipeline.js": "374099c721d5d5a23611d947eef1edae",
-    "video-report-py.js": "bf8ebf0c8ab5d7bc6cc0013ec9401c89",
-    "preload.js": "42eaa3849c56cdb43062f8c6b4e0ba7a"
+    "video-report-py.js": "4540a39d882bcd6a7502d26724895ab6",
+    "preload.js": "d4b9d76cc3d3ab3a14db1398b8452c5d"
   },
   "sizes": {
     "renderer/index.html": 10310,
-    "renderer/bootstrap.js": 208228,
-    "renderer/floating-assistant.js": 25674798,
-    "renderer/floating-assistant.min.js": 25674798,
+    "renderer/bootstrap.js": 210877,
+    "renderer/floating-assistant.js": 25355729,
+    "renderer/floating-assistant.min.js": 25355729,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -231,6 +232,7 @@
     "computer-use-windows.js": 24101,
     "computer-use.js": 52127,
     "computer-ws.js": 7495,
+    "download-urls.js": 9067,
     "edge-tts.js": 7363,
     "fsx-sync.js": 5425,
     "git_merge3.js": 3065,
@@ -239,7 +241,7 @@
     "knowledge-native.js": 6716,
     "local-proxy.js": 114774,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 189576,
+    "main-ext.js": 191048,
     "native-slot-model.js": 16878,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
@@ -249,7 +251,7 @@
     "training-service.js": 25521,
     "video-report-core.js": 17391,
     "video-report-pipeline.js": 13175,
-    "video-report-py.js": 36900,
-    "preload.js": 19000
+    "video-report-py.js": 35500,
+    "preload.js": 19066
   }
 }
