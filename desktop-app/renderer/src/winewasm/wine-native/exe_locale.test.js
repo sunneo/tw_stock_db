@@ -7,7 +7,7 @@ function pe(langs, type = 5) {   // 只有資源表的最小 PE
   dir(0, [[type, 0x80000040]]); dir(0x40, [[1, 0x80000080]]); dir(0x80, langs.map((l) => [l, 0x100])); return new Uint8Array(b);
 }
 assert.strictEqual(exeLocale(pe([0x404])), 'zh_TW'); assert.strictEqual(exeLocale(pe([0x411])), 'ja_JP'); assert.strictEqual(exeLocale(pe([0x804])), 'zh_CN'); assert.strictEqual(exeLocale(pe([0x412])), 'ko_KR');
-assert.strictEqual(exeLocale(pe([0x404, 0])), 'zh_TW'); assert.strictEqual(exeLocale(pe([0x409])), null); assert.strictEqual(exeLocale(pe([0x404, 0x409])), null, '多國語言程式不換'); assert.strictEqual(exeLocale(pe([0x404], 3)), null, '只有圖示不算');
+assert.strictEqual(exeLocale(pe([0x404, 0])), 'zh_TW'); assert.strictEqual(exeLocale(pe([0x409])), null); assert.strictEqual(exeLocale(pe([0x404, 0x409])), null, '多國語言程式不換'); assert.strictEqual(exeLocale(pe([0x404], 3)), null, '只有圖示不算'); assert.strictEqual(exeLocale(pe([0x404], 16)), 'zh_TW', '無 UI 資源時看版本資訊'); assert.strictEqual(exeLocale(pe([0x409], 16)), null); assert.strictEqual(exeLocale(pe([0x404, 0x409], 16)), null, '版本多語言不換');
 assert.strictEqual(exeLocale(new Uint8Array(10)), null); assert.strictEqual(exeLocale(pe([0x409]), 'zh-TW'), 'zh_TW'); assert.strictEqual(exeLocale(pe([0x404]), 'en_US'), null);
 { const r = '[Software\\\\Wine\\\\Fonts] 1\n"Codepages"="1252,437"\n"LogPixels"=dword:60\n'; assert(patchCodepages(r, 'zh_TW').includes('"Codepages"="950,950"\n"LogPixels"')); assert.strictEqual(patchCodepages(r, null), r); }
 { // 最小的雙位元組字碼表：0x81 → 0x40＝U+EEB8、0x41＝U+EEB9
