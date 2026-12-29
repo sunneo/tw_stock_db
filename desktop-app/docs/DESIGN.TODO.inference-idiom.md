@@ -607,3 +607,17 @@ load 下跑出的秒/token 與 gate 都不可信。profile v2、merged/base 兩�
 下一步：load1 ≤8 的輪次直接跑 driver 分段（每段 ≤8 列）至 24 列齊，
 彙總兩臂 classify/buildlog 分數與 median 秒/token，再進里程碑 5
 （DESIGN 收尾 + commit + 停用排程）。
+
+### 里程碑 4 續（09:34 輪）：load 仍高，driver dry-run 驗證通過
+
+insydesp1 load1 本輪實測 35.6 → 40.1 → 44.5（BMC 共用），仍遠超 8，
+依紀律未跑量測，`results/profile_kernel_e2e.jsonl` 仍 0 列。
+本輪新增 driver `dry` 模式並實跑通過（不跑推論）：held-out classify
+6 題（h-cls-sent-pos2/neg2/neu2、h-cls-topic-sci2/sport2/fin2）+
+buildlog 6 題（h-log-ts2/file2/module2/failed2/symbol2/port2）題目
+載入正確；經 client seam 選型 `merged_v2-IQ4_XS`
+（lora/merged_v2-IQ4_XS.gguf，sha256 ff78afe7…，kernelVerified=true，
+t4/mask 0x55 strict/poll 100/fa on/prio -1），fallback
+`base-IQ4_XS`（models/Qwen_Qwen3-0.6B-IQ4_XS.gguf）存在，
+counters kernelSelections=1、fallbacks=0。load1 ≤8 時直接跑
+`run_profile_kernel_e2e.py 8` 分段至 24 列，無需再驗選型路徑。
