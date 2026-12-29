@@ -29,7 +29,7 @@ for m in re.finditer(r'static void \*(\w+)\[\]\s*=\s*\{(.*?)\};', src, re.S):
         body = re.sub(r'\b%s\b' % k, lambda _: v, body)
     tables[m.group(1)] = re.findall(r'\(void\s*\*\)\s*(\w+)', body)
 WANT = {'surf_vt': 'IDirectDrawSurface7', 'dev_vt': 'IDirect3DDevice7', 'dev3_vt': 'IDirect3DDevice3',
-        'dd_vt': 'IDirectDraw7', 'dd_vt7': 'IDirectDraw7', 'd3d_vt7': 'IDirect3D7', 'd3d_vt3': 'IDirect3D3',
+        'dd_vt': 'IDirectDraw7', 'dd_vt2': 'IDirectDraw2', 'dd_vt7': 'IDirectDraw7', 'd3d_vt7': 'IDirect3D7', 'd3d_vt3': 'IDirect3D3',
         'd3d_vt2': 'IDirect3D2', 'd3d_vt1': 'IDirect3D', 'vb_vt': 'IDirect3DVertexBuffer7',
         'clip_vt': 'IDirectDrawClipper', 'pal_vt': 'IDirectDrawPalette', 'tex2_vt': 'IDirect3DTexture2',
         'vp3_vt': 'IDirect3DViewport3', 'light3_vt': 'IDirect3DLight', 'mat3_vt': 'IDirect3DMaterial3'}

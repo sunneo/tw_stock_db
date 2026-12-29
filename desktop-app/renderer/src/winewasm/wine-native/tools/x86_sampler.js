@@ -816,7 +816,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
   const noteAudioLog = (text) => { for (const line of String(text).split(/\r?\n/)) if (/CD_AUDIO|PCM_AUDIO|waveOut|DirectSound|dsound|MCI/i.test(line) && line.trim()) audioLog.push({ t: +at().toFixed(2), line: line.trim().slice(0, 300) }); };
   const self_ = {
     postMessage: (m) => {
-      if (m.type === 'gui_window') timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone });
+      if (m.type === 'gui_window') { timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone }); if (m.gone) surfaces.delete(m.hwnd); /* destroyed window: drop stale surface so shots/dump/hash do not retain it */ }
       else if (m.type === 'gui_frame') {
         if (stFrames && m.rgba) stFrames.push(stHash(m)); if (LS.frames && (m.rgba || m.bitmap)) lsFrame();
         timeline.push({ t: at(), k: 'frame', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, sw: m.sw, sh: m.sh });

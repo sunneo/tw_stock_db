@@ -972,6 +972,7 @@ static void present(Surface *s){
 static DWORD iid0(const void*iid){return iid?((const DWORD*)iid)[0]:0;}
 static int iid_is_dd(DWORD v){return v==0||v==0x6C14DB80L||v==0xB3A6F3E0L||v==0x9C59509AL||v==0x15E65EC0L;}
 static int iid_is_dd4plus(DWORD v){return v==0x9C59509AL||v==0x15E65EC0L;}
+static int iid_is_dd2(DWORD v){return v==0xB3A6F3E0L;} /* IDirectDraw2: SetDisplayMode already has refresh+flags (5 args) */
 static int iid_is_surf(DWORD v){return v==0||v==0x6C14DB81L||v==0x57805885L||v==0xDA044E00L||v==0x0B2B8630L||v==0x06675A80L;}
 static int iid_is_pal(DWORD v){return v==0||v==0x6C14DB84L;}
 static int iid_is_clip(DWORD v){return v==0||v==0x6C14DB85L;}
@@ -3194,7 +3195,7 @@ static void *d3d_get(DWORD v){
   g_d3d->ref++; return g_d3d;
 }
 
-static void *dd_vt[]; static void *dd_vt7[];
+static void *dd_vt[]; static void *dd_vt2[]; static void *dd_vt7[];
 static HRESULT WINAPI DD_QI(void*self,const void*iid,void**out){
   DWORD v=iid0(iid);
   if(iid&&dg_qin<4)dg_qi[dg_qin++]=v;
@@ -3202,11 +3203,14 @@ static HRESULT WINAPI DD_QI(void*self,const void*iid,void**out){
   if(!out)return DDERR_INVALIDPARAMS; *out=NULL;
   if(iid_is_d3d(v)){ *out=d3d_get(v); return DD_OK; }
   if(!iid_is_dd(v))return E_NOINTERFACE_;
-  /* IDirectDraw4+ SetDisplayMode takes two extra args (stdcall
-   * callee-clean), so swap in the matching vtable. One object is
-   * shared between the v1 and v4+ pointers; games normally use
-   * only the newest pointer they QI'd for. */
-  ((DD*)self)->vt=iid_is_dd4plus(v)?dd_vt7:dd_vt;
+  /* IDirectDraw2+ SetDisplayMode takes two extra args (refresh,
+   * flags; stdcall callee-clean), so swap in the matching vtable:
+   * giving a DD2 caller the v1 3-arg slot leaves 8 bytes on its
+   * stack and its ret jumps to the refresh value (0). One object
+   * is shared between pointers; games normally use only the
+   * newest pointer they QI'd for. DD2 keeps 108-byte descs in
+   * EnumDisplayModes (only dd_vt7 gets 124). */
+  ((DD*)self)->vt=iid_is_dd4plus(v)?dd_vt7:(iid_is_dd2(v)?dd_vt2:dd_vt);
   ((DD*)self)->ref++; *out=self; return DD_OK;
 }
 static DWORD WINAPI DD_AddRef(void*self){DD*d=self;return ++d->ref;}
@@ -3405,6 +3409,19 @@ static void *dd_vt7[]={
  (void*)DD_Initialize,(void*)DD_RestoreDisplayMode,
  (void*)DD_SetCooperativeLevel,(void*)DD_SetDisplayMode4,
  (void*)DD_WaitForVerticalBlank, DD_VT_TAIL};
+/* IDirectDraw2-length vtable (24 slots, ends at GetAvailableVidMem) */
+static void *dd_vt2[]={
+ (void*)DD_QI,(void*)DD_AddRef,(void*)DD_Release,
+ (void*)DD_Compact,(void*)DD_CreateClipper,
+ (void*)DD_CreatePalette,(void*)DD_CreateSurface,
+ (void*)DD_DuplicateSurface, (void*)DD_EnumDisplayModes,
+ (void*)DD_EnumSurfaces,(void*)DD_FlipToGDISurface,
+ (void*)DD_GetCaps,(void*)DD_GetDisplayMode,(void*)DD_GetFourCCCodes,
+ (void*)DD_GetGDISurface,(void*)DD_GetMonitorFrequency,
+ (void*)DD_GetScanLine,(void*)DD_GetVerticalBlankStatus,
+ (void*)DD_Initialize,(void*)DD_RestoreDisplayMode,
+ (void*)DD_SetCooperativeLevel,(void*)DD_SetDisplayMode4,
+ (void*)DD_WaitForVerticalBlank,(void*)DD_GetAvailableVidMem};
 
 HRESULT WINAPI DirectDrawCreate(void*guid,void**out,void*unk){
   (void)guid;(void)unk; logmsg("DirectDrawCreate\n"); GPU_ANNOUNCE();
@@ -3415,7 +3432,7 @@ HRESULT WINAPI DirectDrawCreate(void*guid,void**out,void*unk){
 }
 HRESULT WINAPI DirectDrawCreateEx(void*guid,void**out,const void*iid,void*unk){
   HRESULT hr=DirectDrawCreate(guid,out,unk);
-  if(hr==DD_OK&&out&&*out&&iid_is_dd4plus(iid0(iid)))((DD*)*out)->vt=dd_vt7;
+  if(hr==DD_OK&&out&&*out&&(iid_is_dd4plus(iid0(iid))||iid_is_dd2(iid0(iid))))((DD*)*out)->vt=iid_is_dd4plus(iid0(iid))?dd_vt7:dd_vt2;
   return hr;
 }
 typedef BOOL (WINAPI *PFN_EnumCbA)(void*,char*,char*,void*);
