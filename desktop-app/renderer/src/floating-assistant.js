@@ -163590,6 +163590,83 @@ ${sourceTool.handlerScript}
             this._terminalSetExit(session, 0); return 0;
         } catch (e) { return fail(String((e && e.message) || e), 1); }
     }
+    // wine mount <光碟 .iso 或資料夾> [--no-autorun]：掛到 D:（等同 export WINE_CDROM_ISO/WINE_CDROM，
+    // 之後 wine／wine installed 都看得到這片光碟），接著照 AUTORUN.INF 的 open= 自動跑：
+    // InstallShield SETUP（同目錄 DATA.TAG＋SETUP.INS）→ 安裝引擎；一般 32 位元 exe → 直接執行；
+    // 沒有 AUTORUN 就只掛載並回報，不猜要跑什麼。--no-autorun 只掛載。
+    async _terminalWineMount(session, args, guiTimeoutSec) {
+        const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
+        const fail = (s, c) => { session.term.write('\x1b[31mwine mount: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
+        const noAutorun = args.includes('--no-autorun');
+        const src = args.find((a) => a !== '--no-autorun');
+        if (!src || src === '--help' || src === '-h') { say('用法：wine mount <光碟 .iso 檔或資料夾> [--no-autorun]\n  掛到 D: 並照 AUTORUN.INF 自動跑：安裝光碟自動安裝，一般程式直接執行。\n  例：wine mount SWORDMAN_1.iso（自動安裝）→ wine mount SWORDMAN_2.iso → wine installed 天地劫'); this._terminalSetExit(session, src ? 0 : 1); return src ? 0 : 1; }
+        try {
+            const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+            const abs = this._terminalResolvePath(session.cwd, src);
+            if (abs.startsWith('/mnt/')) await this._hydrateReferencedFapMounts(session, fsStore, abs);
+            const isIso = /\.iso$/i.test(abs);
+            const list = isIso ? await this._wineIsoListTree(session, fsStore, abs) : await this._wineListTree(session, fsStore, abs);
+            if (!list.length) return fail(abs + ' 是空的或不存在，掛載中止', 1);
+            if (!session.userExportedEnv) session.userExportedEnv = new Map();
+            if (isIso) { session.userExportedEnv.set('WINE_CDROM_ISO', abs); session.userExportedEnv.delete('WINE_CDROM'); }
+            else { session.userExportedEnv.set('WINE_CDROM', abs); session.userExportedEnv.delete('WINE_CDROM_ISO'); }
+            say('光碟 D: 已掛載 ' + abs + '（' + list.length + ' 個檔案）');
+            const byLower = new Map(list.map((f) => [f.rel.toLowerCase(), f]));
+            const arF = byLower.get('autorun.inf');
+            if (noAutorun) { say('--no-autorun：只掛載，不自動執行'); this._terminalSetExit(session, 0); return 0; }
+            if (!arF) { say('這片光碟沒有 AUTORUN.INF，只掛載不自動執行（之後 wine／wine installed 會看到 D: 這片）'); this._terminalSetExit(session, 0); return 0; }
+            const dec = (b) => { for (const e of ['big5', 'gbk', 'shift_jis', 'utf-8']) { try { return new TextDecoder(e).decode(b); } catch (_) { /* 下一個 */ } } return ''; };
+            let open = '';
+            { let inSec = false;
+              for (const line of dec(await arF.read()).split(/\r?\n/)) {
+                  const sm = /^\s*\[(.+)\]\s*$/.exec(line); if (sm) { inSec = sm[1].trim().toLowerCase() === 'autorun'; continue; }
+                  if (!inSec) continue;
+                  const kv = /^\s*([^=;]+)=(.*)$/.exec(line); if (!kv) continue;
+                  const k = kv[1].trim().toLowerCase();
+                  if (k === 'open' || (k === 'shellexecute' && !open)) open = kv[2].trim();
+              } }
+            if (!open) { say('AUTORUN.INF 沒有 open=，只掛載不自動執行'); this._terminalSetExit(session, 0); return 0; }
+            let target = open, argText = '';
+            if (target[0] === '"') { const e = target.indexOf('"', 1); if (e > 0) { argText = target.slice(e + 1).trim(); target = target.slice(1, e); } }
+            else { const m = /^(\S+\.exe)(?:\s+(.*))?$/i.exec(target) || /^(\S+)(?:\s+(.*))?$/.exec(target); target = m[1]; argText = (m[2] || '').trim(); }
+            const rel = target.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\//, '');
+            const hit = byLower.get(rel.toLowerCase());
+            if (!hit) return fail('AUTORUN 指向的 ' + rel + ' 不在光碟上（光碟已掛載 D:）', 1);
+            // 目標 exe 頭判讀：PE（32 位元可跑）／NE（16 位元，安裝程式常見）
+            let kind = 'unknown';
+            try {
+                let head;
+                if (hit.readRange) head = await hit.readRange(0, 4096);
+                else { const p = abs + '/' + hit.rel, n = Math.min(4096, fsStore.statSync(p).size); head = new Uint8Array(n); fsStore.readSync(p, head, 0, n); }
+                if (head.length > 0x40 && head[0] === 0x4d && head[1] === 0x5a) {
+                    const pe = (head[0x3c] | (head[0x3d] << 8) | (head[0x3e] << 16) | (head[0x3f] << 24)) >>> 0;
+                    kind = pe + 4 <= head.length && head[pe] === 0x50 && head[pe + 1] === 0x45 ? 'pe' : 'ne';
+                }
+            } catch (_) { /* 讀不到頭就當 unknown，交給執行器判 */ }
+            const dir = hit.rel.includes('/') ? hit.rel.slice(0, hit.rel.lastIndexOf('/') + 1) : '';
+            const hasInstall = (byLower.has('data.tag') && byLower.has('setup.ins')) ||
+                (byLower.has((dir + 'data.tag').toLowerCase()) && byLower.has((dir + 'setup.ins').toLowerCase()));
+            const base = hit.rel.split('/').pop();
+            if (hasInstall && (/^(setup|install|_setup|_inst32i)/i.test(base) || kind === 'ne')) {
+                say('AUTORUN：' + hit.rel + ' 是 InstallShield 安裝程式，開始安裝（目標自動 C:\\Program Files）');
+                return this._terminalWineSetup(session, [abs]);
+            }
+            if (kind === 'ne') return fail('AUTORUN 目標 ' + hit.rel + ' 是 16 位元程式，產品沒有 16 位元執行層（光碟已掛載 D:）', 1);
+            if (!/\.exe$/i.test(hit.rel)) return fail('AUTORUN 目標不是 exe：' + hit.rel + '（光碟已掛載 D:）', 1);
+            say('AUTORUN：執行 D:\\' + hit.rel.replace(/\//g, '\\') + (argText ? ' ' + argText : ''));
+            if (!isIso) return this._terminalWine(session, this._shQuote(abs + '/' + hit.rel) + (argText ? ' ' + argText : ''), guiTimeoutSec);
+            const exeBytes = await hit.read();
+            const extraDlls = {}; let dllBytes = 0;
+            for (const f of list) {
+                if (!/\.dll$/i.test(f.rel)) continue;
+                const fdir = f.rel.includes('/') ? f.rel.slice(0, f.rel.lastIndexOf('/') + 1) : '';
+                if (fdir.toLowerCase() !== dir.toLowerCase() || f.size > 33554432 || dllBytes + f.size > 67108864) continue;
+                extraDlls[f.rel.split('/').pop().toLowerCase()] = await f.read(); dllBytes += f.size;
+            }
+            await this._terminalRunPe(session, fsStore, base, exeBytes, argText, guiTimeoutSec, null, undefined, undefined, { extraDlls });
+            return typeof session._elfExit === 'number' ? session._elfExit : 0;
+        } catch (e) { return fail(String((e && e.message) || e), 1); }
+    }
     // wine regedit [list]：看保存區 registry.json 裡的登錄變更（安裝與程式寫入的都在這，跨 session 保存；
     // 底層 system.reg/user.reg 來自 Wine 資產 prefix，啟動時先套宿主修補、再套這份 journal）。
     // wine regedit set HKLM\Software\... <值名> <值>：寫一個字串值進 journal。
@@ -163663,9 +163740,10 @@ ${sourceTool.handlerScript}
     async _terminalWine(session, argsText, guiTimeoutSec, onProc, onOut) {
         const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
         const words = this._terminalTokenizeArgs(argsText);
-        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
+        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine mount <光碟 .iso 檔或資料夾> [--no-autorun]（掛 D: 並照 AUTORUN.INF 自動安裝／執行）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
         if (/^winecfg(\.exe)?$/i.test(words[0])) return this._terminalWineCfg(session, words.slice(1));
         if (words[0] === 'setup') return this._terminalWineSetup(session, words.slice(1));
+        if (words[0] === 'mount') return this._terminalWineMount(session, words.slice(1), guiTimeoutSec);
         if (/^regedit(\.exe)?$/i.test(words[0])) return this._terminalWineRegedit(session, words.slice(1));
         if (words[0] === 'installed') return this._terminalWineInstalled(session, words.slice(1), guiTimeoutSec);
         if (words[0] === '--version') { session.term.write('wine-10.0（wasm 移植版）\r\n'); this._terminalSetExit(session, 0); return 0; }

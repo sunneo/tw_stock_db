@@ -173,4 +173,39 @@ async function listIso9660Files({ size, read }) {
   return out;
 }
 
-module.exports = { listIso9660Files, INSTALLER_FILES, decodeText, parseIni, parseDataTag, parseCabHeader, planInstall, registryJournalEntries, mergeRegistryJournal, executeInstall };
+/* AUTORUN.INF：掛載光碟後自動跑的入口。open= 指向安裝程式或一般程式；
+ * shellexecute= 是另一種寫法。解析大小寫不敏感，值可帶引號與參數。 */
+function parseAutorun(bytes) {
+  const ini = parseIni(bytes);
+  let sec = {};
+  for (const k of Object.keys(ini)) if (k.toLowerCase() === 'autorun') sec = ini[k];
+  const get = (name) => { for (const k of Object.keys(sec)) if (k.toLowerCase() === name) return sec[k]; return ''; };
+  return { open: get('open') || get('shellexecute'), icon: get('icon'), label: get('label') };
+}
+function splitAutorunCommand(open) {
+  const s = String(open || '').trim();
+  if (!s) return { target: '', args: '' };
+  if (s[0] === '"') { const e = s.indexOf('"', 1); if (e > 0) return { target: s.slice(1, e), args: s.slice(e + 1).trim() }; }
+  const m = /^(\S+\.exe)(?:\s+(.*))?$/i.exec(s) || /^(\S+)(?:\s+(.*))?$/.exec(s);
+  return { target: m[1], args: (m[2] || '').trim() };
+}
+/* 決定掛載後做什麼：fileNames 是光碟相對路徑清單；targetKind 是目標 exe 頭判讀
+ * （'pe' 32 位元、'ne' 16 位元、'unknown'）。不猜：缺檔/不支援都明講。 */
+function decideAutorun({ autorun, fileNames, targetKind }) {
+  if (!autorun || !autorun.open) return { action: 'none', reason: '沒有 AUTORUN.INF 或缺 open=' };
+  const { target, args } = splitAutorunCommand(autorun.open);
+  const rel = target.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\//, '');
+  const names = new Map((fileNames || []).map((n) => [String(n).toLowerCase(), String(n)]));
+  const hit = names.get(rel.toLowerCase());
+  if (!hit) return { action: 'missing', target: rel, args, reason: 'AUTORUN 指向的 ' + rel + ' 不在光碟上' };
+  const dir = hit.includes('/') ? hit.slice(0, hit.lastIndexOf('/') + 1) : '';
+  const hasInstall = (names.has('data.tag') && names.has('setup.ins')) ||
+    (names.has((dir + 'data.tag').toLowerCase()) && names.has((dir + 'setup.ins').toLowerCase()));
+  const base = hit.split('/').pop();
+  const setupLike = /^(setup|install|_setup|_inst32i)/i.test(base);
+  if (hasInstall && (setupLike || targetKind === 'ne')) return { action: 'install', target: hit, args };
+  if (targetKind === 'ne') return { action: 'unsupported', target: hit, args, reason: hit + ' 是 16 位元程式，產品沒有 16 位元執行層' };
+  if (/\.exe$/i.test(hit)) return { action: 'run', target: hit, args };
+  return { action: 'unsupported', target: hit, args, reason: 'AUTORUN 目標不是 exe：' + hit };
+}
+module.exports = { parseAutorun, splitAutorunCommand, decideAutorun, listIso9660Files, INSTALLER_FILES, decodeText, parseIni, parseDataTag, parseCabHeader, planInstall, registryJournalEntries, mergeRegistryJournal, executeInstall };

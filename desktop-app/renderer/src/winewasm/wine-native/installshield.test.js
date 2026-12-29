@@ -52,5 +52,19 @@ const IS = require('./installshield.js');
     assert.strictEqual(Buffer.from(await list.find((f) => f.rel === 'SUB/FILE.DAT').read()).toString(), 'hello-iso');
     assert.ok(maxRead <= S, 'list 只讀目錄 sector，maxRead=' + maxRead);
   }
+  // AUTORUN：解析與決策（disc1 形狀、disc2 無 autorun、一般 PE、缺檔）
+  {
+    const ar = IS.parseAutorun(Buffer.from('[Autorun]\nOpen = Setup.exe\nIcon = Smlogo.ico\n'));
+    assert.strictEqual(ar.open, 'Setup.exe'); assert.strictEqual(ar.icon, 'Smlogo.ico');
+    const disc1 = ['Autorun.inf', 'DATA.TAG', 'setup.ins', 'SETUP.EXE', 'Swordman.exe'];
+    assert.strictEqual(IS.decideAutorun({ autorun: ar, fileNames: disc1, targetKind: 'ne' }).action, 'install');
+    assert.strictEqual(IS.decideAutorun({ autorun: null, fileNames: ['SWORDMAN/GAME.EXE'], targetKind: null }).action, 'none');
+    const pe = IS.parseAutorun(Buffer.from('[autorun]\nshellexecute="GAME\\PLAY.EXE" -w\n'));
+    const d = IS.decideAutorun({ autorun: pe, fileNames: ['GAME/PLAY.EXE'], targetKind: 'pe' });
+    assert.strictEqual(d.action, 'run'); assert.strictEqual(d.target, 'GAME/PLAY.EXE'); assert.strictEqual(d.args, '-w');
+    assert.strictEqual(IS.decideAutorun({ autorun: ar, fileNames: ['Autorun.inf'], targetKind: null }).action, 'missing');
+    const ne = IS.parseAutorun(Buffer.from('[autorun]\nopen=OLD.EXE\n'));
+    assert.strictEqual(IS.decideAutorun({ autorun: ne, fileNames: ['OLD.EXE'], targetKind: 'ne' }).action, 'unsupported');
+  }
   console.log('installshield.test OK');
 })().catch((e) => { console.error(e); process.exit(1); });
