@@ -516,3 +516,35 @@ profileSelect（decode 選 merged IQ4_XS）、或擴資料修 tool JSON 殘錯�
 
 下一步里程碑 2：`inference_idiom.js` 的 `selectProfileForShape` 回傳
 kernel/model 欄位，merged 缺失/hash 不符 fallback base 並計數，測試補齊。
+
+## merged kernel 接入 profileSelect 里程碑 2：selectProfileForShape kernel guard（2026-12-29）
+
+`inference_idiom.js` 的 `selectProfileForShape(profile, shape, opt)` 現在回傳
+kernel/model 欄位：`kernel`、`modelFile`、`modelSha256`（預設 merged：
+decode `merged_v2-IQ4_XS`、prefill `merged_v2-Q4_K_M`）、
+`fallbackKernel/fallbackModelFile/fallbackModelSha256`（base）、
+`kernelFallback`、`kernelFallbackReason`（`missing`|`hash-mismatch`|null）、
+`kernelUnavailable`、`kernelVerified`。
+
+- guard 介面：純函式不碰 fs，caller 以 `opt.kernelCheck(candidate)` 回報實檔
+  狀態（`true`=已驗 / `false|null`=缺檔 / `{exists, sha256}`）；checker throw
+  視同缺檔。merged 缺檔或 hash 不符 → 選 base fallback（quant 同規格，
+  profile 生成端保證）；fallback 也不可用 → `kernel=null` +
+  `kernelUnavailable=true`，caller 不得載入、退 generic。
+- 沒給 kernelCheck 時回 merged 但 `kernelVerified=false`：載入前必須重驗
+  sha256（profile `kernel.guard` 規格），不假裝驗過。舊 profile v1（無
+  kernel 欄位）`kernel=null`，其餘行為不變。
+- runtime 計數（`profileSelect` flag 把關，關閉時回 null 且不計）：
+  `kernelSelections/kernelFallbacks/kernelMissing/kernelHashMismatch/
+  kernelUnavailable`。
+- 測試 17 ok（新增 kernel guard 全分支：merged 預設、未驗證、缺檔、hash
+  不符、checker throw、雙缺、v1 相容、runtime 計數；VM 與 insydesp1 node
+  都跑過）。整合驗證（insydesp1，load1 ~1.0）：真 profile v2 + 真檔
+  sha256 kernelCheck，decode 選 `merged_v2-IQ4_XS` verified、prefill 選
+  `merged_v2-Q4_K_M` verified、模擬 merged 缺檔 → `base-IQ4_XS`
+  （depth 2048 fa=0 不受影響），counters kernelFallbacks=1。
+
+下一步里程碑 3：desktop-app offline client 接線——盤點
+`renderer/src/offline/` 實際選模型位置，`profileSelect` flag 開時以 profile
+選 kernel（帶 kernelCheck），flag 關行為不變（differential 證明）。
+不 deploy、不 push。

@@ -276,11 +276,90 @@
     };
   }
 
+  // kernel guard（merged LoRA 里程碑 2）：profile v2 起 decode/prefill 各帶
+  // kernel/modelFile/modelSha256（預設 merged）與 fallbackKernel/…（base）。
+  // 這支是純函式、不碰 fs：caller 以 opt.kernelCheck(candidate) 回報實檔狀態，
+  // 回 true（已驗）/ false|null（缺檔）/ {exists, sha256}。merged 缺檔或
+  // hash 不符就選 fallback 並標 kernelFallback+reason 供計數；fallback 也
+  // 不可用時 kernel=null + kernelUnavailable，caller 不得載入、退 generic。
+  // 沒給 kernelCheck 時回傳 merged 但 kernelVerified=false——載入前必須重驗
+  // sha256（profile kernel.guard 規格），不假裝驗過。舊 profile（v1，無
+  // kernel 欄位）kernel=null、行為與先前相同。
+  function checkKernelCandidate(checker, cand) {
+    if (!checker) return { verified: false, ok: true, reason: null };
+    let r;
+    try { r = checker({ kernel: cand.kernel, modelFile: cand.modelFile, sha256: cand.sha256 }); }
+    catch (e) { return { verified: true, ok: false, reason: 'missing' }; }
+    if (r === true) return { verified: true, ok: true, reason: null };
+    if (!r) return { verified: true, ok: false, reason: 'missing' };
+    if (r.exists === false || r.ok === false) return { verified: true, ok: false, reason: 'missing' };
+    const got = String(r.sha256 || r.hash || '').toLowerCase();
+    if (got && cand.sha256 && got !== String(cand.sha256).toLowerCase()) {
+      return { verified: true, ok: false, reason: 'hash-mismatch' };
+    }
+    return { verified: true, ok: true, reason: null };
+  }
+
+  function resolveKernel(profile, cfg, opt) {
+    const o = opt || {};
+    const checker = o.kernelCheck || o.verifyKernel || o.checkKernel || null;
+    const fbProfile = (profile.kernel && profile.kernel.fallback) || {};
+    const primary = {
+      kernel: cfg.kernel || null,
+      modelFile: cfg.modelFile || null,
+      sha256: cfg.modelSha256 || null,
+    };
+    const fallback = {
+      kernel: cfg.fallbackKernel || fbProfile.kernel || null,
+      modelFile: cfg.fallbackModelFile || fbProfile.modelFile || null,
+      sha256: cfg.fallbackModelSha256 || fbProfile.sha256 || null,
+    };
+    const base = {
+      fallbackKernel: fallback.kernel,
+      fallbackModelFile: fallback.modelFile,
+      fallbackModelSha256: fallback.sha256,
+      kernelFallback: false, kernelFallbackReason: null,
+      kernelUnavailable: false, kernelVerified: false,
+    };
+    if (!primary.kernel && !primary.modelFile) {
+      return Object.assign(base, { kernel: null, modelFile: null, modelSha256: null });
+    }
+    const chk = checkKernelCandidate(checker, primary);
+    if (chk.ok) {
+      return Object.assign(base, {
+        kernel: primary.kernel, modelFile: primary.modelFile,
+        modelSha256: primary.sha256, kernelVerified: chk.verified,
+      });
+    }
+    // primary 不可用 -> fallback（quant 與 primary 同規格，profile 生成端保證）
+    if (!fallback.kernel && !fallback.modelFile) {
+      return Object.assign(base, {
+        kernel: null, modelFile: null, modelSha256: null,
+        kernelFallback: true, kernelFallbackReason: chk.reason,
+        kernelUnavailable: true, kernelVerified: true,
+      });
+    }
+    const fchk = checkKernelCandidate(checker, fallback);
+    if (!fchk.ok) {
+      return Object.assign(base, {
+        kernel: null, modelFile: null, modelSha256: null,
+        kernelFallback: true, kernelFallbackReason: chk.reason,
+        kernelUnavailable: true, kernelVerified: true,
+      });
+    }
+    return Object.assign(base, {
+      kernel: fallback.kernel, modelFile: fallback.modelFile,
+      modelSha256: fallback.sha256,
+      kernelFallback: true, kernelFallbackReason: chk.reason,
+      kernelVerified: fchk.verified,
+    });
+  }
+
   // 從量測產生的 per-machine profile（profile_gen.py 產出，見 DESIGN 文件）
-  // 依 shape 選設定：phase 決定 quant/ubatch，depth 決定 flash-attn 開關。
+  // 依 shape 選設定：phase 決定 quant/ubatch/kernel，depth 決定 flash-attn 開關。
   // guard：profile 缺欄位或 threads 超過 threadCap 就回 null（caller 退 generic 預設），
-  // 不猜、不硬套別台機器的數字。
-  function selectProfileForShape(profile, shape) {
+  // 不猜、不硬套別台機器的數字。opt.kernelCheck 見 resolveKernel 上方說明。
+  function selectProfileForShape(profile, shape, opt) {
     const p = profile || {};
     const s = shape || {};
     const phase = s.phase || phaseOf(s.batchTokens);
@@ -294,7 +373,8 @@
       fa = (cfg.fa0FromDepth != null && depth >= cfg.fa0FromDepth)
         ? 0 : (cfg.faBelowDepth == null ? 1 : cfg.faBelowDepth);
     }
-    return {
+    const kern = resolveKernel(p, cfg, opt);
+    return Object.assign({
       phase, depth,
       quant: cfg.quant,
       threads: cfg.threads || null,
@@ -304,8 +384,10 @@
       poll: cfg.poll == null ? null : cfg.poll,
       fa: fa == null ? null : fa,
       prio: p.prio == null ? null : p.prio,
-      reason: 'profile v' + (p.version || '?') + ' ' + phase + ' depth=' + depth,
-    };
+      reason: 'profile v' + (p.version || '?') + ' ' + phase + ' depth=' + depth
+        + (kern.kernel ? ' kernel=' + kern.kernel : '')
+        + (kern.kernelFallback ? ' fallback:' + kern.kernelFallbackReason : ''),
+    }, kern);
   }
 
   // ---- observe 記帳（里程碑 4：只記帳，不改行為）--------------------------
@@ -399,6 +481,8 @@
     const counters = {
       observed: 0, idiomHits: 0, specializedRuns: 0, genericRuns: 0,
       guardFallbacks: 0, verifyFallbacks: 0, compileCount: 0,
+      kernelSelections: 0, kernelFallbacks: 0,
+      kernelMissing: 0, kernelHashMismatch: 0, kernelUnavailable: 0,
     };
 
     return {
@@ -471,9 +555,19 @@ counters.idiomHits += rec.hits || 0;
         return pickProfile(candidates, opt2);
       },
 
-      selectProfileForShape(profile, shape) {
+      selectProfileForShape(profile, shape, opt2) {
         if (!flags.profileSelect) return null;
-        return selectProfileForShape(profile, shape);
+        const sel = selectProfileForShape(profile, shape, opt2);
+        if (sel && (sel.kernel || sel.kernelFallback)) {
+          counters.kernelSelections++;
+          if (sel.kernelFallback) {
+            counters.kernelFallbacks++;
+            if (sel.kernelFallbackReason === 'hash-mismatch') counters.kernelHashMismatch++;
+            else counters.kernelMissing++;
+          }
+          if (sel.kernelUnavailable) counters.kernelUnavailable++;
+        }
+        return sel;
       },
     };
   }
@@ -483,7 +577,7 @@ counters.idiomHits += rec.hits || 0;
     shapeBucket, phaseOf, hotShapeKey,
     normalizeOp, BUILTIN_IDIOMS, createIdiomRegistry,
     createBoundedCache, compareLogits, createTierPolicy,
-    planDispatch, shouldMaterialize, pickProfile, selectProfileForShape,
+    planDispatch, shouldMaterialize, pickProfile, selectProfileForShape, resolveKernel,
     decoderOps, createObserver,
     createRuntime,
   };

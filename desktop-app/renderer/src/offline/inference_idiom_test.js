@@ -156,6 +156,95 @@ t('selectProfileForShape：per-phase/depth 選 quant/fa，guard 退 null', () =>
   assert.strictEqual(on.selectProfileForShape(prof, { seqLen: 0 }).quant, 'IQ4_XS');
 });
 
+t('selectProfileForShape kernel guard：merged 預設、缺檔/hash 不符 fallback base 並計數', () => {
+  // fixture 對應 profile v2（merged kernel 里程碑 1 產出形狀，hash 為實檔值）
+  const prof2 = {
+    version: 2, threadCap: 4, prio: -1,
+    kernel: {
+      default: { kernel: 'merged_v2-IQ4_XS', modelFile: 'lora/merged_v2-IQ4_XS.gguf', sha256: 'ff78afe7494a6b5aa4487f397d84fda08b00c315662bc8642a72078ff265bc19' },
+      fallback: { kernel: 'base-IQ4_XS', modelFile: 'models/Qwen_Qwen3-0.6B-IQ4_XS.gguf', sha256: '87c112e51ae42471c51081e9ea35c7ec57d6b93d72d857affbc84790eda31341' },
+    },
+    decode: {
+      quant: 'IQ4_XS', kernel: 'merged_v2-IQ4_XS', modelFile: 'lora/merged_v2-IQ4_XS.gguf',
+      modelSha256: 'ff78afe7494a6b5aa4487f397d84fda08b00c315662bc8642a72078ff265bc19',
+      fallbackKernel: 'base-IQ4_XS', fallbackModelFile: 'models/Qwen_Qwen3-0.6B-IQ4_XS.gguf',
+      fallbackModelSha256: '87c112e51ae42471c51081e9ea35c7ec57d6b93d72d857affbc84790eda31341',
+      threads: 4, cpuMask: '0x55', cpuStrict: 1, poll: 100, faBelowDepth: 1, fa0FromDepth: 512,
+    },
+    prefill: {
+      quant: 'Q4_K_M', kernel: 'merged_v2-Q4_K_M', modelFile: 'lora/merged_v2-Q4_K_M.gguf',
+      modelSha256: 'b1540948c6b79d81f338a7b55692483330475f634e28707bc4d95d7854cc0d71',
+      fallbackKernel: 'base-Q4_K_M', fallbackModelFile: 'models/Qwen_Qwen3-0.6B-Q4_K_M.gguf',
+      fallbackModelSha256: '9acfc1e001311f34b4252001b626f2e466d592a42065f66571bff3790d4e1b14',
+      threads: 4, ubatch: 256, fa: 1,
+    },
+  };
+  const hashes = {
+    'merged_v2-IQ4_XS': prof2.decode.modelSha256, 'base-IQ4_XS': prof2.decode.fallbackModelSha256,
+    'merged_v2-Q4_K_M': prof2.prefill.modelSha256, 'base-Q4_K_M': prof2.prefill.fallbackModelSha256,
+  };
+  const okCheck = (c) => ({ exists: true, sha256: hashes[c.kernel] });
+  // 驗證通過：decode/prefill 都選 merged，欄位齊全
+  const d = I.selectProfileForShape(prof2, { batchTokens: 1, seqLen: 0 }, { kernelCheck: okCheck });
+  assert.strictEqual(d.kernel, 'merged_v2-IQ4_XS');
+  assert.strictEqual(d.modelFile, 'lora/merged_v2-IQ4_XS.gguf');
+  assert.strictEqual(d.modelSha256, prof2.decode.modelSha256);
+  assert.strictEqual(d.kernelVerified, true);
+  assert.strictEqual(d.kernelFallback, false);
+  assert.strictEqual(d.fallbackKernel, 'base-IQ4_XS');
+  const pp = I.selectProfileForShape(prof2, { batchTokens: 512, seqLen: 512 }, { kernelCheck: okCheck });
+  assert.strictEqual(pp.kernel, 'merged_v2-Q4_K_M');
+  // 沒給 checker：仍回 merged 但明示未驗證（載入前必須重驗，不假裝驗過）
+  const unver = I.selectProfileForShape(prof2, { seqLen: 0 });
+  assert.strictEqual(unver.kernel, 'merged_v2-IQ4_XS');
+  assert.strictEqual(unver.kernelVerified, false);
+  // merged 缺檔 -> fallback base IQ4_XS，quant 不變
+  const missing = I.selectProfileForShape(prof2, { seqLen: 0 },
+    { kernelCheck: (c) => c.kernel.startsWith('merged') ? { exists: false } : okCheck(c) });
+  assert.strictEqual(missing.kernel, 'base-IQ4_XS');
+  assert.strictEqual(missing.modelFile, 'models/Qwen_Qwen3-0.6B-IQ4_XS.gguf');
+  assert.strictEqual(missing.quant, 'IQ4_XS');
+  assert.strictEqual(missing.kernelFallback, true);
+  assert.strictEqual(missing.kernelFallbackReason, 'missing');
+  // merged hash 不符 -> fallback，reason 區分
+  const badHash = I.selectProfileForShape(prof2, { seqLen: 0 },
+    { kernelCheck: (c) => ({ exists: true, sha256: c.kernel.startsWith('merged') ? 'deadbeef' : hashes[c.kernel] }) });
+  assert.strictEqual(badHash.kernel, 'base-IQ4_XS');
+  assert.strictEqual(badHash.kernelFallbackReason, 'hash-mismatch');
+  // checker throw 視同缺檔，不炸 caller
+  const threw = I.selectProfileForShape(prof2, { seqLen: 0 },
+    { kernelCheck: (c) => { if (c.kernel.startsWith('merged')) throw new Error('io'); return okCheck(c); } });
+  assert.strictEqual(threw.kernel, 'base-IQ4_XS');
+  // merged 與 base 都不可用 -> kernel null + unavailable，caller 不得載入
+  const none = I.selectProfileForShape(prof2, { seqLen: 0 }, { kernelCheck: () => false });
+  assert.strictEqual(none.kernel, null);
+  assert.strictEqual(none.kernelUnavailable, true);
+  // 舊 profile v1（無 kernel 欄位）：kernel null，其餘行為不變
+  const v1 = I.selectProfileForShape(
+    { version: 1, threadCap: 4, decode: { quant: 'IQ4_XS', threads: 4, faBelowDepth: 1, fa0FromDepth: 512 } },
+    { seqLen: 0 }, { kernelCheck: okCheck });
+  assert.strictEqual(v1.kernel, null);
+  assert.strictEqual(v1.kernelFallback, false);
+  assert.strictEqual(v1.quant, 'IQ4_XS');
+  // runtime 計數：fallback/missing/hash/unavailable 分開記，flag 關不計
+  const rt = I.createRuntime({ flags: { profileSelect: true } });
+  rt.selectProfileForShape(prof2, { seqLen: 0 }, { kernelCheck: okCheck });
+  rt.selectProfileForShape(prof2, { seqLen: 0 },
+    { kernelCheck: (c) => c.kernel.startsWith('merged') ? false : okCheck(c) });
+  rt.selectProfileForShape(prof2, { seqLen: 0 },
+    { kernelCheck: (c) => ({ exists: true, sha256: c.kernel.startsWith('merged') ? 'deadbeef' : hashes[c.kernel] }) });
+  rt.selectProfileForShape(prof2, { seqLen: 0 }, { kernelCheck: () => false });
+  const c = rt.counters();
+  assert.strictEqual(c.kernelSelections, 4);
+  assert.strictEqual(c.kernelFallbacks, 3);
+  assert.strictEqual(c.kernelMissing, 2);
+  assert.strictEqual(c.kernelHashMismatch, 1);
+  assert.strictEqual(c.kernelUnavailable, 1);
+  const off = I.createRuntime({});
+  assert.strictEqual(off.selectProfileForShape(prof2, { seqLen: 0 }, { kernelCheck: okCheck }), null);
+  assert.strictEqual(off.counters().kernelSelections, 0);
+});
+
 t('observer 記帳：decoderOps(28) coverage、idiom hits、sec/token 聚合', () => {
   const ops = I.decoderOps(28); // Qwen3-0.6B GGUF block_count=28
   assert.strictEqual(ops.length, 28 * 12 + 3);
