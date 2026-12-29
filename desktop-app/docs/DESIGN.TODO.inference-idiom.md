@@ -548,3 +548,42 @@ decode `merged_v2-IQ4_XS`、prefill `merged_v2-Q4_K_M`）、
 `renderer/src/offline/` 實際選模型位置，`profileSelect` flag 開時以 profile
 選 kernel（帶 kernelCheck），flag 關行為不變（differential 證明）。
 不 deploy、不 push。
+
+## merged kernel 接入 profileSelect 里程碑 3：client 接線 seam（2026-12-29）
+
+盤點結果（先盤點再動）：desktop-app 目前**沒有 GGUF / llama.cpp 載入點**——
+renderer 離線聊天走 `gpu/qwen_models.js` + `gpu/qwen_chat.js` 的 ONNX q8
+WebGPU 路徑，`offline/` 只有 dialogue_act / intent_gate / webnn_device /
+inference_idiom，且 inference_idiom 未被任何 client 引用。把 merged GGUF
+硬塞進 ONNX 路徑只會壞事，所以接線做成 seam：
+`renderer/src/offline/profile_kernel_client.js`（UMD 純邏輯，
+`self.FaProfileKernelClient`），未來的 llama.cpp client 只呼叫
+`createProfileKernelClient({flags, profile, kernelCheck, legacySelect}).select(shape)`，
+flag 與 guard 在這裡收口。ONNX 路徑不經過這支，行為不受影響。
+
+行為契約：
+
+- flag `profileSelect` 關（預設）：直接回 `legacySelect(shape)` 原結果，
+  不讀 profile、不呼叫 kernelCheck——differential 證明（測試以 Proxy trap
+  profile + kernelCheck 計數驗證，legacy 回同一參考）。
+- flag 開：經 inference_idiom runtime `selectProfileForShape` 選 kernel，
+  merged 預設、缺檔/hash 不符退 base 並計數；雙缺、profile guard 不過、
+  v1 profile 無 kernel 欄位 → 退 legacy（generic），不硬載。
+- `singleLoad`（預設 true）：decode/prefill 是不同檔案，單次載入 client 以
+  decode kernel 跑兩 phase（profile caveat），prefill 的 ubatch/fa 仍取
+  prefill 選型；會 reload 的 caller 可關。注意 singleLoad prefill 會多做
+  一次 decode 選型，runtime `kernelSelections` 計兩次。
+- 沒給 kernelCheck 時 `kernelVerified=false` + `verifyBeforeLoad=true`，
+  caller 載入前必須重驗 sha256，不假裝驗過。
+
+驗證：新測試 6 ok（flag 關 differential、merged 預設、缺檔/hash fallback
+計數、雙缺/guard/v1 退 legacy、singleLoad 開/關、未驗證標記）+ 既有
+inference_idiom 17 ok，VM 與 insydesp1 node 都跑過。整合驗證
+（insydesp1，真 profile v2 + 真檔 sha256 kernelCheck）：flag 關回 legacy；
+flag 開 decode depth0/2048 選 `merged_v2-IQ4_XS` verified（fa 1→0）、
+prefill singleLoad 用 ubatch256 + decode kernel verified、模擬 merged
+缺檔 → `base-IQ4_XS` verified，counters 正確。不 deploy、不 push。
+
+下一步里程碑 4：E2E——insydesp1 以 profile 選出的 merged IQ4_XS 跑 gate
+子集（held-out classify+buildlog 各至少 6 題）與秒/token，和 base 同條件
+對照，結果 JSONL。
