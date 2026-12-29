@@ -110,4 +110,67 @@ async function executeInstall(plan, io, onProgress) {
   if (io.writeRegistry) await io.writeRegistry(journal);
   return { files: done, bytes, targetDir: plan.targetDir, registryKeys: plan.registry.map((r) => r.hive + '\\' + r.key), shortcuts: plan.shortcuts, missing: plan.missing };
 }
-module.exports = { INSTALLER_FILES, decodeText, parseIni, parseDataTag, parseCabHeader, planInstall, registryJournalEntries, mergeRegistryJournal, executeInstall };
+
+/* ISO9660/Joliet 安裝來源：以 range read 逐段讀，不把整個映像載入記憶體。
+ * read(offset,length)->Promise<Uint8Array>；回傳與資料夾來源同形狀的
+ * [{rel,size,read(),readRange(offset,length)}]，readRange 供大檔分段複製。
+ * 優先 Joliet supplementary descriptor（長檔名/大小寫），沒有才用 primary。 */
+async function listIso9660Files({ size, read }) {
+  const SECTOR = 2048;
+  if (!Number.isFinite(size) || size < 17 * SECTOR || typeof read !== 'function') throw new Error('不是 ISO9660 映像（太小或缺 range read）');
+  const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+  let pvd = null, joliet = null;
+  for (let sec = 16; sec < 256 && (sec + 1) * SECTOR <= size; sec++) {
+    const d = await read(sec * SECTOR, SECTOR);
+    if (d.length < SECTOR || d[1] !== 0x43 || d[2] !== 0x44 || d[3] !== 0x30 || d[4] !== 0x30 || d[5] !== 0x31) break; // CD001
+    if (d[0] === 255) break;
+    if (d[0] === 1 && !pvd) pvd = d;
+    if (d[0] === 2 && d[88] === 0x25 && d[89] === 0x2f && (d[90] === 0x40 || d[90] === 0x43 || d[90] === 0x45)) joliet = d;
+    if (pvd && joliet) break;
+  }
+  const desc = joliet || pvd;
+  if (!desc) throw new Error('不是 ISO9660 映像（缺 primary volume descriptor）');
+  const isJoliet = !!joliet;
+  const parseRecord = (b, o) => {
+    const len = b[o]; if (!len) return null;
+    if (len < 34 || o + len > b.length) throw new Error('ISO9660 目錄紀錄損壞');
+    const nameLen = b[o + 32];
+    if (33 + nameLen > len) throw new Error('ISO9660 檔名超出目錄紀錄');
+    const raw = b.subarray(o + 33, o + 33 + nameLen);
+    const flags = b[o + 25], isDir = (flags & 2) !== 0;
+    let name;
+    if (raw.length === 1 && (raw[0] === 0 || raw[0] === 1)) name = raw[0] === 0 ? '.' : '..';
+    else if (isJoliet) name = new TextDecoder('utf-16be').decode(raw);
+    else { name = new TextDecoder('ascii').decode(raw); if (!isDir) name = name.replace(/;\d+$/, ''); if (name.endsWith('.')) name = name.slice(0, -1); }
+    return { name, extent: u32(b, o + 2), size: u32(b, o + 10), flags, isDir };
+  };
+  const root = parseRecord(desc, 156);
+  if (!root || !root.isDir) throw new Error('ISO9660 根目錄紀錄缺失');
+  const out = [];
+  const walk = async (rec, rel) => {
+    if (rec.size > 64 * 1024 * 1024) throw new Error('ISO9660 目錄過大：' + (rel || '/'));
+    const data = await read(rec.extent * SECTOR, rec.size);
+    for (let sec = 0; sec < data.length; sec += SECTOR) {
+      let o = sec; const end = Math.min(sec + SECTOR, data.length);
+      while (o < end && data[o]) {
+        const e = parseRecord(data, o); o += data[o];
+        if (!e || e.name === '.' || e.name === '..') continue;
+        if (e.name.includes('/') || e.name.includes('\\')) throw new Error('ISO9660 檔名含路徑分隔符：' + e.name);
+        const child = rel ? rel + '/' + e.name : e.name;
+        if (e.isDir) { await walk(e, child); continue; }
+        if (e.flags & 0x80) throw new Error('ISO9660 multi-extent 檔案尚未支援：' + child);
+        const base = e.extent * SECTOR, fsize = e.size;
+        out.push({ rel: child, size: fsize,
+          readRange: async (off, len) => {
+            const n = Math.max(0, Math.min(len, fsize - off));
+            return n ? read(base + off, n) : new Uint8Array(0);
+          },
+          read: async () => read(base, fsize) });
+      }
+    }
+  };
+  await walk(root, '');
+  return out;
+}
+
+module.exports = { listIso9660Files, INSTALLER_FILES, decodeText, parseIni, parseDataTag, parseCabHeader, planInstall, registryJournalEntries, mergeRegistryJournal, executeInstall };

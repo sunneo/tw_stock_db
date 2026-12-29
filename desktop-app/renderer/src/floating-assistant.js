@@ -163510,15 +163510,15 @@ ${sourceTool.handlerScript}
     async _terminalWineSetup(session, args) {
         const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
         const fail = (s, c) => { session.term.write('\x1b[31mwine setup: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
-        if (!args.length || args[0] === '--help' || args[0] === '-h') { say('用法：wine setup <安裝光碟或資料夾>\n  偵測 SETUP.INS＋DATA.TAG（InstallShield 3 世代），把程式裝進 C:\\Program Files，登錄寫入保存區。\n  裝完用 wine installed 看清單、wine installed <程式名> 執行；wine regedit 看登錄。'); this._terminalSetExit(session, args.length ? 0 : 1); return args.length ? 0 : 1; }
+        if (!args.length || args[0] === '--help' || args[0] === '-h') { say('用法：wine setup <光碟資料夾或 .iso 檔>（例：wine setup SWORDMAN_1.iso）\n  偵測 SETUP.INS＋DATA.TAG（InstallShield 3 世代），自動裝進 C:\\Program Files，不用自己 mkdir，登錄寫入保存區。\n  裝完用 wine installed 看清單、wine installed <程式名> 執行；wine regedit 看登錄。'); this._terminalSetExit(session, args.length ? 0 : 1); return args.length ? 0 : 1; }
         try {
             const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
             const abs = this._terminalResolvePath(session.cwd, args[0]);
             if (abs.startsWith('/mnt/')) await this._hydrateReferencedFapMounts(session, fsStore, abs);
-            const list = await this._wineListTree(session, fsStore, abs);
+            const list = /\.iso$/i.test(abs) ? await this._wineIsoListTree(session, fsStore, abs) : await this._wineListTree(session, fsStore, abs);
             const byLower = new Map(list.map((f) => [f.rel.toLowerCase(), f]));
             const tagF = byLower.get('data.tag'), insF = byLower.get('setup.ins'), cabF = byLower.get('data1.cab');
-            if (!tagF || !insF) return fail(abs + ' 不是 InstallShield 安裝來源（缺 ' + (!tagF ? 'DATA.TAG' : 'SETUP.INS') + '）', 1);
+            if (!tagF || !insF) return fail(abs + ' 不是 InstallShield 安裝來源（缺 ' + (!tagF ? 'DATA.TAG' : 'SETUP.INS') + '）。用法：wine setup <光碟資料夾或 .iso 檔>，例：wine setup SWORDMAN_1.iso；安裝目標自動是 C:\\Program Files，不用自己 mkdir', 1);
             const dec = (b) => { for (const e of ['big5', 'gbk', 'shift_jis', 'utf-8']) { try { return new TextDecoder(e).decode(b); } catch (_) { /* 下一個 */ } } return ''; };
             const tag = {};
             for (const line of dec(await tagF.read()).split(/\r?\n/)) { const m = /^\s*([^=;[]+)=(.*)$/.exec(line); if (m) tag[m[1].trim()] = m[2].trim(); }
@@ -163545,9 +163545,18 @@ ${sourceTool.handlerScript}
             let done = 0, bytes = 0, shown = 0;
             await priv.part('c', async (fs) => {
                 for (const f of files) {
-                    const data = await f.read();
-                    FaPrivFs.F.write(fs, destBase + '/' + f.rel, data);
-                    done++; bytes += data.length;
+                    const dest = destBase + '/' + f.rel;
+                    if (f.readRange) { // ISO 來源：4MB 分段讀寫，不整檔/整映像載入記憶體
+                        FaPrivFs.F.mkdirs(fs, dest.slice(0, dest.lastIndexOf('/')) || '/');
+                        try { fs.unlinkSync(dest); } catch (_) { /* 還沒有 */ }
+                        fs.createFileSync(dest);
+                        for (let at = 0; at < f.size;) { const chunk = await f.readRange(at, Math.min(4194304, f.size - at)); if (!chunk.length) throw new Error(f.rel + '：ISO 讀取中斷於 ' + at + '／' + f.size); fs.writeSync(dest, chunk, at); at += chunk.length; bytes += chunk.length; }
+                    } else {
+                        const data = await f.read();
+                        FaPrivFs.F.write(fs, dest, data);
+                        bytes += data.length;
+                    }
+                    done++;
                     const pct = Math.floor(100 * done / files.length);
                     if (pct >= shown + 20) { shown = pct; say('  安裝中 ' + pct + '%（' + done + '/' + files.length + '）'); }
                 }
@@ -163618,7 +163627,7 @@ ${sourceTool.handlerScript}
                 walk('/drive_c/Program Files', 0);
             });
             if (!args.length) {
-                if (!found.length) say('C:\\Program Files 還沒有裝好的程式（wine setup <安裝光碟或資料夾> 安裝）');
+                if (!found.length) say('C:\\Program Files 還沒有裝好的程式（wine setup <光碟資料夾或 .iso 檔> 安裝）');
                 for (const f of found) say(f.record.app + (f.record.version ? ' ' + f.record.version : '') + '  ' + f.record.targetDir + '  （' + f.record.files + ' 個檔案）');
                 this._terminalSetExit(session, 0); return 0;
             }
@@ -163641,7 +163650,7 @@ ${sourceTool.handlerScript}
     async _terminalWine(session, argsText, guiTimeoutSec, onProc, onOut) {
         const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
         const words = this._terminalTokenizeArgs(argsText);
-        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine setup <安裝光碟或資料夾>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
+        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
         if (/^winecfg(\.exe)?$/i.test(words[0])) return this._terminalWineCfg(session, words.slice(1));
         if (words[0] === 'setup') return this._terminalWineSetup(session, words.slice(1));
         if (/^regedit(\.exe)?$/i.test(words[0])) return this._terminalWineRegedit(session, words.slice(1));
@@ -163770,6 +163779,88 @@ ${sourceTool.handlerScript}
             };
             walk(absDir === '/' ? '' : absDir, '');
         }
+        return out;
+    }
+    // ISO 安裝來源：range read 逐段解析 ISO9660/Joliet（優先 Joliet 長檔名），不整包載入映像。
+    // 回傳與 _wineListTree 同形狀 [{rel,size,read,readRange}]；readRange 供大檔分段複製。
+    async _wineIsoListTree(session, fsStore, abs) {
+        let size = 0, readRange = null;
+        const m = /^\/mnt\/([^/]+)\/(.+)$/.exec(abs);
+        let rec = null;
+        if (m && session.fsRouter && session.fapLabels && session.fapLabels.includes(m[1])) {
+            rec = await this._resolveFapAccessPoint(m[1]);
+            if (rec.handle && rec.handle.rootId) rec = null; // 桌面版走沙盒同步讀取
+        }
+        if (rec) {
+            try { this._terminalFlushLive(session); } catch (_) { /* 沒有 live 掛載 */ }
+            await this._checkFapPermission(rec, 'read');
+            let dir = rec.handle; const parts = m[2].split('/').filter(Boolean);
+            for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+            const file = await (await dir.getFileHandle(parts[parts.length - 1])).getFile();
+            size = file.size;
+            readRange = async (off, len) => new Uint8Array(await file.slice(off, off + len).arrayBuffer());
+        } else {
+            let st = null; try { st = fsStore.statSync(abs); } catch (_) { /* 找不到 */ }
+            if (!st || this._terminalIsDir(fsStore, abs)) throw new Error('找不到 ISO 檔：' + abs + '（用法：wine setup <光碟資料夾或 .iso 檔>）');
+            size = st.size;
+            readRange = async (off, len) => {
+                const buf = new Uint8Array(len); let at = 0;
+                while (at < len) { const got = fsStore.readSync(abs, buf.subarray(at), off + at, off + len); const n = typeof got === 'number' ? got : len - at; if (n <= 0) break; at += n; }
+                return buf.subarray(0, at);
+            };
+        }
+        const SECTOR = 2048;
+        if (size < 17 * SECTOR) throw new Error(abs + ' 不是 ISO9660 映像（太小）');
+        const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+        let pvd = null, joliet = null;
+        for (let sec = 16; sec < 256 && (sec + 1) * SECTOR <= size; sec++) {
+            const d = await readRange(sec * SECTOR, SECTOR);
+            if (d.length < SECTOR || d[1] !== 0x43 || d[2] !== 0x44 || d[3] !== 0x30 || d[4] !== 0x30 || d[5] !== 0x31) break;
+            if (d[0] === 255) break;
+            if (d[0] === 1 && !pvd) pvd = d;
+            if (d[0] === 2 && d[88] === 0x25 && d[89] === 0x2f && (d[90] === 0x40 || d[90] === 0x43 || d[90] === 0x45)) joliet = d;
+            if (pvd && joliet) break;
+        }
+        const desc = joliet || pvd;
+        if (!desc) throw new Error(abs + ' 不是 ISO9660 映像（缺 primary volume descriptor）');
+        const isJoliet = !!joliet;
+        const parseRecord = (b, o) => {
+            const len = b[o]; if (!len) return null;
+            if (len < 34 || o + len > b.length) throw new Error('ISO9660 目錄紀錄損壞');
+            const nameLen = b[o + 32];
+            if (33 + nameLen > len) throw new Error('ISO9660 檔名超出目錄紀錄');
+            const raw = b.subarray(o + 33, o + 33 + nameLen);
+            const flags = b[o + 25], isDir = (flags & 2) !== 0;
+            let name;
+            if (raw.length === 1 && (raw[0] === 0 || raw[0] === 1)) name = raw[0] === 0 ? '.' : '..';
+            else if (isJoliet) name = new TextDecoder('utf-16be').decode(raw);
+            else { name = new TextDecoder('ascii').decode(raw); if (!isDir) name = name.replace(/;\d+$/, ''); if (name.endsWith('.')) name = name.slice(0, -1); }
+            return { name, extent: u32(b, o + 2), size: u32(b, o + 10), flags, isDir };
+        };
+        const root = parseRecord(desc, 156);
+        if (!root || !root.isDir) throw new Error('ISO9660 根目錄紀錄缺失');
+        const out = [], maxEntries = this._wineMaxEntries || 20000;
+        const walk = async (rec2, rel) => {
+            if (rec2.size > 64 * 1024 * 1024) throw new Error('ISO9660 目錄過大：' + (rel || '/'));
+            const data = await readRange(rec2.extent * SECTOR, rec2.size);
+            for (let sec = 0; sec < data.length; sec += SECTOR) {
+                let o = sec; const end = Math.min(sec + SECTOR, data.length);
+                while (o < end && data[o]) {
+                    const e = parseRecord(data, o); o += data[o];
+                    if (!e || e.name === '.' || e.name === '..') continue;
+                    if (e.name.includes('/') || e.name.includes('\\')) throw new Error('ISO9660 檔名含路徑分隔符：' + e.name);
+                    const child = rel ? rel + '/' + e.name : e.name;
+                    if (e.isDir) { await walk(e, child); continue; }
+                    if (e.flags & 0x80) throw new Error('ISO9660 multi-extent 檔案尚未支援：' + child);
+                    if (out.length >= maxEntries) throw this._wineOverLimit('ISO 檔案超過上限 ' + maxEntries + ' 個，停止掃描。');
+                    const base = e.extent * SECTOR, fsize = e.size;
+                    out.push({ rel: child, size: fsize,
+                        readRange: async (off, len) => { const n = Math.max(0, Math.min(len, fsize - off)); return n ? readRange(base + off, n) : new Uint8Array(0); },
+                        read: async () => readRange(base, fsize) });
+                }
+            }
+        };
+        await walk(root, '');
         return out;
     }
     // 整個資料夾讀進 { 相對路徑: Uint8Array }：先把大小全部加總（超限就在讀任何內容之前報錯），再平行讀（預讀）。

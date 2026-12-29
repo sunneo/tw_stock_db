@@ -25,5 +25,32 @@ const IS = require('./installshield.js');
   const rep = await IS.executeInstall(plan, io);
   assert.strictEqual(rep.files, 2); assert.ok(store.has('Program Files/漢堂資訊/天地劫/SWORDMAN.EXE'));
   assert.ok(Buffer.from(journal.keys[0].vals.InstallDir[1], 'base64').toString('utf16le').startsWith('C:\\Program Files\\'));
+
+  // ISO9660 安裝來源：合成映像，range read 不整包載入
+  {
+    const S = 2048, img = Buffer.alloc(32 * S);
+    const both = (b, o, v) => { b.writeUInt32LE(v, o); b.writeUInt32BE(v, o + 4); };
+    const rec = (name, extent, size, flags) => {
+      const nb = Buffer.from(name, 'ascii'), len = 33 + nb.length + (nb.length % 2 === 0 ? 1 : 0);
+      const b = Buffer.alloc(len); b[0] = len; both(b, 2, extent); both(b, 10, size); b[25] = flags; b[32] = nb.length; nb.copy(b, 33); return b;
+    };
+    const pvd = img.subarray(16 * S, 17 * S); pvd[0] = 1; pvd.write('CD001', 1, 'ascii'); pvd[6] = 1;
+    rec('\x00', 18, S, 2).copy(pvd, 156);
+    const term = img.subarray(17 * S, 18 * S); term[0] = 255; term.write('CD001', 1, 'ascii'); term[6] = 1;
+    const tagData = Buffer.from('[TagInfo]\nApplication=Test\n'), insData = Buffer.from('ins'), exeData = Buffer.alloc(5000, 7), datData = Buffer.from('hello-iso');
+    tagData.copy(img, 20 * S); insData.copy(img, 21 * S); exeData.copy(img, 22 * S); datData.copy(img, 26 * S);
+    let o = 18 * S;
+    for (const r of [rec('\x00', 18, S, 2), rec('\x01', 18, S, 2), rec('DATA.TAG;1', 20, tagData.length, 0),
+      rec('SETUP.INS;1', 21, insData.length, 0), rec('GAME.EXE;1', 22, exeData.length, 0), rec('SUB', 19, S, 2)]) { r.copy(img, o); o += r.length; }
+    o = 19 * S;
+    for (const r of [rec('\x00', 19, S, 2), rec('\x01', 18, S, 2), rec('FILE.DAT;1', 26, datData.length, 0)]) { r.copy(img, o); o += r.length; }
+    let maxRead = 0;
+    const list = await IS.listIso9660Files({ size: img.length, read: async (off, len) => { maxRead = Math.max(maxRead, len); return img.subarray(off, off + len); } });
+    assert.deepStrictEqual(list.map((f) => f.rel).sort(), ['DATA.TAG', 'GAME.EXE', 'SETUP.INS', 'SUB/FILE.DAT']);
+    const exe = list.find((f) => f.rel === 'GAME.EXE');
+    assert.strictEqual((await exe.readRange(4990, 100)).length, 10);
+    assert.strictEqual(Buffer.from(await list.find((f) => f.rel === 'SUB/FILE.DAT').read()).toString(), 'hello-iso');
+    assert.ok(maxRead <= S, 'list 只讀目錄 sector，maxRead=' + maxRead);
+  }
   console.log('installshield.test OK');
 })().catch((e) => { console.error(e); process.exit(1); });
