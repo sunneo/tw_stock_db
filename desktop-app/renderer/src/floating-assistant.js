@@ -163502,11 +163502,150 @@ ${sourceTool.handlerScript}
         const r = await this._terminalRunShellText(session, src.slice(cut + 1).trim(), { stdin: p.stdout === null ? new TextDecoder('utf-8').decode(join(parts)) : '\n' });
         const c = r.exit_code || 0; this._terminalSetExit(session, c); return c;
     }
+
+    // wine setup <安裝光碟或資料夾>：InstallShield 3 世代安裝（SETUP.EXE 是 16-bit NE，本產品沒有 16-bit 執行層，
+    // 安裝由引擎依 SETUP.INS＋DATA.TAG＋DATA1.CAB 標頭執行）：檔案裝進 C 槽保存區的 drive_c/Program Files/<公司>/<程式>，
+    // 登錄寫入同一保存區的 registry.json（reg_journal 格式，跨 session 保存）。保存區若是使用者選的資料夾，
+    // 檔案就在 <資料夾>/fa-terminal/c/drive_c/Program Files/... 看得到、可備份刪除。
+    async _terminalWineSetup(session, args) {
+        const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
+        const fail = (s, c) => { session.term.write('\x1b[31mwine setup: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
+        if (!args.length || args[0] === '--help' || args[0] === '-h') { say('用法：wine setup <安裝光碟或資料夾>\n  偵測 SETUP.INS＋DATA.TAG（InstallShield 3 世代），把程式裝進 C:\\Program Files，登錄寫入保存區。\n  裝完用 wine installed 看清單、wine installed <程式名> 執行；wine regedit 看登錄。'); this._terminalSetExit(session, args.length ? 0 : 1); return args.length ? 0 : 1; }
+        try {
+            const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+            const abs = this._terminalResolvePath(session.cwd, args[0]);
+            if (abs.startsWith('/mnt/')) await this._hydrateReferencedFapMounts(session, fsStore, abs);
+            const list = await this._wineListTree(session, fsStore, abs);
+            const byLower = new Map(list.map((f) => [f.rel.toLowerCase(), f]));
+            const tagF = byLower.get('data.tag'), insF = byLower.get('setup.ins'), cabF = byLower.get('data1.cab');
+            if (!tagF || !insF) return fail(abs + ' 不是 InstallShield 安裝來源（缺 ' + (!tagF ? 'DATA.TAG' : 'SETUP.INS') + '）', 1);
+            const dec = (b) => { for (const e of ['big5', 'gbk', 'shift_jis', 'utf-8']) { try { return new TextDecoder(e).decode(b); } catch (_) { /* 下一個 */ } } return ''; };
+            const tag = {};
+            for (const line of dec(await tagF.read()).split(/\r?\n/)) { const m = /^\s*([^=;[]+)=(.*)$/.exec(line); if (m) tag[m[1].trim()] = m[2].trim(); }
+            if (!tag.Application) return fail('DATA.TAG 缺 Application，無法決定安裝目錄', 1);
+            const shortcuts = [];
+            if (cabF) {
+                const b = await cabF.read(), strs = []; let cur = [];
+                const flush = () => { if (cur.length >= 2) strs.push(dec(Uint8Array.from(cur))); cur = []; };
+                for (const c of b) { if (c >= 0x20) cur.push(c); else flush(); } flush();
+                for (let i = 0; i < strs.length; i++) { const m = /^<TARGETDIR>\\(.+\.exe)$/i.exec(strs[i]); if (m) shortcuts.push({ name: strs[i - 1] || m[1], target: m[1] }); }
+            }
+            const skip = new Set(['setup.exe', '_setup.dll', '_isdel.exe', '_inst32i.ex_', 'setup.ins', 'setup.ini', 'setup.lid', 'setup.bmp', 'data.tag', 'layout.bin', 'data1.cab', '_sys1.cab', '_user1.cab', 'lang.dat', 'os.dat']);
+            const files = list.filter((f) => f.rel.includes('/') || !skip.has(f.rel.toLowerCase()));
+            const targetWin = 'C:\\Program Files\\' + [tag.Company, tag.Application].filter(Boolean).join('\\');
+            const destBase = '/drive_c/Program Files/' + [tag.Company, tag.Application].filter(Boolean).join('/');
+            const priv = await this._privOpen();
+            if (!priv || priv.kind === 'memory') return fail('C 槽目前只用記憶體、不能保存，安裝中止（先在檔案系統設定選保存位置）', 1);
+            say('安裝 ' + tag.Application + (tag.Version ? ' ' + tag.Version : '') + ' → ' + targetWin + '（' + files.length + ' 個檔案，保存區：' + priv.describe() + '）');
+            const b64 = (s) => { let bin = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); } return btoa(bin); };
+            const regKeys = [
+                { p: '\\Registry\\Machine\\Software\\' + [tag.Company, tag.Application, tag.Version].filter(Boolean).join('\\'), vals: { InstallDir: [1, b64(targetWin + '\0')], Version: [1, b64((tag.Version || '') + '\0')], Application: [1, b64(tag.Application + '\0')] } },
+                { p: '\\Registry\\Machine\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + tag.Application, vals: { DisplayName: [1, b64(tag.Application + '\0')], DisplayVersion: [1, b64((tag.Version || '') + '\0')], InstallLocation: [1, b64(targetWin + '\0')], Publisher: [1, b64((tag.Company || '') + '\0')] } },
+            ];
+            let done = 0, bytes = 0, shown = 0;
+            await priv.part('c', async (fs) => {
+                for (const f of files) {
+                    const data = await f.read();
+                    FaPrivFs.F.write(fs, destBase + '/' + f.rel, data);
+                    done++; bytes += data.length;
+                    const pct = Math.floor(100 * done / files.length);
+                    if (pct >= shown + 20) { shown = pct; say('  安裝中 ' + pct + '%（' + done + '/' + files.length + '）'); }
+                }
+                const mainExe = (shortcuts[0] && shortcuts[0].target) || (files.find((f) => /\.exe$/i.test(f.rel) && !f.rel.includes('/')) || {}).rel || '';
+                const record = { app: tag.Application, company: tag.Company || '', version: tag.Version || '', targetDir: targetWin, mainExe, shortcuts: shortcuts.map((s) => ({ name: s.name, target: targetWin + '\\' + s.target })), files: done, bytes };
+                FaPrivFs.F.write(fs, destBase + '/install-record.json', new TextEncoder().encode(JSON.stringify(record, null, 1)));
+                for (const s of shortcuts) FaPrivFs.F.write(fs, '/drive_c/users/user/Desktop/' + s.name.replace(/[\\/:*?"<>|]/g, '_') + '.url', new TextEncoder().encode('[InternetShortcut]\r\nURL=file:///' + (targetWin + '\\' + s.target).replace(/\\/g, '/') + '\r\n'));
+                let journal = { v: 1, keys: [] };
+                try { const old = JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, '/registry.json'))); if (old && old.v === 1) journal = old; } catch (_) { /* 還沒有登錄紀錄 */ }
+                for (const e of regKeys) { const i = journal.keys.findIndex((k) => k.p.toLowerCase() === e.p.toLowerCase()); if (i >= 0) journal.keys[i] = { p: e.p, vals: Object.assign({}, journal.keys[i].vals, e.vals) }; else journal.keys.push(e); }
+                FaPrivFs.F.write(fs, '/registry.json', new TextEncoder().encode(JSON.stringify(journal)));
+                const r = fs.flush({ force: true }); if (r.errors && r.errors.length) throw new Error(r.errors[0]);
+            });
+            say('安裝完成：' + done + ' 個檔案、' + Math.round(bytes / 1048576) + ' MB → ' + targetWin);
+            say('登錄：HKLM\\Software\\' + [tag.Company, tag.Application, tag.Version].filter(Boolean).join('\\') + '（wine regedit 可看）');
+            if (shortcuts.length) say('捷徑：' + shortcuts.map((s) => s.name).join('、') + '（桌面 .url）');
+            say('執行：wine installed ' + tag.Application);
+            this._terminalSetExit(session, 0); return 0;
+        } catch (e) { return fail(String((e && e.message) || e), 1); }
+    }
+    // wine regedit [list]：看保存區 registry.json 裡的登錄變更（安裝與程式寫入的都在這，跨 session 保存；
+    // 底層 system.reg/user.reg 來自 Wine 資產 prefix，啟動時先套宿主修補、再套這份 journal）。
+    // wine regedit set HKLM\Software\... <值名> <值>：寫一個字串值進 journal。
+    async _terminalWineRegedit(session, args) {
+        const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
+        const fail = (s, c) => { session.term.write('\x1b[31mwine regedit: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
+        try {
+            const priv = await this._privOpen();
+            if (!priv || priv.kind === 'memory') return fail('C 槽目前只用記憶體，沒有保存的登錄', 1);
+            const unb64 = (s) => { const bin = atob(s); let out = ''; for (let i = 0; i + 1 < bin.length; i += 2) out += String.fromCharCode(bin.charCodeAt(i) | (bin.charCodeAt(i + 1) << 8)); return out.replace(/\0+$/, ''); };
+            const b64 = (s) => { let bin = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); } return btoa(bin); };
+            let code = 0;
+            await priv.part('c', async (fs) => {
+                let journal = { v: 1, keys: [] };
+                try { const old = JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, '/registry.json'))); if (old && old.v === 1) journal = old; } catch (_) { /* 還沒有 */ }
+                if (args[0] === 'set') {
+                    const key = String(args[1] || '').replace(/^HKLM\\/i, ''), name = args[2], value = args.slice(3).join(' ');
+                    if (!key || !name) { code = fail('用法：wine regedit set HKLM\\Software\\... <值名> <值>', 2); return; }
+                    const p = '\\Registry\\Machine\\' + key;
+                    let e = journal.keys.find((k) => k.p.toLowerCase() === p.toLowerCase());
+                    if (!e) { e = { p, vals: {} }; journal.keys.push(e); }
+                    e.vals[name] = [1, b64(value + '\0')]; delete e.gone;
+                    FaPrivFs.F.write(fs, '/registry.json', new TextEncoder().encode(JSON.stringify(journal)));
+                    const r = fs.flush({ force: true }); if (r.errors && r.errors.length) throw new Error(r.errors[0]);
+                    say('已寫入 HKLM\\' + key + '  ' + name + ' = ' + value); return;
+                }
+                say('登錄保存區：' + priv.describe() + ' 的 registry.json（' + journal.keys.length + ' 個機碼）');
+                say('底層 system.reg/user.reg 來自 Wine 資產，啟動時套宿主修補後再套這份 journal。');
+                for (const k of journal.keys) {
+                    say(k.p.replace(/^\\Registry\\Machine\\/i, 'HKLM\\').replace(/^\\Registry\\User\\/i, 'HKCU\\') + (k.gone ? '（已刪除）' : ''));
+                    for (const [n, v] of Object.entries(k.vals || {})) say('  ' + n + ' = ' + (v === null ? '（已刪除）' : v[0] === 1 ? unb64(v[1]) : '(type ' + v[0] + ')'));
+                }
+                if (!journal.keys.length) say('（還沒有任何保存的登錄變更）');
+            });
+            this._terminalSetExit(session, code); return code;
+        } catch (e) { return fail(String((e && e.message) || e), 1); }
+    }
+    // wine installed：列出 C:\Program Files 裝好的程式；wine installed <程式名> [exe]：從安裝目錄執行（光碟照舊用 WINE_CDROM_ISO 掛 D:）
+    async _terminalWineInstalled(session, args, guiTimeoutSec) {
+        const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
+        const fail = (s, c) => { session.term.write('\x1b[31mwine installed: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
+        try {
+            const priv = await this._privOpen();
+            if (!priv || priv.kind === 'memory') return fail('C 槽目前只用記憶體，沒有安裝紀錄', 1);
+            const found = [];
+            await priv.part('c', async (fs) => {
+                const walk = (dir, depth) => { let names = []; try { names = fs.readdirSync(dir); } catch (_) { return; } for (const n of names) { if (n === '.' || n === '..') continue; const p = dir + '/' + n; let st = null; try { st = fs.statSync(p); } catch (_) { continue; } if ((st.mode & 0o170000) === 0o040000) { if (depth < 3) walk(p, depth + 1); } else if (n === 'install-record.json') { try { found.push({ dir, record: JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, p))) }); } catch (_) { /* 壞紀錄略過 */ } } } };
+                walk('/drive_c/Program Files', 0);
+            });
+            if (!args.length) {
+                if (!found.length) say('C:\\Program Files 還沒有裝好的程式（wine setup <安裝光碟或資料夾> 安裝）');
+                for (const f of found) say(f.record.app + (f.record.version ? ' ' + f.record.version : '') + '  ' + f.record.targetDir + '  （' + f.record.files + ' 個檔案）');
+                this._terminalSetExit(session, 0); return 0;
+            }
+            const hit = found.find((f) => f.record.app === args[0]) || found.find((f) => f.record.app.toLowerCase().includes(String(args[0]).toLowerCase()));
+            if (!hit) return fail('找不到已安裝的「' + args[0] + '」（wine installed 看清單）', 1);
+            const exeRel = args[1] || hit.record.mainExe;
+            if (!exeRel) return fail(hit.record.app + ' 的安裝紀錄沒有主程式，請指定 exe', 1);
+            let exeBytes = null; const extraDlls = {};
+            await priv.part('c', async (fs) => {
+                exeBytes = FaPrivFs.F.read(fs, hit.dir + '/' + exeRel);
+                for (const n of fs.readdirSync(hit.dir)) if (/\.dll$/i.test(n)) { const b = FaPrivFs.F.read(fs, hit.dir + '/' + n); if (b.length) extraDlls[n.toLowerCase()] = b; }
+            });
+            const guestDir = '/wineprefix' + hit.dir;
+            say('從安裝目錄執行 ' + hit.record.targetDir + '\\' + exeRel);
+            const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+            await this._terminalRunPe(session, fsStore, exeRel, exeBytes, '', guiTimeoutSec, null, undefined, undefined, { installed: true, exeDir: guestDir, cwd: guestDir, extraDlls });
+            return typeof session._elfExit === 'number' ? session._elfExit : 0;
+        } catch (e) { return fail(String((e && e.message) || e), 1); }
+    }
     async _terminalWine(session, argsText, guiTimeoutSec, onProc, onOut) {
         const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
         const words = this._terminalTokenizeArgs(argsText);
-        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
+        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine setup <安裝光碟或資料夾>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
         if (/^winecfg(\.exe)?$/i.test(words[0])) return this._terminalWineCfg(session, words.slice(1));
+        if (words[0] === 'setup') return this._terminalWineSetup(session, words.slice(1));
+        if (/^regedit(\.exe)?$/i.test(words[0])) return this._terminalWineRegedit(session, words.slice(1));
+        if (words[0] === 'installed') return this._terminalWineInstalled(session, words.slice(1), guiTimeoutSec);
         if (words[0] === '--version') { session.term.write('wine-10.0（wasm 移植版）\r\n'); this._terminalSetExit(session, 0); return 0; }
         // wine --assets [--clear]：看資產來源與快取狀況（遠端 manifest 的檔數、版本標記、有沒有視窗程式用的 dll）；--clear 清掉本機快取，下次執行重新下載
         if (words[0] === '--assets') {
@@ -163854,7 +163993,7 @@ ${sourceTool.handlerScript}
             summary() { return { everBusy, episodes, firstReadyMs: firstReadyMs === null ? null : Math.round(firstReadyMs), busyTotalMs: Math.round(busyTotalMs + (phase === 'busy' ? now() - busySince : 0)), peakQueue, samples: entries.length, progBytes, scanBytes: num(last.scanBytes), wasmBytes: num(last.wasmBytes), overRatio: Math.round(overRatio() * 1000) / 1000, peakOverRatio: Math.round(peakOverRatio * 1000) / 1000, compiled: num(last.compiled), liveBlocks: num(last.liveBlocks), flushes: num(last.flushes), evicted: num(last.evicted), tcHits: num(last.tcHits), tcMiss: num(last.tcMiss), tcEntries: num(last.tcEntries), tcBytes: num(last.tcBytes), preDone: preEffOf(last), preTotal: num(last.preTotal), preSkipped: Math.max(0, preEffOf(last) - num(last.preDone)) }; },
         };
     }
-    async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec, exeAbs, onProc, onOut) {
+    async _terminalRunPe(session, fsStore, filename, bytes, argsText, guiTimeoutSec, exeAbs, onProc, onOut, opts) {
         fsStore = fsStore || await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
         const w = (t, red) => session.term.write((red ? '\x1b[31m' : '') + String(t).replace(/\r?\n/g, '\r\n') + (red ? '\x1b[0m' : ''));
         const done = (code) => { session._elfExit = code; session.lastExitCode = code; this._terminalSetExit(session, code); };
@@ -163877,7 +164016,7 @@ ${sourceTool.handlerScript}
         // （單檔 8 MB、合計 32 MB 內）；程式新增或改過的檔案在結束時寫回終端機。Windows 路徑 Z:\work\x 對到終端機的 /work/x。
         try { await this._hydrateReferencedFapMounts(session, fsStore, filename); } catch (_) { /* 掛載讀不到就只用已有的檔案 */ }
         // 程式資料夾裡的 .dll（例如接龍的 cards.dll）：檔案橋接的檔案不能被映射成模組，所以直接交給執行器放進 DLL 覆蓋層
-        const extraDlls = {};
+        const extraDlls = Object.assign({}, opts && opts.extraDlls);
         if (exeAbs) { try { const dir = exeAbs.slice(0, exeAbs.lastIndexOf('/')) || '/'; for (const n of fsStore.readdirSync(dir)) if (/\.dll$/i.test(n)) { const b = this._terminalSandboxFileBytes(fsStore, dir + '/' + n); if (b.length) extraDlls[n.toLowerCase()] = b; } } catch (_) { /* 讀不到就不補 */ } }
         let files, cdromMsg, exePath, wrote = false, appMount = null;
         const mountPorts = new Map();   // label → MountPort（直接掛載；同一次執行共用）
@@ -163910,7 +164049,8 @@ ${sourceTool.handlerScript}
                 try {
                     const exeDir = exeAbs ? (exeAbs.slice(0, exeAbs.lastIndexOf('/')) || '/') : session.cwd;
                     // 只有專屬的程式資料夾才整棵載入：根目錄、/work、/mnt 本身太大太雜，照舊
-                    if (appMount) say('程式資料夾 ' + exeDir + '：直接掛載' + (appMount.writable ? '' : '（唯讀；寫入的檔案會另存到 /work/wine-unsaved）'));
+                    if (opts && opts.installed) say('安裝目錄 ' + (opts.exeDir || '') + '：直接用 C 槽保存區的檔案');
+                    else if (appMount) say('程式資料夾 ' + exeDir + '：直接掛載' + (appMount.writable ? '' : '（唯讀；寫入的檔案會另存到 /work/wine-unsaved）'));
                     else if (!['/', '/work', '/mnt', '/tmp'].includes(exeDir)) {
                         let shown = 0;
                         try {
@@ -164349,7 +164489,7 @@ ${sourceTool.handlerScript}
                     else if (m.type === 'con_end') { const hw = m.hwnd; guiChain = guiChain.then(() => { const g = guiWins.get(hw); if (g) g.ended = true; }); }   // 程式結束：主控台視窗留著給人看
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
-                const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: session.cwd, screen: isGui ? [1024, 768] : undefined, live };
+                const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: (opts && opts.cwd) || session.cwd, exeDir: opts && opts.exeDir, screen: isGui ? [1024, 768] : undefined, live };
                 if (live) { const l = String((typeof navigator !== 'undefined' && navigator.language) || '').toLowerCase(); run.console = { window: conWin, cp: /^zh-(cn|sg|hans)/.test(l) ? 936 : /^zh/.test(l) ? 950 : /^ja/.test(l) ? 932 : /^ko/.test(l) ? 949 : 437 }; }
                 // x86→wasm 翻譯器：預設開（沒有它整個程式用直譯執行，慢數十倍）；終端機 export WINE_JIT=0 關閉
                 run.jit = String((session.userExportedEnv && session.userExportedEnv.get('WINE_JIT')) ?? '').trim() !== '0';

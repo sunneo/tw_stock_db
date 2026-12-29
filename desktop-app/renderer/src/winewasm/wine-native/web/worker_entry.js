@@ -425,6 +425,9 @@ async function runConsole(msg, post) {
     cSaved.ov.provider = new MountProvider(store, '/drive_c'); overlays.push(cSaved.ov);   // system32 的覆蓋層排在前面，仍然優先
   }
   globalThis.__wineRegJournal = cSaved ? cSaved.reg : null;
+  // 安裝引擎寫入的登錄 journal（msg.registryJournal）：與 cDrive 保存的變更合併套用。
+  // 宿主終端機 wine setup 把 registry.json 放在 prefix 保存區；sampler 以檔案帶入同一份。
+  const installReg = msg.registryJournal ? new RegJournal(require('../request_codes.json'), msg.registryJournal) : null;
   fs.writeFileSync('/tmp/unix_min.wasm', A.unixWasm);
   fs.writeFileSync('/tmp/wsrv.wasm', A.wsrv);
   for (const [k, v] of Object.entries(A.prefix)) {
@@ -462,6 +465,7 @@ async function runConsole(msg, post) {
         '\n[Software\\\\Wine] 1796898812\n#time=1dd8891e7a17f1c\n"Version"="' + ver + '"\n', 'utf8');
     }
     if (cSaved && /\.reg$/.test(k)) bytes = Buffer.from(cSaved.reg.apply(k, Buffer.from(bytes).toString('utf8')), 'utf8');   // 保存的變更最後套用；上面的修補不會進到紀錄
+    if (installReg && /\.reg$/.test(k)) bytes = Buffer.from(installReg.apply(k, Buffer.from(bytes).toString('utf8')), 'utf8');
     fs.writeFileSync('/tmp/wineprefix/' + k, bytes);
   }
   // Wine 的除錯輸出預設全關（原生 wine 預設會印 fixme:；網頁終端機不顯示這些；msg.env.WINEDEBUG 可覆蓋，例如 'fixme+all'）
@@ -480,7 +484,9 @@ async function runConsole(msg, post) {
   // 目前資料夾在程式資料夾裡：跟著換到覆蓋層的對應位置（遊戲用相對路徑讀資料）
   let cwd0 = msg.cwd || '/home/user';
   if (appDir !== null && (cwd0 === appDir || cwd0.startsWith(appDir + '/'))) cwd0 = '/.wine-exe' + cwd0.slice(appDir.length);
-  fs.mkdirSync('/tmp' + cwd0, { recursive: true });
+  // 已安裝程式：cwd/exeDir 在 C 槽保存區（/wineprefix/drive_c/Program Files/...），直接用該目錄，不建 /tmp 鏡像
+  const installedDir = typeof msg.exeDir === 'string' && msg.exeDir.startsWith('/wineprefix/drive_c/') ? msg.exeDir : null;
+  if (!installedDir) fs.mkdirSync('/tmp' + cwd0, { recursive: true });
   const ntdll = Buffer.from(A.dlls['ntdll.dll']);
   // §2.347 overlay 跨 session 持久化（預設關，零行為差）：msg.overlayImport（宿主存的 bundle）
   // 還原進 COW 目錄＋whiteouts，存檔/角色檔跨 session 存活；結束時 msg.overlayPersist 則
@@ -639,7 +645,7 @@ async function runConsole(msg, post) {
   }
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
-    init: true, real: true, overlays, exeName, exeDir: '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
+    init: true, real: true, overlays, exeName, exeDir: installedDir || '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
     jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, batchCompile: msg.batchCompile !== undefined ? msg.batchCompile : !!(msg.env && String(msg.env.WINE_BATCH_COMPILE).trim() === '1'), jitCompileBudgetMs: (msg.env && msg.env.WINE_COMPILE_BUDGET_MS !== undefined && isFinite(+msg.env.WINE_COMPILE_BUDGET_MS)) ? +msg.env.WINE_COMPILE_BUDGET_MS : undefined, jitCompileBudgetWindowMs: (msg.env && msg.env.WINE_COMPILE_BUDGET_WINDOW_MS !== undefined && isFinite(+msg.env.WINE_COMPILE_BUDGET_WINDOW_MS)) ? +msg.env.WINE_COMPILE_BUDGET_WINDOW_MS : undefined,   // v880 export WINE_COMPILE_BUDGET_MS=2/0 調同步編譯預算（預設 6ms/33ms 不變，A/B） translationCache: tcache || undefined,   // v879 batchCompile: export WINE_BATCH_COMPILE=1 湊批合併 Module（預設關，A/B）   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     console: con, live: msg.live ? withConsole(withTick(makeLive(msg.inputSab), syncers, tickAll), con && conOf) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
