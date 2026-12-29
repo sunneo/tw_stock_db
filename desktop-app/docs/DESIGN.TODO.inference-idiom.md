@@ -621,3 +621,21 @@ t4/mask 0x55 strict/poll 100/fa on/prio -1），fallback
 `base-IQ4_XS`（models/Qwen_Qwen3-0.6B-IQ4_XS.gguf）存在，
 counters kernelSelections=1、fallbacks=0。load1 ≤8 時直接跑
 `run_profile_kernel_e2e.py 8` 分段至 24 列，無需再驗選型路徑。
+
+### 里程碑 4 續（09:49 輪）：load 仍高，driver 時間護欄 + 彙總器就緒
+
+insydesp1 load1 本輪實測 20.2 → 17.7，仍 >8，依紀律未跑量測，
+`results/profile_kernel_e2e.jsonl` 仍 0 列。本輪程式工作：
+(1) driver 加 40 秒時間預算護欄——60 秒 exec cap 內主動停、已寫列
+保留、重跑續接，避免 chunk 被 cap 切在 llama-cli 中途；median 改
+statistics.median（偶數列取中間兩值平均）。
+(2) 新增獨立彙總器 `summarize_profile_kernel_e2e.py`（量測工作區）：
+不跑推論即可彙總兩臂 classify/buildlog 分數、median 秒/token、
+load1 範圍與錯題，24/24 齊回 exit 0、未齊 exit 2；VM 合成 24 列
+測試通過（11/12、median 正確），insydesp1 對現況回報 0/24
+INCOMPLETE 正確。driver dry 模式遠端重跑通過（merged_v2-IQ4_XS
+sha256 ff78afe7… kernelVerified=true、counters kernelSelections=1、
+fallbacks=0）。
+
+下一步不變：load1 ≤8 的輪次跑 `run_profile_kernel_e2e.py 8`
+分段至 24 列，`summarize_profile_kernel_e2e.py` 彙總後進里程碑 5。
