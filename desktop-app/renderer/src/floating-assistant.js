@@ -163693,6 +163693,12 @@ ${sourceTool.handlerScript}
         const list = () => Object.entries(DEFS).map(([k, d]) => k + '  ' + (d.get(cfg()) ? 'on ' : 'off') + '  ' + d.label).join('\n');
         const [name, v] = args;
         if (name === '--help' || name === '-h') return done('用法：winecfg                 開設定視窗\n      winecfg list            列出目前的設定\n      winecfg fps on|off      標題列顯示每秒張數\n      winecfg gpu on|off      Direct3D 用顯示卡畫', 0);
+        if (name === 'jit') {
+            const profs = ['compat', 'balanced', 'performance'];
+            if (!profs.includes(v || '')) return done('winecfg jit compat|balanced|performance\n  compat      tiered,regpromo,lazyflags (default)\n  balanced    +superblock,pgo,heuristic\n  performance +blocklto\n  now: ' + (cfg().wineJitProfile || 'compat'), v ? 2 : 0);
+            this.advancedSettings.terminal = Object.assign({}, cfg(), { wineJitProfile: v }); this._saveAdvancedSettings();
+            return done('JIT profile: ' + v + ' (next program start)', 0);
+        }
         if (name === 'list') return done(list(), 0);
         if (name !== undefined) {
             const d = Object.prototype.hasOwnProperty.call(DEFS, name) ? DEFS[name] : null;
@@ -164947,6 +164953,12 @@ ${sourceTool.handlerScript}
                 if (live) { const l = String((typeof navigator !== 'undefined' && navigator.language) || '').toLowerCase(); run.console = { window: conWin, cp: /^zh-(cn|sg|hans)/.test(l) ? 936 : /^zh/.test(l) ? 950 : /^ja/.test(l) ? 932 : /^ko/.test(l) ? 949 : 437 }; }
                 // x86→wasm 翻譯器：預設開（沒有它整個程式用直譯執行，慢數十倍）；終端機 export WINE_JIT=0 關閉
                 run.jit = String((session.userExportedEnv && session.userExportedEnv.get('WINE_JIT')) ?? '').trim() !== '0';
+                // JIT profile: winecfg jit compat|balanced|performance (terminal.wineJitProfile);
+                // export WINE_JIT_ENABLE=<concepts> overrides for A/B. compat = current default.
+                { const profs = { compat: 'tiered,regpromo,lazyflags', balanced: 'tiered,regpromo,lazyflags,superblock,pgo,heuristic', performance: 'tiered,regpromo,lazyflags,superblock,pgo,heuristic,blocklto' };
+                  const envJit = String((session.userExportedEnv && session.userExportedEnv.get('WINE_JIT_ENABLE')) ?? '').trim();
+                  const prof = String(term.wineJitProfile || 'compat');
+                  run.jitEnable = envJit || profs[prof] || profs.compat; }
                 // 終端機 export 的執行器設定：協作執行緒開關（預設開，=0 關）、自訂 Indeo 解碼器網址
                 for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
                 // Direct3D 由顯示卡畫並直接呈現（設定 terminal.wineRasterGl；終端機 WINE_RASTER_GL=0／lazy 單次覆蓋）；工作執行緒沒有 WebGL2 時自動用軟體
