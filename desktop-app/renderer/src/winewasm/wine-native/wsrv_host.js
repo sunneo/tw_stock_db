@@ -227,7 +227,7 @@ class Wsrv {
 
   // ---- 傳輸墊片：處理一個請求 ----
   // 推進伺服端時間、執行到期的計時器；之後把共享記憶體（佇列的 wake_bits 等）同步給客體。回傳距下一個計時器的毫秒數（-1＝沒有）。
-  poll() { const ms = this.exp.wsrv_poll(); sharedSync(this); return ms; }
+  poll() { if (this._polling) return 0; this._polling = true; try { const ms = this.exp.wsrv_poll(); sharedSync(this); return ms; } finally { this._polling = false; } } // 重入 guard：coop hook 在伺服端請求處理中再 poll 會重入 wsrv stack（set_current_time 崩潰嫌疑）
 
   // ---- 輸入注入（腳本事件；§2.23）----
   // setInput(events)：事件 {t:'move',x,y} | {t:'ldown'|'lup'|'rdown'|'rup'} | {t:'key',vk,up}；依序送入 send_hardware_message（請求碼 120）。
@@ -1467,7 +1467,7 @@ function LIBC(w) {
     return t;
   };
   L.__localtime64 = (tP) => fillTm(tP, true);
-  L.__time64 = (tP) => { const t = BigInt(Math.floor(Date.now() / 1000)); if (tP) w.dv().setBigInt64(tP, t, true); return t; };
+  L.__time64 = (tP) => { const t = BigInt(Math.floor(Date.now() / 1000)); if (tP && timePtrOk(tP, 8)) w.dv().setBigInt64(tP, t, true); return t; };
   L.getpid = () => 1000;   // 宿主固定的行程號
   L.getuid = () => UID;
   L.getgid = () => UID;
@@ -1558,10 +1558,20 @@ function LIBC(w) {
   L.__assert_fail = (a, f, l) => { throw new Error('assert: ' + w.cstr(a) + ' (' + w.cstr(f) + ':' + l + ')'); };
 
   // 時間
+  // 指標邊界 guard：伺服端傳入越界指標時回 EFAULT 並記錄一次，不讓 RangeError 殺掉整個程式
+  // （天地劫 Bink 後 __gettimeofday64 setBigInt64 越界崩潰）。dv() 每次重建，非舊 view 問題。
+  const timePtrOk = (p, n) => {
+    const len = w.mem && w.mem.buffer ? w.mem.buffer.byteLength : 0;
+    if (Number.isInteger(p) && p >= 0 && p + n <= len) return true;
+    if (!w._timePtrWarned) { w._timePtrWarned = true; console.log('[wine] time ptr out of bounds p=' + p + ' need=' + n + ' memBytes=' + len); }
+    if (w.errnoPtr) { try { w.wr32(w.errnoPtr, EFAULT); } catch (_) {} }
+    return false;
+  };
   // __clock_getres64：Linux 的 CLOCK_REALTIME／MONOTONIC 等解析度為 1 ns（struct timespec64：tv_sec i64、tv_nsec i32 並填補）
-  L.__clock_getres64 = (clk, tsP) => { if (tsP) { w.dv().setBigInt64(tsP, 0n, true); w.dv().setInt32(tsP + 8, 1, true); w.dv().setInt32(tsP + 12, 0, true); } return 0; };
+  L.__clock_getres64 = (clk, tsP) => { if (tsP && !timePtrOk(tsP, 16)) return -1; if (tsP) { w.dv().setBigInt64(tsP, 0n, true); w.dv().setInt32(tsP + 8, 1, true); w.dv().setInt32(tsP + 12, 0, true); } return 0; };
   let realOffset = null;
   L.__clock_gettime64 = (clk, tsP) => {
+    if (!timePtrOk(tsP, 16)) return -1;
     // CLOCK_REALTIME（0）與 REALTIME_COARSE（5）是 1970 年起的實際時間；以前一律給單調時鐘，程式看到的日期是 1970/1/1 加上執行時間（遊戲存檔日期就錯了）
     let ns = process.hrtime.bigint();
     if (clk === 0 || clk === 5) { if (realOffset === null) realOffset = BigInt(Date.now()) * 1000000n - ns; ns += realOffset; }
@@ -1570,6 +1580,7 @@ function LIBC(w) {
     return 0;
   };
   L.__gettimeofday64 = (tvP) => {
+    if (!timePtrOk(tvP, 16)) return -1;
     const ms = Date.now();
     w.dv().setBigInt64(tvP, BigInt(Math.floor(ms / 1000)), true);
     w.dv().setBigInt64(tvP + 8, BigInt((ms % 1000) * 1000), true);

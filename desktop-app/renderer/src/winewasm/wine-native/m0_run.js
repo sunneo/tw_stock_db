@@ -1168,7 +1168,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             const r = cpu.runSlice(th.eip, th.sliceInstr || +(process.env.WINE_COOP_SLICE_INSTR || 300000)); th.slices++;
             // 牆鐘預算自適應：300k 指令在慢迴圈可阻塞主執行緒十幾 ms（音樂拖慢幀的主因之一）。
             // 依實測 slice 牆鐘調整下次指令預算，目標 WINE_COOP_SLICE_MS（預設 6ms，0=關閉自適應回舊行為）。
-            { const targetMs = process.env.WINE_COOP_SLICE_MS === undefined ? 6 : +process.env.WINE_COOP_SLICE_MS;
+            { let targetMs = process.env.WINE_COOP_SLICE_MS === undefined ? 6 : +process.env.WINE_COOP_SLICE_MS;
+              // 公平上限：主緒忙時（非 force hook）單片最多 3ms，否則音樂緒空轉可吃掉大半牆鐘（天地劫有音樂 7fps log：音樂緒 736ms/s、PCM 只剩約半速）
+              const capMs = globalThis.__wineCoopSliceCapMs; if (capMs > 0 && targetMs > capMs) targetMs = capMs;
               if (targetMs > 0 && r.reason === 'budget') { const dt = Math.max(1, Date.now() - sliceT0);
                 const cur = th.sliceInstr || +(process.env.WINE_COOP_SLICE_INSTR || 300000);
                 th.sliceInstr = Math.max(20000, Math.min(300000, Math.round(cur * targetMs / dt))); } } // §2.234 slice 指令預算可調（預設 300k 不變）；§2.279 slices++ 原在註解內永不執行
@@ -1228,12 +1230,19 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           // 改為牆鐘預算內逐緒各跑一片（force=主緒等待中 16ms、非 force 8ms，WINE_COOP_HOOK_MS 可調，0=舊行為一片）。
           const coopOnce = globalThis.__wineCoopHook;
           globalThis.__wineCoopHook = (force, mainInstr) => {
-            if (!coopOnce(force, mainInstr)) return false;
-            const budget = process.env.WINE_COOP_HOOK_MS === undefined ? (force ? 16 : 8) : +process.env.WINE_COOP_HOOK_MS;
-            const t0 = Date.now();
-            for (let i = 1; i < Math.max(1, coopThreads.length) && Date.now() - t0 < budget; i++)
-              if (!coopOnce(true, 0, true)) break;
-            return true;
+            // 公平預算：非 force（主緒忙繪圖）一次 hook 總共最多 3ms、到期節流 10ms → coop 牆鐘占比上限約 23%；
+            // 舊值 8ms/10ms 可達約 80%，音樂緒空轉餓死主緒（7fps）。force（主緒等待）維持 16ms 用閒置時間。
+            // WINE_COOP_HOOK_MS 明確設定時照使用者值（同時作為單片上限）。
+            const envBudget = process.env.WINE_COOP_HOOK_MS === undefined ? null : +process.env.WINE_COOP_HOOK_MS;
+            const budget = envBudget === null ? (force ? 16 : 3) : envBudget;
+            globalThis.__wineCoopSliceCapMs = envBudget === null ? (force ? 6 : 3) : envBudget;
+            try {
+              if (!coopOnce(force, mainInstr)) return false;
+              const t0 = Date.now();
+              for (let i = 1; i < Math.max(1, coopThreads.length) && Date.now() - t0 < budget; i++)
+                if (!coopOnce(true, 0, true)) break;
+              return true;
+            } finally { globalThis.__wineCoopSliceCapMs = 0; }
           }; }
         if (process.env.WINE_COOP_DEBUG) console.log('COOP scheduler installed');
       }
