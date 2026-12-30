@@ -752,8 +752,9 @@ async function runConsole(msg, post) {
   // 覆蓋層裡被寫過的檔案（COW 副本在 /tmp/.wine-exe/…）送回程式資料夾；內容沒變的不送
   for (const s of syncers) { try { s.poll(); } catch (e) { post({ type: 'stderr', text: '[wine] 寫回失敗：' + String((e && e.message) || e) + '\n' }); } }
   reportMounts(mounts, syncers, post, msg);
-  if (!sawWindow && !lacking.length && msg.exe[new DataView(msg.exe.buffer, msg.exe.byteOffset).getUint32(0x3c, true) + 24 + 68] === 2) {   // 視窗程式卻沒開過視窗
-    const l = dllWatch.list(); if (l.length) post({ type: 'stderr', text: '[wine] 程式沒有開出視窗就結束了（結束碼 ' + r.exitCode + '）。它找過但沒有的 DLL：' + l.join('、') + '\n' });
+  if (!sawWindow && !lacking.length) {   // 沒開過視窗就結束：把結束碼與找過的 DLL 都說出來，不要安靜失敗
+    const l = dllWatch.list();
+    post({ type: 'stderr', text: '[wine] 程式沒有開出視窗就結束了（結束碼 ' + r.exitCode + '）' + (l.length ? '。它找過但沒有的 DLL：' + l.join('、') : '。沒有缺 DLL，可能是程式自己檢查後退出（光碟／登錄檔／設定）') + '\n' });
   }
   if (appDir !== null && !appMount) for (const [k, data] of Object.entries(fs.__files('/tmp/.wine-exe/'))) {
     const rel = k.slice('/tmp/.wine-exe/'.length), was = appTree[rel];
