@@ -160128,6 +160128,16 @@ ${sourceTool.handlerScript}
             }
             return { exitCode: 0, stdout: '', stderr: '' };
         }
+        if (rawCmdName === 'unset') {   // export 有記進 userExportedEnv，unset 也要清掉，否則之後每次呼叫又被補回來
+            for (const w of node.argvWords.slice(1)) {
+                const name = this._terminalExpandWord(w, env).text;
+                if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+                    delete env[name];
+                    if (session.userExportedEnv) session.userExportedEnv.delete(name);
+                }
+            }
+            return { exitCode: 0, stdout: '', stderr: '' };
+        }
         if (this._terminalIsVirtualCommandWord(rawCmdName)) {
             // 2026-09-30：curl/wget/sleep/httping後面接了重導向（> >> < 2>&1 …）：這裡的async虛擬指令不認得重導向，
             // 會把「>」「檔名」當成一般參數。整個指令改交給shell，curl/wget在裡面是sync host builtin，重導向由shell處理。
