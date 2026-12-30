@@ -163690,9 +163690,9 @@ ${sourceTool.handlerScript}
         const cfg = () => (this.advancedSettings && this.advancedSettings.terminal) || {};
         const set = (d, on) => { this.advancedSettings.terminal = Object.assign({}, cfg(), { [d.key]: d.val(on) }); this._saveAdvancedSettings(); };
         const done = (text, code) => { session.term.write(text.replace(/\n/g, '\r\n') + '\r\n'); this._terminalSetExit(session, code); return code; };
-        const list = () => Object.entries(DEFS).map(([k, d]) => k + '  ' + (d.get(cfg()) ? 'on ' : 'off') + '  ' + d.label).join('\n');
+        const list = () => Object.entries(DEFS).map(([k, d]) => k + '  ' + (d.get(cfg()) ? 'on ' : 'off') + '  ' + d.label).join('\n') + '\njit  ' + (cfg().wineJitProfile || 'compat') + '  JIT 優化檔位（compat/balanced/performance，下次啟動程式生效）';
         const [name, v] = args;
-        if (name === '--help' || name === '-h') return done('用法：winecfg                 開設定視窗\n      winecfg list            列出目前的設定\n      winecfg fps on|off      標題列顯示每秒張數\n      winecfg gpu on|off      Direct3D 用顯示卡畫', 0);
+        if (name === '--help' || name === '-h') return done('用法：winecfg                 開設定視窗\n      winecfg list            列出目前的設定\n      winecfg fps on|off      標題列顯示每秒張數\n      winecfg gpu on|off      Direct3D 用顯示卡畫\n      winecfg jit compat|balanced|performance  JIT 優化檔位', 0);
         if (name === 'jit') {
             const profs = ['compat', 'balanced', 'performance'];
             if (!profs.includes(v || '')) return done('winecfg jit compat|balanced|performance\n  compat      tiered,regpromo,lazyflags (default)\n  balanced    +superblock,pgo,heuristic\n  performance +blocklto\n  now: ' + (cfg().wineJitProfile || 'compat'), v ? 2 : 0);
@@ -163717,6 +163717,18 @@ ${sourceTool.handlerScript}
             const row = el('label', 'display:flex;gap:10px;padding:12px 14px;cursor:pointer;align-items:flex-start;'), c = el('input', 'margin:3px 0 0;width:16px;height:16px;flex:none;'), t = el('span');
             c.type = 'checkbox'; c.checked = d.get(cfg()); c.onchange = () => set(d, c.checked);
             t.append(el('div', '', d.label), el('div', 'font-size:12px;color:#57606a;margin-top:2px;', d.note)); row.append(c, t); box.append(row);
+        }
+        {   // JIT 優化檔位（compat/balanced/performance；與 winecfg jit 指令同一設定）
+            const wrap = el('div', 'padding:12px 14px;border-top:1px solid rgba(0,0,0,.08);');
+            wrap.append(el('div', '', 'JIT 優化檔位'), el('div', 'font-size:12px;color:#57606a;margin:2px 0 8px;', '下次啟動程式生效；balanced/performance 開更多進階優化，遇到問題切回 compat'));
+            const opts = [['compat', 'compat 相容（預設）', 'tiered、regpromo、lazyflags'], ['balanced', 'balanced 平衡', '+ superblock、pgo、heuristic'], ['performance', 'performance 效能優先', '+ blocklto（七個全開）']];
+            for (const [v, label, note] of opts) {
+                const row = el('label', 'display:flex;gap:10px;padding:6px 0;cursor:pointer;align-items:flex-start;'), r = el('input', 'margin:3px 0 0;width:16px;height:16px;flex:none;'), t = el('span');
+                r.type = 'radio'; r.name = 'fa-winecfg-jit'; r.value = v; r.checked = (cfg().wineJitProfile || 'compat') === v;
+                r.onchange = () => { if (r.checked) { this.advancedSettings.terminal = Object.assign({}, cfg(), { wineJitProfile: v }); this._saveAdvancedSettings(); } };
+                t.append(el('div', '', label), el('div', 'font-size:12px;color:#57606a;margin-top:2px;', note)); row.append(r, t); wrap.append(row);
+            }
+            box.append(wrap);
         }
         document.body.append(box); if (typeof FaWin !== 'undefined' && FaWin.nextTermZ) box.style.zIndex = FaWin.nextTermZ(box) || 2147482950; else box.style.zIndex = 2147482950;
         document.addEventListener('keydown', esc, true); const f = box.querySelector('input'); if (f) f.focus();
