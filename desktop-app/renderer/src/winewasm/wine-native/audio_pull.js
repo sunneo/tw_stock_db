@@ -40,6 +40,7 @@
  * （存檔/錄製 sink）。fx 鏈在混音後、編碼前對 Float32 交錯樣本原地加工。
  */
 const FRAME_BYTES = 4; // s16 stereo；channels=1 時 2
+const MAX_QUEUE_SEC = 5; // 每條串流最多排幾秒
 
 function toBase64(bytes) {
   if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
@@ -59,6 +60,8 @@ function createAudioPull(o) {
   const rate = o.rate || 44100, channels = o.channels || 2, tickMs = o.tickMs || 10;
   const frameBytes = channels * 2;
   const framesPerTick = Math.max(1, Math.round(rate * tickMs / 1000));
+  // 延遲緩衝：latencyMs 有給時，下游只保持這麼長的預存量——不足才取，取到多少算多少；沒取到不補、不展開
+  const latencyMs = o.latencyMs || 0; let playAhead = 0;   // playAhead＝已交給下游的聲音播到哪個時刻
   const fx = o.fx || [], saveSink = o.saveSink || null, post = o.post || null;
   const onData = o.onData || null;
   const sched = o.scheduler || { setInterval: (f, ms) => setInterval(f, ms), clearInterval: (h) => clearInterval(h), now: () => Date.now() };
@@ -81,6 +84,9 @@ function createAudioPull(o) {
     const usable = bytes.byteLength - (bytes.byteLength % frameBytes);
     if (usable <= 0) return true;
     s.chunks.push(bytes.slice(0, usable)); s.bytes += usable; stats.pushedBytes += usable;
+    // 硬上限：取用端停住時（客體同步迴圈裡計時器不觸發）佇列不能一直長大；超過就丟最舊的（一次性音效整段送到，不裁）
+    const cap = rate * frameBytes * MAX_QUEUE_SEC;
+    while (!s.once && s.bytes > cap && s.chunks.length > 1) { const old = s.chunks.shift(); s.bytes -= old.byteLength; stats.overflowBytes = (stats.overflowBytes || 0) + old.byteLength; }
     return true;
   }
   function end(id) { const s = streams.get(id); if (s) s.ended = true; }
@@ -89,6 +95,7 @@ function createAudioPull(o) {
   function pause(id, on) { const s = streams.get(id); if (s) s.paused = !!on; }
   function clear(id) { streams.delete(id); }
 
+  let lastGot = 0;
   /* callback 從混音器取量：取 frames 個 frame 混音（加總＋gain＋fx＋削波），
    * 不足的串流補 0；全部串流都不足的部分計 underrun。once 串流取乾且
    * 已 end（或 once 本身即整段）時自動移除。 */
@@ -96,6 +103,7 @@ function createAudioPull(o) {
     frames = Math.max(0, Math.floor(frames) || 0);
     const mix = new Float32Array(frames * channels);
     let anyData = false;
+    lastGot = 0;   // 這次實際拿到的長度（所有串流裡最長的）
     for (const [id, s] of streams) {
       if (s.paused) continue;
       let need = frames * frameBytes, off = 0;
@@ -109,6 +117,7 @@ function createAudioPull(o) {
       const gotFrames = (frames * frameBytes - need) / frameBytes;
       s.consumedFrames += gotFrames;
       if (gotFrames > 0) anyData = true;
+      if (gotFrames > lastGot) lastGot = gotFrames;
       if (s.bytes === 0 && (s.ended || s.once)) streams.delete(id);
     }
     if (!anyData && frames > 0) { stats.underrunFrames += frames; stats.underrunTicks++; }
@@ -127,13 +136,17 @@ function createAudioPull(o) {
     // 定頻＋漂移校正：依開始時間算應跑 tick 數，落後最多補 5 tick，
     // 再多就跳過（頁面停住恢復時不一次灌爆佇列，同 page_flow 精神）。
     const due = Math.floor((sched.now() - startedAt) / tickMs) + 1;
-    let n = Math.min(5, Math.max(1, due - stats.ticks));
+    let n = Math.min(5, Math.max(1, due - stats.ticks)), want = framesPerTick;
+    if (latencyMs) {
+      const t = sched.now(); if (playAhead < t) playAhead = t;
+      want = Math.round((t + latencyMs - playAhead) * rate / 1000); n = want > 0 ? 1 : 0;
+    }
     while (n-- > 0) {
       const before = stats.underrunFrames;
-      const bytes = pull(framesPerTick);
-      stats.ticks++;
+      const bytes = pull(want), got = lastGot;
+      stats.ticks++; if (latencyMs) playAhead += got * 1000 / rate;
       if (saveSink) saveSink.push(bytes);
-      if (onData) onData(bytes, { frames: framesPerTick, underrunFrames: stats.underrunFrames - before, tick: stats.ticks });
+      if (onData) onData(bytes, { frames: want, gotFrames: got, underrunFrames: stats.underrunFrames - before, tick: stats.ticks });
       if (post) post({ type: 'cd_audio', action: 'queue', id: 'wine-pull', data: toBase64(bytes) });
     }
   }
@@ -229,7 +242,7 @@ function createAudioPullLive(o) {
   const ackCtl = o.ackCtl || null, expectAck = !!o.expectAck || !!ackCtl;
   const maxUnacked = o.maxUnacked || 100, nowMs = o.now || (() => Date.now());
   let opened = false, terminated = false, idleTicks = 0;
-  let sent = 0, droppedTicks = 0, ackedMsg = 0;
+  let sent = 0, droppedTicks = 0, ackedMsg = 0, silentBytes = 0;
   const ackBase = ackCtl ? Atomics.load(ackCtl, 2) : 0;
   const unacked = () => sent - ((ackCtl ? Atomics.load(ackCtl, 2) - ackBase : 0) + ackedMsg);
   const scheduler = o.scheduler || {
@@ -237,16 +250,19 @@ function createAudioPullLive(o) {
     clearInterval: (h) => clearInterval(h), now: () => Date.now(),
   };
   const pull = createAudioPull({
-    rate: o.rate, channels: o.channels, tickMs: o.tickMs || 20,
+    rate: o.rate, channels: o.channels, tickMs: o.tickMs || 20, latencyMs: o.latencyMs || o.tickMs || 20,
     fx: o.fx, saveSink: o.saveSink, scheduler, worker: o.worker,
     onData(bytes, meta) {
       if (terminated) return;
-      if (meta.underrunFrames >= meta.frames) { if (++idleTicks >= idleLimit) pull.stop(); }
-      else idleTicks = 0;
+      // 定期取量，客體沒給資料就什麼都不送（不送整段靜音）；閒置太久才停計時器
+      if (meta.underrunFrames >= meta.frames) { if (++idleTicks >= idleLimit) pull.stop(); return; }
+      idleTicks = 0;
       if (expectAck && unacked() > maxUnacked) { droppedTicks++; return; }   // 頁面停住：丟 tick 不堆積（取代 page_flow hold）
       ensureOpen(); sent++;
-      const m = { type: 'cd_audio', action: 'queue', id: 'wine-pull', data: toBase64(bytes) };
-      if (expectAck) { m.due = nowMs(); m.ms = pull.tickMs; m.once = true; }
+      // 只送實際拿到的長度：來源還沒長出聲音（例如音樂還在解碼）不是靜音，不補零拉長
+      const n = Math.min(meta.gotFrames, meta.frames), part = bytes.subarray(0, n * pull.channels * 2);
+      const m = { type: 'cd_audio', action: 'queue', id: 'wine-pull', data: toBase64(part) };
+      if (expectAck) { m.due = nowMs(); m.ms = n / pull.rate * 1000; m.once = true; }
       post(m);
     },
   });
@@ -264,7 +280,12 @@ function createAudioPullLive(o) {
       const id = m.id || 'wine-cdaudio';
       switch (m.action) {
         case 'open': if (opts && opts.replace) pull.clear(id); pull.pause(id, false); start(); break;
-        case 'queue': if (m.data) pull.push(id, fromBase64(m.data), { once: !!m.once }); start(); break;
+        case 'queue': if (m.data) {
+          const bytes = fromBase64(m.data), q = pull.stats().streams[id];
+          // 靜音不排隊：佇列空著時收到整段靜音，不存也不傳（頁面本來就沒聲音）
+          if ((!q || !q.queuedFrames) && bytes.every((v) => v === 0)) { silentBytes += bytes.byteLength; return true; }
+          pull.push(id, bytes, { once: !!m.once });
+        } start(); break;
         case 'close': if (m.drain) pull.end(id); else pull.clear(id); break;   // drain：尾音在混音器播完才消失，不截斷
         case 'pause': pull.pause(id, true); break;
         case 'resume': pull.pause(id, false); start(); break;

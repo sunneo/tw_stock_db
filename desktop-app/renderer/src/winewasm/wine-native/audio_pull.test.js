@@ -137,8 +137,8 @@ test('live：pause 停取量、resume 續播、stop 清佇列、close drain 尾�
   const r = liveRig();
   const q = (id, v, frames) => r.live.handle({ type: 'cd_audio', action: 'queue', id, data: b64(new Array(frames * 2).fill(v)) });
   q('wine-cdaudio', 1000, 882 * 3); r.tick(); assert.strictEqual(r.lastSamples()[0], 1000);
-  r.live.handle({ type: 'cd_audio', action: 'pause', id: 'wine-cdaudio' }); r.tick();
-  assert.strictEqual(r.lastSamples()[0], 0); assert.strictEqual(r.live.stats().streams['wine-cdaudio'].queuedFrames, 882 * 2);
+  r.live.handle({ type: 'cd_audio', action: 'pause', id: 'wine-cdaudio' }); const sentBefore = r.queues().length; r.tick();
+  assert.strictEqual(r.queues().length, sentBefore);   // 暫停時沒東西可取：不送靜音 assert.strictEqual(r.live.stats().streams['wine-cdaudio'].queuedFrames, 882 * 2);
   r.live.handle({ type: 'cd_audio', action: 'resume', id: 'wine-cdaudio' }); r.tick(); assert.strictEqual(r.lastSamples()[0], 1000);
   r.live.handle({ type: 'cd_audio', action: 'stop', id: 'wine-cdaudio' }); assert.strictEqual(r.live.stats().streams['wine-cdaudio'], undefined);
   q('wine-pcm-9', 2000, 100); r.live.handle({ type: 'cd_audio', action: 'close', id: 'wine-pcm-9', drain: true }); r.tick();
@@ -169,7 +169,7 @@ test('live：save/load 是唯一同步點（佇列＋paused 還原）', () => {
   const r2 = liveRig(); r2.live.loadState(st);
   assert.strictEqual(r2.live.stats().streams.bgm.queuedFrames, 882);
   assert.strictEqual(r2.live.stats().streams.bgm.paused, true);
-  r2.tick(); assert.strictEqual(r2.lastSamples()[0], 0);
+  r2.tick(); assert.strictEqual(r2.queues().length, 0);   // 暫停中：沒東西可取，不送靜音
   r2.live.handle({ type: 'cd_audio', action: 'resume', id: 'bgm' }); r2.tick(); assert.strictEqual(r2.lastSamples()[0], 900);
   r2.live.loadState(null); assert.strictEqual(r2.live.stats().openStreams, 0);   // 舊存檔無 pull 狀態：切掉正在響的
 });
@@ -202,3 +202,28 @@ test('live 背壓：頁面停住未 ack 超限就丟 tick 不堆積，ack 後恢
   Atomics.add(ctl, 2, 4); r.tick(); assert.strictEqual(r.queues().length, 5);   // 頁面恢復 ack 後再送
 });
 console.log('audio_pull.test.js OK', n);
+
+test('live：靜音不排隊、沒資料不送 queue，切斷（close 不 drain）後不再送', () => {
+  const sent = []; let tick = null, t = 1000;
+  const live = createAudioPullLive({ post: (m) => sent.push(m), scheduler: { setInterval: (f) => { tick = f; return 1; }, clearInterval: () => {}, now: () => t } });
+  const b64 = (v) => Buffer.from(s16(new Array(1764 * 4).fill(v))).toString('base64');
+  live.handle({ type: 'cd_audio', action: 'open', id: 'a', rate: 44100, channels: 2 });
+  live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: b64(0) });
+  assert.strictEqual(live.pull.stats().streams.a, undefined);
+  live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: b64(500) });
+  t += 20; tick(); const n = sent.filter((m) => m.action === 'queue').length; assert.ok(n >= 1);
+  live.handle({ type: 'cd_audio', action: 'close', id: 'a' });
+  for (let i = 0; i < 20; i++) { t += 20; tick(); }
+  assert.strictEqual(sent.filter((m) => m.action === 'queue').length, n);
+});
+
+test('live：延遲緩衝——只補到目標量；來源斷糧不送、不拉長；恢復後補回目標量', () => {
+  const r = liveRig({ latencyMs: 60 });
+  const q = (frames) => r.live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: b64(new Array(frames * 2).fill(900)) });
+  const sentFrames = () => r.queues().reduce((n, m) => n + Buffer.from(m.data, 'base64').byteLength / 4, 0);
+  q(44100); r.tick(); assert.strictEqual(sentFrames(), 2646);        // 第一次補到 60ms
+  r.tick(); assert.strictEqual(sentFrames(), 2646 + 882);            // 之後每拍只補用掉的 20ms
+  r.live.handle({ type: 'cd_audio', action: 'stop', id: 'a' });
+  const n = r.queues().length; for (let i = 0; i < 10; i++) r.tick(); assert.strictEqual(r.queues().length, n);
+  q(100); r.tick(); assert.strictEqual(sentFrames(), 2646 + 882 + 100);   // 只拿到 100 就送 100
+});

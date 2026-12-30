@@ -1195,6 +1195,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             cpu, unix, onInt, haltEip: X.HALT, trapEip: TRAP, ucallEip: UCALL,
             cacheEntries: cpu.cacheEntries, stateBytes: X.STATE_BYTES, spawn: opts.auxSpawn,
             log: (m) => console.log(m),
+            // 延遲緩衝調節用：下游還存著幾毫秒聲音、目標是多少（和頁面的聲音緩衝同一個設定）
+            audioAheadMs: () => (globalThis.__faPcmStreams ? globalThis.__faPcmStreams.aheadMs() : 0),
+            audioTargetMs: Math.min(1000, Math.max(20, Number(process.env.WINE_AUDIO_LATENCY_MS) || 80)),
             onExit: (th, r) => {   // 與 coop CoopExit 同一套收尾：server 結束請求＋合成喚醒等 thread handle 的主緒
               if (!r.exit) return;
               const reaped = th.tid !== undefined && unix.reapCoopThread(th.tid, unix.coopExitCode || 0);

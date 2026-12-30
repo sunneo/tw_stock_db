@@ -384,7 +384,7 @@ async function runConsole(msg, post) {
   // 取樣器/本機直呼才傳得進函式）與 save sink（計輸出量，統計開時結束印 AUDIO_PULL）在此串接。
   // WINE_AUDIO_PULL=0 回舊 push 路（pcm_streams 直送頁面＋page_flow PCM hold）供 A/B。
   let audioPullSavedBytes = 0;
-  const audioPull = (msg.env && String(msg.env.WINE_AUDIO_PULL) === '0') ? null : createAudioPullLive({
+  const audioPull = (msg.env && String(msg.env.WINE_AUDIO_PULL) === '0') ? null : createAudioPullLive({ latencyMs: Math.min(1000, Math.max(20, Number(msg.env && msg.env.WINE_AUDIO_LATENCY_MS) || 80)),
     post, tickMs: 20,
     fx: Array.isArray(msg.audioFx) ? msg.audioFx.filter((f) => typeof f === 'function') : [],
     saveSink: { push: (b) => { audioPullSavedBytes += b.byteLength; } },
@@ -459,6 +459,7 @@ async function runConsole(msg, post) {
   // 不再經 page_flow PCM hold 雙緩衝；只有 WINE_AUDIO_PULL=0 的舊路才用 page_flow hold。
   globalThis.__faPcmStreams = createPcmStreams({ post: audioPost, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => (audioPull ? null : pageFlow) });
   globalThis.__faPcmSink = globalThis.__faPcmStreams.push;
+  if (msg.env && msg.env.WINE_AUDIO_LATENCY_MS) process.env.WINE_AUDIO_LATENCY_MS = String(msg.env.WINE_AUDIO_LATENCY_MS); else delete process.env.WINE_AUDIO_LATENCY_MS;
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   // 使用者設定檔目錄（wineboot 建立；user.reg 的 Shell Folders 指到 C:\users\user\…）。SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在，

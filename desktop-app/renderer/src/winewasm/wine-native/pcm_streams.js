@@ -46,10 +46,17 @@ function createPcmStreams(o) {
       }
       for (const [k, t] of d.tails) tails.set(k, t);
     },
+    /** 下游還存著幾毫秒聲音（依時間送的串流裡最多的那條）；一次性音效不算 */
+    aheadMs: () => { const t = now(); let a = 0; for (const s of streams.values()) if (s.opened && !s.once) a = Math.max(a, s.endAt - LAG_MS - t); return a; },
     stats: () => Object.assign({ open: [...streams.values()].filter((s) => s.opened).length, held: streams.size, sounding: sounding() }, stats),
     push(ev) {
       try {
         const t = now(), key = ev.stream || 0; let s = streams.get(key);
+        if (ev.end === 3) {   // 客體停止／換位置／靜音：已排好的聲音和尾音立刻切掉（不 drain）
+          const id = s ? s.id : (key ? 'wine-pcm-' + key : 'wine-pcm');
+          if ((s && s.opened) || tails.has(id)) { if (s && s.opened) stats.closed++; const m = { type: 'cd_audio', action: 'close', id }, f = flow(); if (f) f.pcmEnd(m); else post(m); }
+          tails.delete(id); streams.delete(key); return;
+        }
         if (ev.end) { if (s) { close(s); streams.delete(key); } return; }
         if (!s) { s = { id: key ? 'wine-pcm-' + key : 'wine-pcm', opened: false, once: !!ev.once, endAt: 0, queuedSec: 0, startAt: t, converter: new Converter(), refused: false }; streams.set(key, s);
           /* 沒有結束紀錄的舊墊片／被拒絕的一次性音效不會自己消失：條目只增不減。

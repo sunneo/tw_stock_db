@@ -225,6 +225,10 @@ static void send_scaled(Buffer*b,const BYTE*pcm,DWORD bytes){
   }
 }
 
+/* 客體自己要聲音停下（停止、換播放位置、播放中靜音、播放中釋放）：原因 3，頁面立刻切掉已排好的聲音。
+ * 換曲目時前一首不能再響。一次送完的音效在送完時就送過結束紀錄，這裡一樣要送（尾音可能還在響）。 */
+static void send_cut(Buffer*b){ b->sent=0; pcm_end(0x80000000u|(b->id&0xFFFF),3); }
+
 static void send_end(Buffer*b,WORD reason){
   if(!b->sent) return;
   b->sent=0; pcm_end(0x80000000u|(b->id&0xFFFF),reason);
@@ -472,8 +476,8 @@ static HRESULT WINAPI buf_SetCurrentPosition(Buffer*b,DWORD p){
   if(b->size) p%=b->size;
   p=align_down(b,p);
   b->pos=p; b->startPos=p; b->seenAbs=p; b->startTick=GetTickCount(); b->lastEmit=p; b->lastEmitTick=b->startTick; b->painted=0;
-  if(b->cursorMode && b->playing){ send_end(b,1); b->emitAbs=p; b->fillAbs=p+b->size; b->refills=0; b->kind=0; b->heldMs=0; emit_lead(b); }
-  else if(b->playing && !b->looping && !b->primary){ send_end(b,1); send_range(b,p,b->size-p); send_end(b,1); } /* one-shot restarted while it sounds */
+  if(b->cursorMode && b->playing){ send_cut(b); b->emitAbs=p; b->fillAbs=p+b->size; b->refills=0; b->kind=0; b->heldMs=0; emit_lead(b); }
+  else if(b->playing && !b->looping && !b->primary){ send_cut(b); send_range(b,p,b->size-p); send_end(b,1); } /* one-shot restarted while it sounds */
   return DS_OK;
 }
 static HRESULT WINAPI buf_SetFormat(Buffer*b,const BYTE*fmt){
@@ -482,12 +486,13 @@ static HRESULT WINAPI buf_SetFormat(Buffer*b,const BYTE*fmt){
   b->channels=w[1]; b->rate=d[1]; b->bits=w[7];
   return DS_OK;
 }
-static HRESULT WINAPI buf_SetVolume(Buffer*b,LONG v){ if(v>0)v=0; if(v<-10000)v=-10000; b->volume=v; return DS_OK; }
+static HRESULT WINAPI buf_SetVolume(Buffer*b,LONG v){ if(v>0)v=0; if(v<-10000)v=-10000; { int mute=v==-10000 && b->volume>-10000 && b->playing && !b->primary; b->volume=v; if(mute) send_cut(b); } return DS_OK; }
 static HRESULT WINAPI buf_SetPan(Buffer*b,LONG v){ if(v>10000)v=10000; if(v<-10000)v=-10000; b->pan=v; return DS_OK; }
 static HRESULT WINAPI buf_SetFrequency(Buffer*b,DWORD v){ b->freq=v; return DS_OK; }
 static HRESULT WINAPI buf_Stop(Buffer*b){
-  if(b->cursorMode) advance_emit(b);
-  b->pos=cur_pos(b); b->playing=0; send_end(b,1); return DS_OK;
+  b->pos=cur_pos(b);   /* 自然播完的一次性音效在這裡已經變成沒在播，不切 */
+  if(b->playing && !b->primary) send_cut(b); else send_end(b,1);
+  b->playing=0; return DS_OK;
 }
 static HRESULT WINAPI buf_Unlock(Buffer*b,void*p1,DWORD b1,void*p2,DWORD b2){
   if(b1+b2) b->written=1;

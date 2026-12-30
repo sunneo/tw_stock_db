@@ -29,7 +29,7 @@
  */
 
 // mailbox 佈局（Int32 格）：header 16 格 + regs 快照 128 格（STATE_BYTES/4）
-const MB = { STATE: 0, SEQ: 1, TID: 2, VEC: 3, EIP: 4, HALT: 5, ERR: 6, CONTROL: 7, GEN: 8, HEART: 9, WAKE: 10, REGS: 16, REGS_N: 128, SLOTS: 160 };
+const MB = { STATE: 0, SEQ: 1, TID: 2, VEC: 3, EIP: 4, HALT: 5, ERR: 6, CONTROL: 7, GEN: 8, HEART: 9, WAKE: 10, AHEAD: 11, STAMP: 12, TARGET: 13, THROTTLED: 14, REGS: 16, REGS_N: 128, SLOTS: 160 };
 const MB_STATE = { IDLE: 0, REQ: 1, PENDING: 2, DONE: 3, ERROR: 4, QUIESCED: 5, EXITED: 6 };
 const MB_CONTROL = { RUN: 0, QUIESCE: 1, STOP: 2 };
 const CURRENT_THREAD = 127648; // wsrv.wasm current 全域位址（wsrv_host.js 同名常數；unix_host/m0_run 切緒也用它）
@@ -165,6 +165,16 @@ function auxTopOffset(cacheEntries, stateBytes) {
   return (stateBytes || 512) + (cacheEntries || 2048) * 8;
 }
 
+/* 下游聲音存量超過目標幾毫秒。主端寫 AHEAD（寫入當時的存量）與 STAMP（寫入時刻），這裡扣掉經過時間；沒寫過＝0。 */
+function publishAudio(mb, aheadMs, targetMs) {
+  Atomics.store(mb.i32, MB.TARGET, targetMs | 0); Atomics.store(mb.i32, MB.STAMP, Date.now() | 0); Atomics.store(mb.i32, MB.AHEAD, Math.max(0, aheadMs) | 0);
+}
+function audioExcessMs(mb, now) {
+  const target = Atomics.load(mb.i32, MB.TARGET); if (!target) return 0;
+  const left = Atomics.load(mb.i32, MB.AHEAD) - ((((now === undefined ? Date.now() : now) | 0) - Atomics.load(mb.i32, MB.STAMP)) | 0);
+  return Math.max(0, left - target);
+}
+
 /* aux worker 本體：只跑 x86 CPU＋共享 guest memory，syscall 經 mailbox 代理。
  * opts：{ X, memory, memBytes, mailbox, thread:{tid,teb,eip,S}, topOffset,
  *         jit, jitFactory, jitEnable, sliceInstr, onEvent }
@@ -207,6 +217,9 @@ function runAuxCpu(opts) {
       mbSetState(mb, MB_STATE.IDLE);
       continue;
     }
+    // 延遲緩衝調節：下游存量超過目標就睡，不足才跑——輪詢播放位置的音訊緒不再全速空轉，產出也有上限
+    const over = audioExcessMs(mb);
+    if (over > 0) { Atomics.add(mb.i32, MB.THROTTLED, 1); Atomics.wait(mb.i32, MB.GEN, Atomics.load(mb.i32, MB.GEN), Math.min(20, over)); continue; }
     Atomics.add(mb.i32, MB.HEART, 1);
     let r;
     try { r = cpu.runSlice(eip, sliceInstr); }
@@ -242,6 +255,7 @@ function createAuxManager(opts) {
         return opts.onInt(req.vec, opts.cpu) >>> 0;
       });
       stats.served++;
+      if (opts.audioAheadMs) publishAudio(aux.mailbox, opts.audioAheadMs(), opts.audioTargetMs);
       return { eip, halt: eip === opts.haltEip, S: th.S };
     } catch (e) {
       if (e && e.name === 'CoopYield') {
@@ -436,7 +450,7 @@ function createAuxManager(opts) {
   return manager;
 }
 
-module.exports = {
+module.exports = { publishAudio, audioExcessMs,
   MB, MB_STATE, MB_CONTROL, CURRENT_THREAD,
   createMailbox, auxCall, completeMailbox, mbState, readRegs, writeRegs,
   createPendingTable, decideWake, withAuxContext, auxTopOffset,

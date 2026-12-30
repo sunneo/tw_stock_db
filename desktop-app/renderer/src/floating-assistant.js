@@ -164163,7 +164163,7 @@ ${sourceTool.handlerScript}
             gpu: { key: 'wineRasterGl', label: 'Direct3D 點陣顯示加速', note: '下次啟動程式生效；出問題時可關閉', get: (t) => t.wineRasterGl !== 'off', val: (on) => (on ? 'auto' : 'off') },
         };
         const cfg = () => (this.advancedSettings && this.advancedSettings.terminal) || {};
-        const setKey = (key, v) => { const envKey = { wineCoopSliceMs: 'WINE_COOP_SLICE_MS', wineJitProfile: 'WINE_JIT_ENABLE', wineRasterGl: 'WINE_RASTER_GL' }[key]; if (envKey && session.userExportedEnv) session.userExportedEnv.delete(envKey); this.advancedSettings.terminal = Object.assign({}, cfg(), { [key]: key === 'wineCoopSliceMs' && String(v) === '6' ? '' : v }); this._saveAdvancedSettings(); };
+        const setKey = (key, v) => { const envKey = { wineCoopSliceMs: 'WINE_COOP_SLICE_MS', wineAudioLatencyMs: 'WINE_AUDIO_LATENCY_MS', wineJitProfile: 'WINE_JIT_ENABLE', wineRasterGl: 'WINE_RASTER_GL', wineCPrefix: 'WINE_PREFIX_FAP' }[key]; if (envKey && session.userExportedEnv) session.userExportedEnv.delete(envKey); this.advancedSettings.terminal = Object.assign({}, cfg(), { [key]: key === 'wineCoopSliceMs' && String(v) === '6' ? '' : v }); this._saveAdvancedSettings(); };
         const set = (d, on) => setKey(d.key, d.val(on));
         const done = (text, code) => { session.term.write(text.replace(/\n/g, '\r\n') + '\r\n'); this._terminalSetExit(session, code); return code; };
         const coopNow = () => (cfg().wineCoopSliceMs === undefined || cfg().wineCoopSliceMs === '' || String(cfg().wineCoopSliceMs) === '6' ? 'default' : String(cfg().wineCoopSliceMs));
@@ -164173,7 +164173,7 @@ ${sourceTool.handlerScript}
             + '\nrecord ' + (cfg().wineRecordLevel || 'light') + '  錄製等級（light/pattern/trace，未錄製不收集、零成本）'
             + ((session.userExportedEnv && session.userExportedEnv.get('WINE_COOP_SLICE_MS')) ? '\n注意：export WINE_COOP_SLICE_MS=' + session.userExportedEnv.get('WINE_COOP_SLICE_MS') + ' 目前覆蓋 coop 設定（winecfg coop 改值會清掉它）' : '');
         const [name, v] = args;
-        if (name === '--help' || name === '-h') return done('用法：winecfg                 開設定視窗（分頁：顯示／效能 JIT／音訊 coop／錄製）\n      winecfg list            列出目前設定\n      winecfg fps on|off      標題列顯示每秒幀數\n      winecfg gpu on|off      Direct3D 點陣顯示加速\n      winecfg jit compat|balanced|performance  JIT 優化檔位\n      winecfg coop default|<毫秒>  音訊 coop slice（env WINE_COOP_SLICE_MS 可覆蓋）\n      winecfg record light|pattern|trace  錄製等級', 0);
+        if (name === '--help' || name === '-h') return done('用法：winecfg                 開設定視窗（分頁：顯示／效能 JIT／音訊 coop／錄製）\n      winecfg list            列出目前設定\n      winecfg fps on|off      標題列顯示每秒幀數\n      winecfg gpu on|off      Direct3D 點陣顯示加速\n      winecfg jit compat|balanced|performance  JIT 優化檔位\n      winecfg coop default|<毫秒>  音訊 coop slice（env WINE_COOP_SLICE_MS 可覆蓋）\n      winecfg record light|pattern|trace  錄製等級\n      winecfg prefix <fap 標籤>|default  C 槽位置\n      winecfg latency default|<毫秒>  聲音緩衝（大＝少破音、延遲長）', 0);
         if (name === 'jit') {
             const profs = ['compat', 'balanced', 'performance'];
             if (!profs.includes(v || '')) return done('winecfg jit compat|balanced|performance\n  compat      tiered,regpromo,lazyflags (default)\n  balanced    +superblock,pgo,heuristic\n  performance +blocklto\n  now: ' + (cfg().wineJitProfile || 'compat'), v ? 2 : 0);
@@ -164187,13 +164187,26 @@ ${sourceTool.handlerScript}
             setKey('wineCoopSliceMs', String(ms));
             return done('coop slice: ' + ms + 'ms (next program start; env WINE_COOP_SLICE_MS overrides)', 0);
         }
+        const prefixNow = () => { const pf = this._winePrefixFap(session); return pf ? pf.label + '/' + pf.subdir : 'default（內建儲存）'; };
+        if (name === 'prefix') {
+            const to = args.slice(1).join(' ').trim();
+            if (!to) return done('winecfg prefix <fap 標籤>[/子目錄]|default\n  now: ' + prefixNow() + '\n  C 槽（安裝的程式、存檔、登錄檔）放的位置；沒給子目錄就用 <標籤>/fa-wine-prefix。換位置不會搬移原有內容。', 0);
+            if (to === 'default' || to === 'off') { setKey('wineCPrefix', ''); return done('C 槽位置：預設（下次啟動程式生效）', 0); }
+            setKey('wineCPrefix', to); return done('C 槽位置：' + prefixNow() + '（下次啟動程式生效；原有內容不會搬過去）', 0);
+        }
+        if (name === 'latency') {
+            if (v === 'default') { setKey('wineAudioLatencyMs', ''); return done('audio latency: default (80ms, next program start)', 0); }
+            const ms = Number(v);
+            if (!v || !Number.isFinite(ms) || ms < 20 || ms > 1000) return done('winecfg latency default|<毫秒 20-1000>\n  now: ' + (cfg().wineAudioLatencyMs || 'default') + '  聲音緩衝：拉大比較不破音，聲音延遲變長', v ? 2 : 0);
+            setKey('wineAudioLatencyMs', String(ms)); return done('audio latency: ' + ms + 'ms (next program start)', 0);
+        }
         if (name === 'record') {
             const levels = ['light', 'pattern', 'trace'];
             if (!levels.includes(v || '')) return done('winecfg record light|pattern|trace\n  now: ' + (cfg().wineRecordLevel || 'light'), v ? 2 : 0);
             setKey('wineRecordLevel', v);
             return done('record level: ' + v, 0);
         }
-        if (name === 'list') return done(list(), 0);
+        if (name === 'list') return done(list() + '\nprefix ' + prefixNow() + '  C 槽位置', 0);
         if (name !== undefined) {
             const d = Object.prototype.hasOwnProperty.call(DEFS, name) ? DEFS[name] : null;
             if (!d || !/^(on|off)$/.test(v || '')) return done('winecfg：不認得「' + args.join(' ') + '」，winecfg --help 看用法', 2);
@@ -164211,7 +164224,7 @@ ${sourceTool.handlerScript}
         const tabBar = el('div', 'display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid rgba(0,0,0,.1);flex-wrap:wrap;');
         const pages = {}; const tabBtns = {};
         const showTab = (id) => { for (const k of Object.keys(pages)) { pages[k].style.display = k === id ? '' : 'none'; tabBtns[k].style.background = k === id ? '#eef2ff' : 'transparent'; tabBtns[k].style.fontWeight = k === id ? '600' : '400'; } };
-        for (const [id, label] of [['display', '顯示'], ['jit', '效能 JIT'], ['audio', '音訊 coop'], ['record', '錄製']]) {
+        for (const [id, label] of [['display', '顯示'], ['jit', '效能 JIT'], ['audio', '音訊 coop'], ['record', '錄製'], ['storage', '儲存位置']]) {
             const b = el('button', 'border:1px solid rgba(0,0,0,.14);border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:inherit;padding:6px 12px;cursor:pointer;font:inherit;', label);
             b.type = 'button'; b.onclick = () => showTab(id); tabBtns[id] = b; tabBar.append(b);
             pages[id] = el('div', 'padding:6px 0 10px;min-height:150px;');
@@ -164246,9 +164259,24 @@ ${sourceTool.handlerScript}
             row.append(el('span', '', '自訂：'), custom, el('span', 'font-size:12px;color:#57606a;', 'ms（0=舊行為，改完即存）'));
             pages.audio.append(row);
         }
+        pages.audio.append(el('div', 'padding:12px 14px 0;', '聲音緩衝（毫秒）'), el('div', 'font-size:12px;color:#57606a;padding:2px 14px 6px;', '拉大比較不破音、不卡畫面；程式跑不夠快時聲音會和畫面差這麼多。下次啟動程式生效。'));
+        for (const [v, label, note] of [['', '80ms（預設）', '延遲小'], ['200', '200ms', '較不破音'], ['500', '500ms', '最不破音，延遲明顯']])
+            radioRow(pages.audio, 'fa-winecfg-latency', v, label, note, String(cfg().wineAudioLatencyMs || '') === v, (val) => setKey('wineAudioLatencyMs', val));
         pages.record.append(el('div', 'padding:8px 14px 0;', '錄製等級'), el('div', 'font-size:12px;color:#57606a;padding:2px 14px 6px;', '錄 log 時的詳細程度；也可從錄製按鈕選單改，log 會標明等級'));
         for (const [v, label, note] of [['light', '輕量（預設）', 'FPS／呼叫計數／各緒分帳，拖慢小'], ['pattern', 'Pattern', '熱迴圈形狀／家族命中近失／呼叫排行'], ['trace', '完整 trace', '逐次呼叫指令流，離線驗證用，拖慢較多']])
             radioRow(pages.record, 'fa-winecfg-record', v, label, note, (cfg().wineRecordLevel || 'light') === v, (val) => setKey('wineRecordLevel', val));
+        pages.storage.append(el('div', 'padding:8px 14px 0;', 'C 槽位置'), el('div', 'font-size:12px;color:#57606a;padding:2px 14px 8px;', '安裝的程式、存檔與登錄檔放在哪裡。選授權過的資料夾就能在電腦上看到與備份；換位置不會搬移原有內容，下次啟動程式生效。'));
+        {
+            const sel = el('select', 'margin:0 14px;max-width:calc(100% - 28px);padding:4px 8px;font:inherit;border:1px solid rgba(0,0,0,.25);border-radius:6px;');
+            const saved = String(cfg().wineCPrefix || '');
+            const add = (value, text) => { const o = el('option', '', text); o.value = value; sel.append(o); };
+            add('', '預設（內建儲存）'); if (saved) add(saved, saved);
+            sel.value = saved; sel.onchange = () => setKey('wineCPrefix', sel.value);
+            pages.storage.append(sel);
+            Promise.resolve(this.fileAccessPoints ? this.fileAccessPoints.getAll() : []).then((all) => { for (const r of all) if (r.label && r.label !== saved) add(r.label, '資料夾「' + r.label + '」／fa-wine-prefix'); }).catch(() => { /* 沒有授權過的資料夾 */ });
+            const env = session.userExportedEnv && session.userExportedEnv.get('WINE_PREFIX_FAP');
+            if (env !== undefined && env !== null) pages.storage.append(el('div', 'font-size:12px;color:#9a6700;padding:8px 14px 0;', '目前 export WINE_PREFIX_FAP=' + env + ' 覆蓋這個設定；在這裡改選會清掉它。'));
+        }
         showTab('display');
         document.body.append(box); if (typeof FaWin !== 'undefined' && FaWin.nextTermZ) box.style.zIndex = FaWin.nextTermZ(box) || 2147482950; else box.style.zIndex = 2147482950;
         document.addEventListener('keydown', esc, true); const f = box.querySelector('input'); if (f) f.focus();
@@ -164800,7 +164828,9 @@ ${sourceTool.handlerScript}
     // WINE_PREFIX_FAP=<label> 或 /mnt/<label>[/子目錄]：C 槽（drive_c＋registry.json）改放該 fap 資料夾，
     // 方便測試與量效能（看得見、可備份、整包複製做 A/B）。沒給子目錄就用 <label>/fa-wine-prefix，不污染根目錄。
     _winePrefixFap(session) {
-        const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_PREFIX_FAP')) ?? '').trim().replace(/\\/g, '/');
+        const env = session.userExportedEnv && session.userExportedEnv.get('WINE_PREFIX_FAP');   // 環境變數優先（0＝這次用預設位置），沒設才看 winecfg prefix
+        const saved = this.advancedSettings && this.advancedSettings.terminal && this.advancedSettings.terminal.wineCPrefix;
+        const v = String((env !== undefined && env !== null ? env : saved) ?? '').trim().replace(/\\/g, '/');
         if (!v || v === '0') return null;
         const m = /^(?:fap:)?(?:\/mnt\/)?([^/]+)(?:\/(.+?))?\/?$/.exec(v); if (!m) return null;
         const sub = (m[2] || 'fa-wine-prefix').split('/').filter((s) => s && s !== '.' && s !== '..').join('/');
@@ -165549,9 +165579,10 @@ ${sourceTool.handlerScript}
                   const prof = String(term.wineJitProfile || 'compat');
                   run.jitEnable = envJit || profs[prof] || profs.compat; }
                 // 終端機 export 的執行器設定：協作執行緒開關（預設開，=0 關）、自訂 Indeo 解碼器網址
-                for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS', 'WINE_COOP_SLICE_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_COOP_HOOK_MS', 'WINE_COOP_DEBUG', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_AUDIO_STATS', 'WINE_AUDIO_WORKER', 'WINE_AUDIO_PULL', 'WINE_SELECT_COOP_MIN_MS', 'WINE_SELECT_TRACE']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
+                for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_AUDIO_LATENCY_MS', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS', 'WINE_COOP_SLICE_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_COOP_HOOK_MS', 'WINE_COOP_DEBUG', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_AUDIO_STATS', 'WINE_AUDIO_WORKER', 'WINE_AUDIO_PULL', 'WINE_SELECT_COOP_MIN_MS', 'WINE_SELECT_TRACE']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
                 if (run.env && run.env.WINE_AUDIO_WORKER === '1' && typeof Worker !== 'undefined') run.auxSpawn = true;   // 宿主頁面可居中 spawn aux worker；預設不開，export WINE_AUDIO_WORKER=1 才切音訊緒
                 const coopEnvOverride = !!(run.env && run.env.WINE_COOP_SLICE_MS); if (!coopEnvOverride && term.wineCoopSliceMs !== undefined && term.wineCoopSliceMs !== '' && String(term.wineCoopSliceMs) !== '6') (run.env = run.env || {}).WINE_COOP_SLICE_MS = String(term.wineCoopSliceMs); // winecfg coop; env overrides
+                if (!(run.env && run.env.WINE_AUDIO_LATENCY_MS) && term.wineAudioLatencyMs) (run.env = run.env || {}).WINE_AUDIO_LATENCY_MS = String(term.wineAudioLatencyMs);   // winecfg latency
                 // Direct3D 由顯示卡畫並直接呈現（設定 terminal.wineRasterGl；終端機 WINE_RASTER_GL=0／lazy 單次覆蓋）；工作執行緒沒有 WebGL2 時自動用軟體
                 if (isGui) {
                     const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_RASTER_GL')) ?? '').trim() || (term.wineRasterGl === 'off' ? '0' : 'lazy');

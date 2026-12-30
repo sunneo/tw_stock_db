@@ -213,3 +213,13 @@ if (!isMainThread && workerData && workerData.auxTest) {
     console.log("aux_worker.test.js OK");
   })().catch((e) => { console.error(e && e.stack || e); process.exitCode = 1; });
 }
+
+{
+  const { publishAudio, audioExcessMs, createMailbox } = require('./aux_worker.js');
+  const mb = createMailbox();
+  assert.strictEqual(audioExcessMs(mb), 0);                       // 沒寫過：不調節
+  publishAudio(mb, 500, 80); const t = Date.now();
+  assert.ok(audioExcessMs(mb, t) > 350 && audioExcessMs(mb, t) <= 420);
+  assert.strictEqual(audioExcessMs(mb, t + 1000), 0);             // 播掉之後恢復全速
+  console.log('audio governor OK');
+}

@@ -343,6 +343,10 @@ const jitExclude = (process.env.SAMPLER_JIT_EXCLUDE || '').split(',').filter(Boo
   let done = false, end = null;
   let tcFlushSync = null, tcPutStats = null;   // §2.458 sampler tcache async put（finish 前 sync drain 殘量）
   let nextDump = Date.now() + DUMP_EVERY_MS;
+  // 行程記憶體峰值（MB）：翻譯器吃太多記憶體本身就會拖慢，速度要和記憶體一起看。
+  const memPeak = { rssMB: 0, heapMB: 0, bufMB: 0, endRssMB: 0 }; let memNext = 0;
+  const sampleMem = () => { memNext = Date.now() + 1000; const m = process.memoryUsage(), mb = (v) => Math.round(v / 1048576);
+    memPeak.rssMB = Math.max(memPeak.rssMB, mb(m.rss)); memPeak.heapMB = Math.max(memPeak.heapMB, mb(m.heapUsed)); memPeak.bufMB = Math.max(memPeak.bufMB, mb(m.arrayBuffers)); memPeak.endRssMB = mb(m.rss); };
 
   // 第一次切片時才設定翻譯器（建構子之後才設：建構子會覆寫 jitFactory／table）
   const arm = (cpu) => {
@@ -636,6 +640,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       wrapSys(cpu);
       if (globalThis.__faGfx) globalThis.__faGfx.install(cpu); // 顯示卡轉送（只有 gl-run 會掛）
       sliceCalls++;
+      if (Date.now() >= memNext) sampleMem();
       const tn = Date.now();
       if (tn >= nextDump) { nextDump = tn + DUMP_EVERY_MS; dumpPartial(); }
       const t = performance.now(), outer = sliceDepth === 0;
@@ -1456,6 +1461,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       fpu: cpuRef && cpuRef.fpu ? { cw: '0x' + cpuRef.fpu.cw.toString(16), sw: '0x' + cpuRef.fpu.sw.toString(16), tw: '0x' + cpuRef.fpu.tw.toString(16), top: (cpuRef.fpu.sw >> 11) & 7 } : null,
     };
     if (auxWorker) { try { auxWorker.terminate(); } catch (_) {} auxWorker = null; }
+    sampleMem(); res.mem = memPeak;
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     try { fs.unlinkSync(outJson + '.partial.json'); } catch (_) { /* 沒有部分檔就略過 */ }
     console.log('mode', res.mode, 'jit', jitOn, 'stop', why, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');
