@@ -11,7 +11,7 @@ const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
 const { createSliceCut } = require('./slice_cut.js');
-const { allocGuard, commitJsRange, freeJsReserved } = require('./alloc_guard.js');
+const { allocGuard, commitJsRange, freeJsReserved, pickJsBase, addLiveRange, removeLiveRange } = require('./alloc_guard.js');
 const { createSpinState, observeSpin } = require('./coop_spin.js');   // busy-spin 偵測＋等待合成
 const { createAuxManager, auxTopOffset } = require('./aux_worker.js');   // aux worker 骨架（pending/喚醒表、wsrv current 分離、存檔 quiesce）
 const { UnixHost } = require('./unix_host.js');
@@ -198,6 +198,32 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
   let jsNextAlloc = 0x60000000; // JS 承接區：避開 unix 配置/DLL/heap 區，避免覆寫既有資料（notepad 文字消失嫌疑）
   globalThis.__jsReserved = []; // 每場重置：上一場的 JS reserve 表若殘留，本場 commit 會誤攔截 unix 已重用的位址並清零活資料
+  // 非模組活區（unix NtAllocate/NtMapView 成功登記，free/unmap 移除）：mappedRanges 只含模組時，
+  // trap/高位址首次 commit 仍會清掉 heap segment/section 等活資料（alloc 三洞之二）。
+  const liveRanges = [];
+  globalThis.__liveRanges = liveRanges;
+  // mappedRanges 永遠傳給 allocGuard/commitJsRange：模組（ldrModules）＋非模組活區＋固定活區。
+  // base=0 reserve 也要傳，JS 承接選址才避得開已映射區、不 bump 進 win32u/system 區（洞三）。
+  const mappedRanges = () => {
+    const fixed = [
+      { base: 0, size: 0x10000 },                              // null 頁/低位址保留
+      { base: STACK_LOW, size: STACK_TOP - STACK_LOW },        // 主執行緒堆疊
+      { base: CTX, size: 0x3b0000 - CTX },                     // CTX/TEB/PEB/PARAMS/TRAP/LDR
+      { base: 0x7ffe0000, size: 0x1000 },                      // KUSER_SHARED_DATA
+      { base: MEM_BYTES - 0x400000, size: 0x400000 },          // x86 狀態/快取頂端區
+    ];
+    // EXE/ntdll 固定基址：PEB_LDR 可能未列全，直接讀 PE SizeOfImage 補上
+    for (const b of [EXE_IMAGE_BASE, NTDLL_BASE]) {
+      try {
+        if (cpu && cpu.dv.getUint16(b, true) === 0x5a4d) {
+          const pe = b + cpu.dv.getUint32(b + 0x3c, true);
+          const sz = cpu.dv.getUint32(pe + 0x50, true);
+          if (sz) fixed.push({ base: b, size: sz });
+        }
+      } catch (_) {}
+    }
+    return [...fixed, ...(cpu ? ldrModules(cpu) : []), ...liveRanges];
+  };
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
@@ -250,8 +276,15 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     NtFreeVirtualMemory: (arg) => {
       if (unix && arg(3) === 0x8000) {
         const base = cpu.dv.getUint32(arg(1), true);
-        if (base >= 0x20000000 && base < 0x40000000) return { status: withUnixSP(() => unix.u.NtFreeVirtualMemory(arg(0), arg(1), arg(2), arg(3)) >>> 0) };
+        if (base >= 0x20000000 && base < 0x40000000) {
+          const st = withUnixSP(() => unix.u.NtFreeVirtualMemory(arg(0), arg(1), arg(2), arg(3)) >>> 0);
+          if (st === STATUS_SUCCESS) removeLiveRange(liveRanges, base, 0);
+          return { status: st };
+        }
       }
+      // JS 承接區 RELEASE/DECOMMIT 由 unix 轉交層的 freeJsReserved 先攔；到這裡的 RELEASE
+      // 是 unix 活區，移除追蹤（之後該址重用不再被誤判活區擋下）。DECOMMIT 保留 reserve 追蹤。
+      try { if (arg(3) & 0x8000) removeLiveRange(liveRanges, cpu.dv.getUint32(arg(1), true), 0); } catch (_) {}
       return { status: STATUS_SUCCESS };
     },
     // NtContinue(CONTEXT*, TestAlert)：把 CONTEXT 裝回暫存器並跳到 Eip（i386 CONTEXT 偏移：Edi 9c、Esi a0、Ebx a4、Edx a8、Ecx ac、Eax b0、Ebp b4、Eip b8、Esp c4）
@@ -341,10 +374,10 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         try {
           const dv = cpu.dv, pBase = arg(1) >>> 0, pSize = arg(3) >>> 0;
           const wantBase = dv.getUint32(pBase, true);
-          const g = allocGuard({ base: wantBase, size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc: jsNextAlloc, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []), mappedRanges: wantBase ? ldrModules(cpu) : undefined });
+          const g = allocGuard({ base: wantBase, size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc: jsNextAlloc, jsFloor: 0x60000000, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []), mappedRanges: mappedRanges() });
           if (g.action === 'error') return { status: g.status };
           if (g.action === 'js') {
-            dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); jsNextAlloc = Math.max(jsNextAlloc, g.nextAlloc);
+            dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); jsNextAlloc = (!wantBase && g.reserve) ? g.nextAlloc : Math.max(jsNextAlloc, g.nextAlloc); // base=0 選址可能 wrap 回空洞，nextAlloc 跟著走不保留高水位
             // 只清零新 commit 的頁（zeroRanges）：重複 commit 已 commit 區不清零，否則抹掉 heap/活資料
             for (const [zb, zs] of g.zeroRanges || []) new Uint8Array(memory.buffer, zb, Math.min(zs, MEM_BYTES - zb)).fill(0);
             if (g.reserve) globalThis.__jsReserved.push({ base: g.base, size: g.size, committed: g.committed || [] });
@@ -373,12 +406,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               const dv2 = cpu.dv, pB = arg(1) >>> 0, pS = arg(3) >>> 0;
               const want2 = dv2.getUint32(pS, true) >>> 0;
               const size2 = Math.max(0x1000, Math.ceil(want2 / 0x1000) * 0x1000);
+              const type2 = arg(4) >>> 0;
               let base2 = dv2.getUint32(pB, true) >>> 0;
-              if (!base2) { base2 = Math.ceil(jsNextAlloc / 0x10000) * 0x10000; jsNextAlloc = base2 + size2; }
+              const wasBase0 = !base2;
+              if (wasBase0) {
+                // JS 承接選址避開已映射區（模組＋非模組活區＋JS reserve）、不越 0x70000000；
+                // nextAlloc 已 bump 到高位址時 wrap 回 0x60000000 空洞，不逼近 win32u（洞三）
+                base2 = pickJsBase(jsNextAlloc, size2, globalThis.__jsReserved || [], mappedRanges(), MEM_BYTES, 0x60000000);
+                if (base2 === null) return { status: 0xC0000017 }; // STATUS_NO_MEMORY：不盲配活區
+              }
               if (base2 + size2 > MEM_BYTES) return { status: 0xC0000017 };
+              const cbase = base2 & ~0xfff;
+              const csize = Math.ceil((base2 - cbase + size2) / 0x1000) * 0x1000;
+              // 同 allocGuard 語意：只清零確定新 commit 頁。首次 commit 撞活映射回 CONFLICTING
+              // 不清零（洞一）；commit-only 所有權不確定不清零。base=0 新配區視為新 reserve。
+              const zero2 = commitJsRange(globalThis.__jsReserved || (globalThis.__jsReserved = []), cbase, csize, !!(type2 & 0x1000), { mappedRanges: mappedRanges(), reserve: !!(type2 & 0x2000) || wasBase0 });
+              if (zero2 === null) return { status: 0xC0000018 }; // STATUS_CONFLICTING_ADDRESSES
               dv2.setUint32(pB, base2, true); dv2.setUint32(pS, size2, true);
-              // 同 allocGuard 語意：只清零新 commit 頁；指定位址重複 commit 不抹活資料
-              for (const [zb, zs] of commitJsRange(globalThis.__jsReserved || (globalThis.__jsReserved = []), base2 & ~0xfff, size2, !!(arg(4) & 0x1000))) new Uint8Array(memory.buffer, zb, Math.min(zs, MEM_BYTES - zb)).fill(0);
+              if (wasBase0) jsNextAlloc = base2 + size2;
+              for (const [zb, zs] of zero2) new Uint8Array(memory.buffer, zb, Math.min(zs, MEM_BYTES - zb)).fill(0);
               return { status: 0 };
             } catch (_) { return { status: 0xC000000D }; }
           }
@@ -428,6 +474,15 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         } else if (process.env.CDDBG) console.log('CDDBG query miss cls', cls, 'len', len);
       }
       if (process.env.UNIX_TRACE && (name === 'NtOpenFile' || name === 'NtOpenKey')) { const oa = args[2] >>> 0; const np = memory.buffer.byteLength ? new DataView(memory.buffer).getUint32(oa + 8, true) : 0; const nl = new DataView(memory.buffer).getUint16(np, true); const nb = new DataView(memory.buffer).getUint32(np + 4, true); console.log('UNIXNAME', name, Buffer.from(new Uint8Array(memory.buffer, nb, nl)).toString('utf16le')); }
+      // 非模組活區追蹤：unix 配置/映射成功登記，之後 trap/高位址 commit 才擋得住清零活資料
+      if (st === STATUS_SUCCESS) {
+        try {
+          if (name === 'NtAllocateVirtualMemory') addLiveRange(liveRanges, cpu.dv.getUint32(arg(1) >>> 0, true), cpu.dv.getUint32(arg(3) >>> 0, true));
+          else if (name === 'NtMapViewOfSection') addLiveRange(liveRanges, cpu.dv.getUint32(arg(2) >>> 0, true), cpu.dv.getUint32(arg(6) >>> 0, true));
+          else if (name === 'NtUnmapViewOfSection') removeLiveRange(liveRanges, arg(1) >>> 0, 0);
+          else if (name === 'NtFreeVirtualMemory' && (arg(3) & 0x8000)) removeLiveRange(liveRanges, cpu.dv.getUint32(arg(1) >>> 0, true), 0);
+        } catch (_) {}
+      }
       if (process.env.UNIX_TRACE) console.log('UNIX', name, args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '), '->', '0x' + st.toString(16));
       return { status: st };
     };
