@@ -1155,7 +1155,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             }
             cpu.S.set(th.S); unix.ctx.tls = new Map(th.tls || []); unix.replyQ = th.replyQ || savedReplyQ; unix.ctx.tebValue = th.teb;
             if (process.env.WINE_COOP_DEBUG) console.log('COOP slice start eip=' + hx(th.eip));
-            const r = cpu.runSlice(th.eip, +(process.env.WINE_COOP_SLICE_INSTR || 300000)); th.slices++; // §2.234 slice 指令預算可調（預設 300k 不變）；§2.279 slices++ 原在註解內永不執行
+            const sliceT0 = Date.now();
+            const r = cpu.runSlice(th.eip, th.sliceInstr || +(process.env.WINE_COOP_SLICE_INSTR || 300000)); th.slices++;
+            // 牆鐘預算自適應：300k 指令在慢迴圈可阻塞主執行緒十幾 ms（音樂拖慢幀的主因之一）。
+            // 依實測 slice 牆鐘調整下次指令預算，目標 WINE_COOP_SLICE_MS（預設 6ms，0=關閉自適應回舊行為）。
+            { const targetMs = process.env.WINE_COOP_SLICE_MS === undefined ? 6 : +process.env.WINE_COOP_SLICE_MS;
+              if (targetMs > 0 && r.reason === 'budget') { const dt = Math.max(1, Date.now() - sliceT0);
+                const cur = th.sliceInstr || +(process.env.WINE_COOP_SLICE_INSTR || 300000);
+                th.sliceInstr = Math.max(20000, Math.min(300000, Math.round(cur * targetMs / dt))); } } // §2.234 slice 指令預算可調（預設 300k 不變）；§2.279 slices++ 原在註解內永不執行
             th.S = Int32Array.from(cpu.S); th.eip = r.eip; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
             if (process.env.WINE_COOP_DEBUG && (th.slices <= 5 || r.reason !== 'budget')) console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
             if (r.reason === 'halt') { th.state = 'done'; if (process.env.WINE_COOP_DEBUG) console.log('COOP thread done slices=' + th.slices); }

@@ -281,7 +281,17 @@ class Wsrv {
     if (varBytes && varBytes.length) { varP = this.malloc(varBytes.length); this.putBytes(varP, varBytes); }
     this.lastReqCode = reqCode;   // 最近一次請求的索引（診斷用：卡住時記錄等待中的請求，見 DeadlineError）
     const rs = globalThis.__wineReqStats, rsT0 = rs ? performance.now() : 0;   // §2.157 REQSTATS
-    const status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0;
+    let status;
+    try { status = this.exp.wsrv_call(reqCode, reqP, varP, repP) >>> 0; }
+    catch (e) {
+      // wineserver 物件 refcount assert（idle 掛掉實例：close_handle→file_destroy→fd_destroy→release_object refcount=0）：
+      // 不要讓整個遊戲跟著死；記錄請求碼/參數供根因追蹤，回錯誤狀態讓客體自己處理。
+      const hdr = Array.from({ length: 8 }, (_, i) => '0x' + (reqBytes.length >= 4 * i + 4 ? new DataView(reqBytes.buffer, reqBytes.byteOffset).getUint32(4 * i, true).toString(16) : '?')).join(',');
+      console.log('[wine] wineserver assert 已攔截 req=' + reqCode + ' hdr=' + hdr + ' err=' + (e && e.message));
+      if (varP) this.free(varP);
+      if (scratch) this.callBusy = false;
+      return { status: 0xc0000001, reply: new Uint8Array(repSize), replyVar: new Uint8Array(0) };
+    }
     if (rs) { rs.wsrvCallMs = (rs.wsrvCallMs || 0) + (performance.now() - rsT0); rs.wsrvCalls = (rs.wsrvCalls || 0) + 1; }
     sharedSync(this, reqCode); if (process.env.SHAREDDBG) sharedDump('after');
     const reply = this.bytes(repP, repSize);

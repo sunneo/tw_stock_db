@@ -174,6 +174,14 @@ class PcmStreamConverter {
       this.reset();
     }
     let pcm = asBytes(bytes, 'PCM bytes');
+    // canonical 快路徑：44100/stereo/s16 且無 leftover/相位殘留時原樣通過，
+    // 不做 float 解碼+內插+重編碼（合成量測約 0.95ms/100ms 音訊，純浪費）。
+    if (!this.leftover.byteLength && this.buf.length === 0 && this.pos === 0 &&
+        from.sampleRate === this.format.sampleRate && from.channels === this.format.channels && from.bitsPerSample === 16) {
+      const frames = Math.floor(pcm.byteLength / from.frameBytes);
+      this.leftover = pcm.slice(frames * from.frameBytes);
+      return { bytes: pcm.slice(0, frames * from.frameBytes), frames, droppedBytes: 0, clippedSamples: 0, leftoverBytes: this.leftover.byteLength, format: this.format };
+    }
     if (this.leftover.byteLength) {
       const joined = new Uint8Array(this.leftover.byteLength + pcm.byteLength);
       joined.set(this.leftover, 0); joined.set(pcm, this.leftover.byteLength);

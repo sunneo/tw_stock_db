@@ -206,7 +206,9 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.WINE_FERASE_ALL) process.env.WINE_FERASE_ALL = msg.env.WINE_FERASE_ALL;
   if (msg.env && msg.env.WINE_SHELL_INVALIDATE) process.env.WINE_SHELL_INVALIDATE = msg.env.WINE_SHELL_INVALIDATE;   // §2.265 shell invalidate 試驗   // §2.264 fErase 擴圍試驗
   if (msg.env && msg.env.FREERANGE_DEBUG) process.env.FREERANGE_DEBUG = '1'; // §2.128 free_ranges 診斷 // §2.124 虛擬光碟 handle 追蹤 log // §2.123 NtMapViewOfSection 參數 log
-  if (msg.env && msg.env.FDBG) { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }
+  if (msg.env && msg.env.FDBG && String(msg.env.FDBG) !== '0') { process.env.FDBG = '1'; process.onStderr = (b) => post({ type: 'stderr', text: Buffer.from(b).toString('latin1') }); }
+  else { delete process.env.FDBG; process.onStderr = undefined; }   // FDBG=0/unset 真的關：舊版 '0' 是 truthy 反而開啟，且 worker 重用時只設不清
+  for (const k of ['MAPDBG', 'CDDBG', 'WINE_COOP_DEBUG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE']) if (!(msg.env && msg.env[k] && String(msg.env[k]) !== '0')) delete process.env[k];
   if (!A) {
     if (!msg.base) throw new Error('缺少 assets 或 base');
     const prog = (d, t, f) => post({ type: 'progress', done: d, total: t, file: f });

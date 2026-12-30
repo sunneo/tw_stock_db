@@ -165431,7 +165431,12 @@ ${sourceTool.handlerScript}
                     const m = e.data;
                     if (proc && (m.type === 'gui_bitmap' || m.type === 'gui_frame') && proc.jobs.fresh()) m.fresh = true;   // 讀檔完成後才送來的畫面
                     if (m.type === 'stdout') { sawOut = true; if (onOut) onOut(m.bytes); else w(outDec.decode(m.bytes, { stream: true })); }
-                    else if (m.type === 'stderr') w(m.text !== undefined ? m.text : errDec.decode(m.bytes, { stream: true }), true);   // worker_entry 的 FDBG/CD_AUDIO 統計走 {text}，資產錯誤走 {bytes}
+                    else if (m.type === 'stderr') { const txt = m.text !== undefined ? m.text : errDec.decode(m.bytes, { stream: true });
+                        // trace flooding 根治（host 保底）：沒開 FDBG/WINEDEBUG 時濾掉 Wine debug channel 行，
+                        // 不管 env 殘留在哪個 session/termState 都不刷終端機。
+                        const dbgOn = (() => { const e = session.userExportedEnv; const fd = e && e.get('FDBG'); const wd = e && e.get('WINEDEBUG');
+                          return (fd && String(fd) !== '0') || (wd && String(wd).trim() !== '-all' && String(wd).trim() !== ''); })();
+                        w(dbgOn ? txt : txt.replace(/^(trace|fixme|warn|err):[a-zA-Z0-9_]+:.*(?:\r?\n|$)/gm, ''), true); }   // worker_entry 的 FDBG/CD_AUDIO 統計走 {text}，資產錯誤走 {bytes}
                     else if (m.type === 'progress') { const pct = Math.floor(100 * m.done / m.total); if (pct !== lastPct && pct % 20 === 0) { lastPct = pct; session.term.write('\x1b[2m[wine 資產 ' + pct + '%]\x1b[0m\r\n'); } }
                     else if (m.type === 'mount') { const pt = mountPorts.get(m.id); if (pt) pt.onMessage(m); }
                     else if (m.type === 'state') { if (proc) proc.jobs.onMessage(m); }
