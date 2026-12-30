@@ -316,11 +316,31 @@ const FaKnowledgeHost = (function () {
                 const f = FaKnowledge.filterEvidence(res.hits.map((h, i) => ({ text: h.quote, source_title: h.source, source_id: h.source_id, _i: i })), anchors, avoid, null);
                 if (f.dropped) { offTopic = f.dropped; res.hits = f.passages.map((p) => res.hits[p._i]); step('　' + f.dropped + ' 段原文不是在講你問的對象（提到 ' + avoid.join('、') + ' 卻沒提到主題），不當作依據'); }
             }
+            // 跨語言：中文結果太少 → 先問使用者 → 翻英文（線上 AI 優先，連不上 OPUS-MT）→ 英文向量+關鍵字再查 → 合併並註明英文查詢句
+            let englishQuery = null, englishEngine = null, englishDeclined = false;
+            if (!(a && a.no_expand) && typeof FaKiCross !== 'undefined' && FaKiCross.needsEnglish(q, res.hits, lim) && typeof this.translateText === 'function') {
+                let go = !!(a && a.english_ok);
+                if (!go && typeof this.requestUserForm === 'function') {
+                    try { const ans = await this.requestUserForm({ title: FaKiCross.ASK_TITLE, description: FaKiCross.ASK_DESC, choices: ['用英文查', '不用'] }); go = !!(ans && ans.confirmed && ans.answer === '用英文查'); } catch (_) { go = false; }
+                }
+                if (!go) englishDeclined = true;
+                else {
+                    step('🌐 中文結果太少，翻成英文再查…');
+                    const tr = await this.translateText({ text: q, to: 'en', engine: 'auto', onProgress: step }).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
+                    if (tr && tr.ok && tr.text && tr.text.trim() && tr.text.trim() !== q) {
+                        englishQuery = tr.text.trim(); englishEngine = tr.engine || null;
+                        const qve = await this._kiQueryVec(englishQuery).catch(() => ({ vec: null }));
+                        const re = await this._kiRun((store) => store.answer(englishQuery, { minCoverage: 0.06, limit: want, sources: ids, queryVec: qve.vec || undefined, model }));
+                        step('　英文查詢「' + englishQuery + '」：找到 ' + ((re.hits || []).length) + ' 筆，合併中文結果');
+                        res.hits = FaKiCross.mergeHits(res.hits || [], re.hits || [], want); res.found = res.hits.length > 0;
+                    } else step('　（英文翻譯沒成功，維持中文結果）');
+                }
+            }
             const fetched = (res.hits || []).length; const pageHits = (res.hits || []).slice(off, off + lim); const hasMore = fetched >= want && want < 60;
             if (res.hits) res.hits = pageHits; if (off && !pageHits.length) res.found = false;
             const pageMeta = { source: 'ki_ask:' + FaKnowledge.fold(q).slice(0, 40) + (ids ? ':' + ids.join(',') : ''), page: Math.floor(off / lim) + 1, from: off, to: off + pageHits.length, returned: pageHits.length, total: off + pageHits.length, total_exact: false, has_more: hasMore, blocking: false, next_offset: hasMore ? off + lim : null, hint: hasMore ? '可能還有更後面的相符片段：要看就帶 offset=' + (off + lim) + '（同樣的 question），不需要的話不用翻。' : '已經是最後面的相符片段。' };
             if (res.found) for (const h of res.hits) { try { const rel = await this._kiRun((store) => store.relatedOf(h.source_id, h.line_start, h.line_end)); if (rel.length) h.related = rel; } catch (_) { /* */ } }
-            return Object.assign(res, { _page: pageMeta, avoid: avoid.length ? avoid : undefined, dropped_off_topic: offTopic || undefined, expanded_terms: expanded || undefined, semantic: !!qv.vec, semantic_note: qv.vec ? undefined : qv.why + '（只用關鍵字檢索）', how_to_answer: res.found ? '只能根據 hits 裡的 quote 回答，每個說法後面標出處（label：來源、第幾行）；quote 沒講到的就說沒有，不要補充或推測。' : '沒有找到，就照實說在知識庫裡找不到，不要用自己的知識代替。' });
+            return Object.assign(res, { _page: pageMeta, avoid: avoid.length ? avoid : undefined, dropped_off_topic: offTopic || undefined, expanded_terms: expanded || undefined, english_query: englishQuery || undefined, english_engine: englishEngine || undefined, english_declined: englishDeclined || undefined, semantic: !!qv.vec, semantic_note: qv.vec ? undefined : qv.why + '（只用關鍵字檢索）', how_to_answer: res.found ? '只能根據 hits 裡的 quote 回答，每個說法後面標出處（label：來源、第幾行）；quote 沒講到的就說沒有，不要補充或推測。' : '沒有找到，就照實說在知識庫裡找不到，不要用自己的知識代替。' });
         },
         // AI 整理：把找到的原文片段編號交給模型，請它只用這些回答、每句結尾標 [編號]。
         // 程式逐句核對：沒標編號、編號不存在、句子裡的指令／數字／英文識別字在被引用的原文裡找不到的句子，一律丟掉（並告訴使用者丟了幾句）。
