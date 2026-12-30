@@ -483,13 +483,33 @@ function patchCloudflareWording(root) {
     updateLabel.textContent = text;
   }
 
-  // 版本特性：這一版（遠端最新）＋前一版（manifest 的 history[0]）。舊的版本清單沒有 history 時只顯示這一版。
+  // 版本特性：看得出自己是怎麼升級來的、錯過了什麼、新版有什麼。
+  //   v<線上最新> 新版說明
+  //   ------------------
+  //   前一版 v<線上前一版>（與我的版本相同就不重複顯示）
+  //   （錯過的中間版逐版列出）
+  //   我的前一版 v<目前安裝版>
   function releaseNotesHtml(info) {
     const esc = (s) => String(s).replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
-    const section = (label, ver, notes) => `<div style="font-weight:bold; margin:0 0 4px 0;">${label}（v${esc(ver || "?")}）</div>` +
+    const section = (label, ver, notes) => `<div style="font-weight:bold; margin:0 0 4px 0;">${label} v${esc(ver || "?")}</div>` +
       `<div style="color:#93a4b7; white-space:pre-wrap; line-height:1.5; margin:0 0 12px 0;">${esc(notes || "（沒有說明）")}</div>`;
-    const prev = Array.isArray(info.history) ? info.history[0] : null;
-    return section("這一版特性", info.remoteVersion, info.notes) + (prev ? section("前一版特性", prev.version, prev.notes) : "");
+    const hist = Array.isArray(info.history) ? info.history : [];
+    const mine = info.currentVersion != null ? String(info.currentVersion) : null;
+    const remote = info.remoteVersion != null ? String(info.remoteVersion) : null;
+    let html = section("這一版特性", remote, info.notes);
+    const older = hist.filter((h) => h && String(h.version) !== remote);
+    if (!older.length && !mine) return html;
+    html += `<div style="border-top:1px solid #2d3748; margin:0 0 12px 0;"></div>`;
+    older.forEach((h, i) => {
+      const v = String(h.version);
+      if (mine && v === mine) html += section("我的前一版", v, h.notes);
+      else if (mine && +v < +mine) { /* 比我的版本還舊：不是我錯過的，不列 */ }
+      else html += section(i === 0 ? "前一版" : "錯過的版本", v, h.notes);
+    });
+    if (mine && mine !== remote && !older.some((h) => String(h.version) === mine)) {
+      html += section("我的前一版", mine, "（這一版的說明不在線上清單裡）");
+    }
+    return html;
   }
 
   // 已是最新版本時，在按鈕下面列出版本特性；點別處關閉
