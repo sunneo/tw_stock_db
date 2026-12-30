@@ -112,8 +112,10 @@ class Wsrv {
     const u = this.u8(); let e = p;
     while (u[e] !== 0) e++;
     const raw = Buffer.from(u.subarray(p, e));
-    const s = raw.toString('utf8');
-    return Buffer.from(s, 'utf8').equals(raw) ? s : raw.toString('latin1');   // 路徑是 UTF-8；不是合法 UTF-8 的位元組串維持 latin1
+    const s = raw.toString('utf8'), back = Buffer.from(s, 'utf8');
+    let same = back.length === raw.length;
+    for (let i = 0; same && i < raw.length; i++) same = back[i] === raw[i];
+    return same ? s : raw.toString('latin1');   // 路徑是 UTF-8；不是合法 UTF-8 的位元組串維持 latin1（瀏覽器 Buffer 沒有 equals）
   }
   bytes(p, n) { return Uint8Array.from(this.u8().subarray(p, p + n)); }
   putBytes(p, arr) { this.u8().set(arr, p); }
