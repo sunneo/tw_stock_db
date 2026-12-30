@@ -126,10 +126,12 @@
         describe() { return KINDS[this.kind] + (this.label ? '：' + this.label : ''); }
         async _root(part) { if (part === STATES) return (await this.nav.storage.getDirectory()).getDirectoryHandle(STATES, { create: true }); return (await (await this.nav.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })).getDirectoryHandle(part, { create: true }); }
         /** 開一個分區：port＝true 給 Wine 的工作執行緒用（MountPort），否則給頁面用（同步後端） */
-        async _open(kind, label, part, port) {
+        async _open(kind, label, part, port, sub) {
             const T = this.T; if (kind === 'fap') {
-                const rec = await this.resolveFap(label); if (T.ipcSupported() && rec.handle && rec.handle.rootId) { const be = new SubBackend(new T.IpcSyncBackend(rec.handle.rootId), '/' + DIR + '/' + part).init(); return port ? new T.MountPort({ backend: be, writable: true }).open() : be; }
-                const h = await (await rec.handle.getDirectoryHandle(DIR, { create: true })).getDirectoryHandle(part, { create: true }); if (port) return new T.MountPort({ dirHandle: h, writable: true }).open(); const be = new T.WorkerBackend(); await be.init(h, { writable: true }); return be;
+                const dir = sub || (DIR + '/' + part);
+                const rec = await this.resolveFap(label); if (T.ipcSupported() && rec.handle && rec.handle.rootId) { const be = new SubBackend(new T.IpcSyncBackend(rec.handle.rootId), '/' + dir).init(); return port ? new T.MountPort({ backend: be, writable: true }).open() : be; }
+                let h = rec.handle; for (const seg of dir.split('/').filter(Boolean)) h = await h.getDirectoryHandle(seg, { create: true });
+                if (port) return new T.MountPort({ dirHandle: h, writable: true }).open(); const be = new T.WorkerBackend(); await be.init(h, { writable: true }); return be;
             }
             if (!T.supported()) throw new Error('這個環境沒有 SharedArrayBuffer'); const h = kind === 'opfs' ? await this._root(part) : undefined, idb = kind === 'idb' ? DIR + '-' + part : undefined;
             if (port) return new T.MountPort({ dirHandle: h, idb, writable: true }).open(); const be = new T.WorkerBackend(); await be.init(h, { writable: true, idb }); return be;
@@ -146,6 +148,10 @@
         close() { if (this.work) this.work.be.close(); this.work = null; }
         /** Wine 的 C 槽。同時只有一個能寫：拿不到鎖就 writable=false（讀得到、變更只留在記憶體） */
         async openC() { if (this.kind === 'memory') return null; const release = await this.lock('c'); try { const port = await this._open(this.kind, this.label, 'c', true); const close = port.close.bind(port); port.writable = !!release; port.close = () => { close(); if (release) release(); }; return port; } catch (e) { if (release) release(); throw e; } }
+        /** C 槽改放指定 fap 的子資料夾（WINE_PREFIX_FAP 測試用）：drive_c/ 與 registry.json 就在 <label>/<subdir>/ 底下，
+         *  看得見、可備份、可整包複製做 A/B。鎖以 label+subdir 區分，跟預設 C 槽互不擋。 */
+        async openCAt(label, subdir) { const release = await this.lock('c@' + label + '/' + subdir); try { const port = await this._open('fap', label, 'c', true, subdir); const close = port.close.bind(port); port.writable = !!release; port.close = () => { close(); if (release) release(); }; return port; } catch (e) { if (release) release(); throw e; } }
+        async partCAt(label, subdir, fn) { const release = await this.lock('c@' + label + '/' + subdir); if (!release) throw err('EBUSY', '有 Windows 程式正在執行，請先結束它'); let be = null; try { be = await this._open('fap', label, 'c', false, subdir); return await fn(new this.Fap.FapMountFs(be, { label: 'c', writable: true })); } finally { if (be) be.close(); release(); } }
         /** 開一個分區來整理（列大小、清除、匯出入）；c 分區要先拿到鎖。
          *  狀態存檔（wine-states/<程式指紋>/<存檔名>.wsave、.json 由執行器寫，見 wine-native/state_slots.js）一律在 OPFS 最上層，和終端機檔案放在哪裡無關；
          *  檔名各自不同，不用鎖。重置、匯出入、搬移都不碰它，只有「管理」與 winestate rm 會刪 */

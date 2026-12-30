@@ -83887,10 +83887,12 @@ const holder = {};
         describe() { return KINDS[this.kind] + (this.label ? '：' + this.label : ''); }
         async _root(part) { if (part === STATES) return (await this.nav.storage.getDirectory()).getDirectoryHandle(STATES, { create: true }); return (await (await this.nav.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })).getDirectoryHandle(part, { create: true }); }
         /** 開一個分區：port＝true 給 Wine 的工作執行緒用（MountPort），否則給頁面用（同步後端） */
-        async _open(kind, label, part, port) {
+        async _open(kind, label, part, port, sub) {
             const T = this.T; if (kind === 'fap') {
-                const rec = await this.resolveFap(label); if (T.ipcSupported() && rec.handle && rec.handle.rootId) { const be = new SubBackend(new T.IpcSyncBackend(rec.handle.rootId), '/' + DIR + '/' + part).init(); return port ? new T.MountPort({ backend: be, writable: true }).open() : be; }
-                const h = await (await rec.handle.getDirectoryHandle(DIR, { create: true })).getDirectoryHandle(part, { create: true }); if (port) return new T.MountPort({ dirHandle: h, writable: true }).open(); const be = new T.WorkerBackend(); await be.init(h, { writable: true }); return be;
+                const dir = sub || (DIR + '/' + part);
+                const rec = await this.resolveFap(label); if (T.ipcSupported() && rec.handle && rec.handle.rootId) { const be = new SubBackend(new T.IpcSyncBackend(rec.handle.rootId), '/' + dir).init(); return port ? new T.MountPort({ backend: be, writable: true }).open() : be; }
+                let h = rec.handle; for (const seg of dir.split('/').filter(Boolean)) h = await h.getDirectoryHandle(seg, { create: true });
+                if (port) return new T.MountPort({ dirHandle: h, writable: true }).open(); const be = new T.WorkerBackend(); await be.init(h, { writable: true }); return be;
             }
             if (!T.supported()) throw new Error('這個環境沒有 SharedArrayBuffer'); const h = kind === 'opfs' ? await this._root(part) : undefined, idb = kind === 'idb' ? DIR + '-' + part : undefined;
             if (port) return new T.MountPort({ dirHandle: h, idb, writable: true }).open(); const be = new T.WorkerBackend(); await be.init(h, { writable: true, idb }); return be;
@@ -83907,6 +83909,10 @@ const holder = {};
         close() { if (this.work) this.work.be.close(); this.work = null; }
         /** Wine 的 C 槽。同時只有一個能寫：拿不到鎖就 writable=false（讀得到、變更只留在記憶體） */
         async openC() { if (this.kind === 'memory') return null; const release = await this.lock('c'); try { const port = await this._open(this.kind, this.label, 'c', true); const close = port.close.bind(port); port.writable = !!release; port.close = () => { close(); if (release) release(); }; return port; } catch (e) { if (release) release(); throw e; } }
+        /** C 槽改放指定 fap 的子資料夾（WINE_PREFIX_FAP 測試用）：drive_c/ 與 registry.json 就在 <label>/<subdir>/ 底下，
+         *  看得見、可備份、可整包複製做 A/B。鎖以 label+subdir 區分，跟預設 C 槽互不擋。 */
+        async openCAt(label, subdir) { const release = await this.lock('c@' + label + '/' + subdir); try { const port = await this._open('fap', label, 'c', true, subdir); const close = port.close.bind(port); port.writable = !!release; port.close = () => { close(); if (release) release(); }; return port; } catch (e) { if (release) release(); throw e; } }
+        async partCAt(label, subdir, fn) { const release = await this.lock('c@' + label + '/' + subdir); if (!release) throw err('EBUSY', '有 Windows 程式正在執行，請先結束它'); let be = null; try { be = await this._open('fap', label, 'c', false, subdir); return await fn(new this.Fap.FapMountFs(be, { label: 'c', writable: true })); } finally { if (be) be.close(); release(); } }
         /** 開一個分區來整理（列大小、清除、匯出入）；c 分區要先拿到鎖。
          *  狀態存檔（wine-states/<程式指紋>/<存檔名>.wsave、.json 由執行器寫，見 wine-native/state_slots.js）一律在 OPFS 最上層，和終端機檔案放在哪裡無關；
          *  檔名各自不同，不用鎖。重置、匯出入、搬移都不碰它，只有「管理」與 winestate rm 會刪 */
@@ -163561,16 +163567,16 @@ ${sourceTool.handlerScript}
             const files = list.filter((f) => f.rel.includes('/') || !skip.has(f.rel.toLowerCase()));
             const targetWin = 'C:\\Program Files\\' + [tag.Company, tag.Application].filter(Boolean).join('\\');
             const destBase = '/drive_c/Program Files/' + [tag.Company, tag.Application].filter(Boolean).join('/');
-            const priv = await this._privOpen();
-            if (!priv || priv.kind === 'memory') return fail('C 槽目前只用記憶體、不能保存，安裝中止（先在檔案系統設定選保存位置）', 1);
-            say('安裝 ' + tag.Application + (tag.Version ? ' ' + tag.Version : '') + ' → ' + targetWin + '（' + files.length + ' 個檔案，保存區：' + priv.describe() + '）');
+            const priv = await this._privOpen(); const pf = this._winePrefixFap(session);
+            if (!priv || (!pf && priv.kind === 'memory')) return fail('C 槽目前只用記憶體、不能保存，安裝中止（先在檔案系統設定選保存位置，或 export WINE_PREFIX_FAP=<資料夾名稱>）', 1);
+            say('安裝 ' + tag.Application + (tag.Version ? ' ' + tag.Version : '') + ' → ' + targetWin + '（' + files.length + ' 個檔案，保存區：' + (pf ? pf.describe : priv.describe()) + '）');
             const b64 = (s) => { let bin = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); } return btoa(bin); };
             const regKeys = [
                 { p: '\\Registry\\Machine\\Software\\' + [tag.Company, tag.Application, tag.Version].filter(Boolean).join('\\'), vals: { InstallDir: [1, b64(targetWin + '\0')], Version: [1, b64((tag.Version || '') + '\0')], Application: [1, b64(tag.Application + '\0')] } },
                 { p: '\\Registry\\Machine\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + tag.Application, vals: { DisplayName: [1, b64(tag.Application + '\0')], DisplayVersion: [1, b64((tag.Version || '') + '\0')], InstallLocation: [1, b64(targetWin + '\0')], Publisher: [1, b64((tag.Company || '') + '\0')] } },
             ];
             let done = 0, bytes = 0, shown = 0;
-            await priv.part('c', async (fs) => {
+            await this._wineCPart(session, priv, async (fs) => {
                 for (const f of files) {
                     const dest = destBase + '/' + f.rel;
                     if (f.readRange) { // ISO 來源：4MB 分段讀寫，不整檔/整映像載入記憶體
@@ -163688,12 +163694,12 @@ ${sourceTool.handlerScript}
         const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
         const fail = (s, c) => { session.term.write('\x1b[31mwine regedit: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
         try {
-            const priv = await this._privOpen();
-            if (!priv || priv.kind === 'memory') return fail('C 槽目前只用記憶體，沒有保存的登錄', 1);
+            const priv = await this._privOpen(); const pf = this._winePrefixFap(session);
+            if (!priv || (!pf && priv.kind === 'memory')) return fail('C 槽目前只用記憶體，沒有保存的登錄', 1);
             const unb64 = (s) => { const bin = atob(s); let out = ''; for (let i = 0; i + 1 < bin.length; i += 2) out += String.fromCharCode(bin.charCodeAt(i) | (bin.charCodeAt(i + 1) << 8)); return out.replace(/\0+$/, ''); };
             const b64 = (s) => { let bin = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); } return btoa(bin); };
             let code = 0;
-            await priv.part('c', async (fs) => {
+            await this._wineCPart(session, priv, async (fs) => {
                 let journal = { v: 1, keys: [] };
                 try { const old = JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, '/registry.json'))); if (old && old.v === 1) journal = old; } catch (_) { /* 還沒有 */ }
                 if (args[0] === 'set') {
@@ -163707,7 +163713,7 @@ ${sourceTool.handlerScript}
                     const r = fs.flush({ force: true }); if (r.errors && r.errors.length) throw new Error(r.errors[0]);
                     say('已寫入 HKLM\\' + key + '  ' + name + ' = ' + value); return;
                 }
-                say('登錄保存區：' + priv.describe() + ' 的 registry.json（' + journal.keys.length + ' 個機碼）');
+                say('登錄保存區：' + (pf ? pf.describe : priv.describe()) + ' 的 registry.json（' + journal.keys.length + ' 個機碼）');
                 say('底層 system.reg/user.reg 來自 Wine 資產，啟動時套宿主修補後再套這份 journal。');
                 for (const k of journal.keys) {
                     say(k.p.replace(/^\\Registry\\Machine\\/i, 'HKLM\\').replace(/^\\Registry\\User\\/i, 'HKCU\\') + (k.gone ? '（已刪除）' : ''));
@@ -163723,10 +163729,10 @@ ${sourceTool.handlerScript}
         const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
         const fail = (s, c) => { session.term.write('\x1b[31mwine installed: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
         try {
-            const priv = await this._privOpen();
-            if (!priv || priv.kind === 'memory') return fail('C 槽目前只用記憶體，沒有安裝紀錄', 1);
+            const priv = await this._privOpen(); const pf = this._winePrefixFap(session);
+            if (!priv || (!pf && priv.kind === 'memory')) return fail('C 槽目前只用記憶體，沒有安裝紀錄', 1);
             const found = [];
-            await priv.part('c', async (fs) => {
+            await this._wineCPart(session, priv, async (fs) => {
                 const walk = (dir, depth) => { let names = []; try { names = fs.readdirSync(dir); } catch (_) { return; } for (const n of names) { if (n === '.' || n === '..') continue; const p = dir + '/' + n; let st = null; try { st = fs.statSync(p); } catch (_) { continue; } if ((st.mode & 0o170000) === 0o040000) { if (depth < 3) walk(p, depth + 1); } else if (n === 'install-record.json') { try { found.push({ dir, record: JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, p))) }); } catch (_) { /* 壞紀錄略過 */ } } } };
                 walk('/drive_c/Program Files', 0);
             });
@@ -163740,7 +163746,7 @@ ${sourceTool.handlerScript}
             const exeRel = args[1] || hit.record.mainExe;
             if (!exeRel) return fail(hit.record.app + ' 的安裝紀錄沒有主程式，請指定 exe', 1);
             let exeBytes = null; const extraDlls = {};
-            await priv.part('c', async (fs) => {
+            await this._wineCPart(session, priv, async (fs) => {
                 exeBytes = FaPrivFs.F.read(fs, hit.dir + '/' + exeRel);
                 for (const n of fs.readdirSync(hit.dir)) if (/\.dll$/i.test(n)) { const b = FaPrivFs.F.read(fs, hit.dir + '/' + n); if (b.length) extraDlls[n.toLowerCase()] = b; }
             });
@@ -163754,7 +163760,7 @@ ${sourceTool.handlerScript}
     async _terminalWine(session, argsText, guiTimeoutSec, onProc, onOut) {
         const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
         const words = this._terminalTokenizeArgs(argsText);
-        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine mount <光碟 .iso 檔或資料夾> [--no-autorun]（掛 D: 並照 AUTORUN.INF 自動安裝／執行）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
+        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine mount <光碟 .iso 檔或資料夾> [--no-autorun]（掛 D: 並照 AUTORUN.INF 自動安裝／執行）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n      export WINE_PREFIX_FAP=<資料夾名稱>：C 槽改放該 fap 資料夾的 fa-wine-prefix/（測試用，看得見可備份）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
         if (/^winecfg(\.exe)?$/i.test(words[0])) return this._terminalWineCfg(session, words.slice(1));
         if (words[0] === 'setup') return this._terminalWineSetup(session, words.slice(1));
         if (words[0] === 'mount') return this._terminalWineMount(session, words.slice(1), guiTimeoutSec);
@@ -164015,11 +164021,25 @@ ${sourceTool.handlerScript}
         }
         return { id: label, dir, writable: ports.get(label).writable };
     }
-    // Windows 程式的 C 槽與登錄檔：接上永久保存（private_fs.js 的 c 分區）。同時只有一個 Windows 程式能寫；WINE_PERSIST=0 這次不用。接不上就照舊用暫時的 C 槽。
+    // WINE_PREFIX_FAP=<label> 或 /mnt/<label>[/子目錄]：C 槽（drive_c＋registry.json）改放該 fap 資料夾，
+    // 方便測試與量效能（看得見、可備份、整包複製做 A/B）。沒給子目錄就用 <label>/fa-wine-prefix，不污染根目錄。
+    _winePrefixFap(session) {
+        const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_PREFIX_FAP')) ?? '').trim().replace(/\\/g, '/');
+        if (!v || v === '0') return null;
+        const m = /^(?:fap:)?(?:\/mnt\/)?([^/]+)(?:\/(.+?))?\/?$/.exec(v); if (!m) return null;
+        const sub = (m[2] || 'fa-wine-prefix').split('/').filter((s) => s && s !== '.' && s !== '..').join('/');
+        return sub ? { label: m[1], subdir: sub, describe: 'fap 資料夾 ' + m[1] + '/' + sub } : null;
+    }
+    async _wineCPart(session, priv, fn) { const pf = this._winePrefixFap(session); return pf ? priv.partCAt(pf.label, pf.subdir, fn) : priv.part('c', fn); }
+    // Windows 程式的 C 槽與登錄檔：接上永久保存（private_fs.js 的 c 分區；WINE_PREFIX_FAP 指定時改放該 fap）。
+    // 同時只有一個 Windows 程式能寫；WINE_PERSIST=0 這次不用。接不上就照舊用暫時的 C 槽。
     async _privWineC(session, ports, w) {
         if (ports.has('#c') || String((session.userExportedEnv && session.userExportedEnv.get('WINE_PERSIST')) ?? '').trim() === '0') return;
         try {
-            const p = await this._privOpen(); if (!p || p.kind === 'memory') return; const port = await p.openC(); if (!port) return;
+            const p = await this._privOpen(); if (!p) return; const pf = this._winePrefixFap(session);
+            if (!pf && p.kind === 'memory') return;
+            const port = pf ? await p.openCAt(pf.label, pf.subdir) : await p.openC(); if (!port) return;
+            if (pf) w('[wine] C 槽在 ' + pf.describe + '（WINE_PREFIX_FAP）\n', true);
             try { const c = new MessageChannel(); c.port1.postMessage(port.sab); c.port1.close(); c.port2.close(); } catch (_) { port.close(); return; }
             ports.set('#c', port); this._privMark(true); if (!port.writable) w('[wine] 另一個 Windows 程式正在使用 C 槽：看得到保存的檔案，但這次對 C 槽與登錄檔的變更不會保存\n', true);
         } catch (e) { w('[wine] C 槽與登錄檔這次不會保存：' + String((e && e.message) || e) + '\n', true); }
