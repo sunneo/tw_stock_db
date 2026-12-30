@@ -273,6 +273,8 @@ embed('renderer/src/chat/route_deadline.js', 'ROUTEDEADLINE-BEGIN', 'ROUTEDEADLI
 embed('renderer/src/chat/router_reply.js', 'ROUTERREPLY-BEGIN', 'ROUTERREPLY-END', 'FA_ROUTER_REPLY_SRC');
 // 遠端收件對話（renderer/src/chat/remote_inbox.js，純函式、UMD）：子對話 S6，遠端需求統一成子對話。同上，嵌入後用 new Function 載入。
 embed('renderer/src/chat/remote_inbox.js', 'REMOTEINBOX-BEGIN', 'REMOTEINBOX-END', 'FA_REMOTE_INBOX_SRC');
+// 送出佇列（renderer/src/chat/send_queue.js，純函式、UMD）：忙碌時送出排隊、Send Now 插隊。同上，嵌入後用 new Function 載入。
+embed('renderer/src/chat/send_queue.js', 'SENDQUEUE-BEGIN', 'SENDQUEUE-END', 'FA_SEND_QUEUE_SRC');
 // 訓練結果回饋核心（renderer/src/training-bridge/feedback_core.js，純函式、UMD）：訓練事件→AI 對話，摘要硬上限 1500 字元、忙碌只排隊。同上，嵌入後用 new Function 載入。接線區塊 TRAINFB-WIRE 是手寫的，不在這裡生成。
 embed('renderer/src/training-bridge/feedback_core.js', 'TRAINFB-BEGIN', 'TRAINFB-END', 'FA_TRAIN_FB_SRC');
 function embedBehavior() {

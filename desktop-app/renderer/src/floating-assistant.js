@@ -5032,6 +5032,9 @@ const FA_CHAT_TREE_SRC = "// 對話樹（純函式，不碰 DOM、不做 I/O）�
 /* CHATDELETE-BEGIN */
 const FA_CHAT_DELETE_SRC = "// 批次刪除子對話（純函式，不碰 DOM、不做 I/O、不呼叫模型）。子對話 S7。\n// 只刪「子對話」（有效 parentId 的對話）。永遠不刪根對話、孤兒（視為根）、遠端收件對話（kind:'remote-inbox'）。\n// 子對話的子孫一併刪除（由 descendantsDeleted 回報數量）。\n// 進行中（status 為 running 或 waiting_user，或 busyIds 裡的）：預設跳過；includeRunning 為真才包含（執行端要先中止再刪）。\n// 進行中的判斷含子孫：子樹裡任一筆進行中，整棵子樹跳過（避免只刪掉其中一段）。\n//\n// planDelete(chats, opts) → { toDelete:[{id,title}], skipped:[{id,title,reason}], descendantsDeleted:n, error? }\n//   opts.parentId        父對話 id（filter 不是 'ids' 時必填）\n//   opts.filter          'done' | 'failed' | 'done_or_failed' | 'all' | 'ids'\n//   opts.ids             filter 為 'ids' 時的 id 清單（可含不存在或根對話，會列入 skipped）\n//   opts.includeRunning  是否包含進行中的（預設 false）\n//   opts.busyIds         執行端額外標記為進行中的 id 清單（例如 ctx.isResponding）\n//\n// skipped 的 reason：not_found | not_child | not_under_parent | remote_inbox | in_progress | descendant_in_progress | remote_inbox_descendant\n// 嵌入時用 new Function('module', SRC) 載入，不能 require；樹模組由呼叫端傳入：createDelete(AiChatTree 模組)。\n(function (root) {\n  'use strict';\n\n  var FILTERS = ['done', 'failed', 'done_or_failed', 'all', 'ids'];\n  var IN_PROGRESS = ['running', 'waiting_user'];\n\n  function isRemoteInbox(c) { return !!c && c.kind === 'remote-inbox'; }\n\n  function createDelete(Tree) {\n  function planDelete(chats, opts) {\n    var o = opts || {};\n    var out = { toDelete: [], skipped: [], descendantsDeleted: 0 };\n    if (FILTERS.indexOf(o.filter) < 0) { out.error = 'unknown_filter'; return out; }\n    var includeRunning = o.includeRunning === true;\n    var busy = Object.create(null);\n    (Array.isArray(o.busyIds) ? o.busyIds : []).forEach(function (id) { busy[String(id)] = true; });\n\n    var list = Tree.normalizeChats(Array.isArray(chats) ? chats : []);\n    var tree = Tree.buildTree(list);\n    var byId = tree.byId;\n    var parentId = o.parentId == null || o.parentId === '' ? null : String(o.parentId);\n    if (o.filter !== 'ids' && parentId === null) { out.error = 'no_parent'; return out; }\n\n    function titleOf(n) { return n ? String(n.title || '') : ''; }\n    function skip(id, n, reason) { out.skipped.push({ id: id, title: titleOf(n), reason: reason }); }\n    function isInProgress(n) { return IN_PROGRESS.indexOf(n.status) >= 0 || !!busy[String(n.id)]; }\n    function isChild(n) { return !!tree.effParent.get(n); }\n    // n 是否在 ancestorId 底下（直接或間接）；沿有效父鏈往上走，帶步數上限防環\n    function isUnder(n, ancestorId) {\n      var cur = n; var guard = 0;\n      while (cur && guard++ < list.length + 1) {\n        var p = tree.effParent.get(cur);\n        if (p === null || p === undefined) return false;\n        if (String(p) === ancestorId) return true;\n        cur = byId[String(p)];\n      }\n      return false;\n    }\n    // 子樹（不含自己），深度優先，visited 防環\n    function subtreeOf(n) {\n      var acc = []; var visited = Object.create(null); visited[String(n.id)] = true;\n      var stack = (tree.children[String(n.id)] || []).slice();\n      while (stack.length) {\n        var k = stack.pop(); var key = String(k.id);\n        if (visited[key]) continue; visited[key] = true; acc.push(k);\n        (tree.children[key] || []).forEach(function (x) { stack.push(x); });\n      }\n      return acc;\n    }\n\n    // 1. 收集候選（explicit）\n    var candidates = [];\n    if (o.filter === 'ids') {\n      var ids = Array.isArray(o.ids) ? o.ids.map(String) : [];\n      var picked = Object.create(null);\n      ids.forEach(function (id) {\n        if (picked[id]) return; picked[id] = true;\n        var n = byId[id];\n        if (!n) { skip(id, null, 'not_found'); return; }\n        if (isRemoteInbox(n)) { skip(id, n, 'remote_inbox'); return; }\n        if (!isChild(n)) { skip(id, n, 'not_child'); return; }\n        if (parentId !== null && !isUnder(n, parentId)) { skip(id, n, 'not_under_parent'); return; }\n        candidates.push(n);\n      });\n    } else {\n      var direct = (tree.children[parentId] || []).slice();\n      direct.forEach(function (c) {\n        var st = c.status;\n        var match = o.filter === 'all' ||\n          (o.filter === 'done' && st === 'done') ||\n          (o.filter === 'failed' && st === 'failed') ||\n          (o.filter === 'done_or_failed' && (st === 'done' || st === 'failed'));\n        if (match) candidates.push(c);\n      });\n    }\n\n    // 2. 逐一處理候選：進行中或含受保護收件對話的子樹整棵跳過；其餘加入刪除清單（子孫一併）\n    var seen = Object.create(null);\n    candidates.forEach(function (n) {\n      var key = String(n.id);\n      if (seen[key]) return;\n      if (isRemoteInbox(n)) { skip(key, n, 'remote_inbox'); return; }\n      var sub = subtreeOf(n);\n      if (!includeRunning) {\n        if (isInProgress(n)) { skip(key, n, 'in_progress'); return; }\n        if (sub.some(isInProgress)) { skip(key, n, 'descendant_in_progress'); return; }\n      }\n      if (sub.some(isRemoteInbox)) { skip(key, n, 'remote_inbox_descendant'); return; }\n      seen[key] = true;\n      out.toDelete.push({ id: key, title: titleOf(n) });\n      sub.forEach(function (d) {\n        var dk = String(d.id);\n        if (seen[dk]) return;\n        seen[dk] = true;\n        out.toDelete.push({ id: dk, title: titleOf(d) });\n        out.descendantsDeleted++;\n      });\n    });\n    return out;\n  }\n\n  return { planDelete: planDelete, FILTERS: FILTERS };\n  }\n\n  var api = { createDelete: createDelete };\n  if (typeof module === 'object' && module.exports) { module.exports = api; } else { root.AiChatDelete = api; }\n}(typeof self !== 'undefined' ? self : this));\n";
 /* CHATDELETE-END */
+/* SENDQUEUE-BEGIN */
+const FA_SEND_QUEUE_SRC = "// 送出佇列（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 使用者要求（2026-12-29）：AI 還在跑的時候可以一直送出需求，排在後面依序執行，\n// 不用等現在的完成；Send Now＝停止目前的回應、這一則插到佇列最前面立刻送，\n// 後面原本排隊的保留、不清空。\n//\n// 這個模組只管佇列本身的順序與判斷，執行（真的送出）由 floating-assistant.js 負責：\n//   createQueue() → { items, enqueue, enqueueFront, dequeue, peek, cancel, clear, size, list }\n//   snapshotItem({ id, text, attachments, mentionHint, armedSkill, rgTarget, mode, at })\n//     → 佇列項目。文字與附件清單在入列當下固定：之後輸入框再加的附件不會被這一則偷走，\n//       這一則的附件也不會因為後來的送出而消失。附件物件本身保留參照，\n//       上傳中的附件完成後 status 會更新，執行時讀得到。\n//   decide({ busy, waitingAnswer, mode }) → 'run' | 'queue' | 'now' | 'answer'\n//     busy＝這個對話有工作進行中；waitingAnswer＝目前這一輪在等使用者回答\n//     （選擇題卡片／可補充的表單），這時打字是「回答」，不能排到佇列後面，\n//     不然會死鎖（等回答的那一輪永遠等不到，佇列也永遠輪不到）。\n//     mode='now'（Send Now）忙碌時回 'now'：呼叫端先停目前的工作、把項目插到最前面。\n//   preview(item, maxChars) → 佇列清單上顯示的一行摘要。\n//\n// 嵌入時用 new Function('module', SRC) 載入，不能 require。\n(function (root) {\n  'use strict';\n\n  function snapshotItem(input) {\n    var o = input || {};\n    return {\n      id: o.id != null ? String(o.id) : '',\n      text: String(o.text == null ? '' : o.text),\n      attachments: Array.isArray(o.attachments) ? o.attachments.slice() : [],\n      mentionHint: String(o.mentionHint || ''),\n      armedSkill: o.armedSkill ? Object.assign({}, o.armedSkill) : null,\n      rgTarget: o.rgTarget != null ? o.rgTarget : null,\n      mode: o.mode === 'now' ? 'now' : 'queue',\n      at: typeof o.at === 'number' ? o.at : 0,\n    };\n  }\n\n  function createQueue() {\n    var items = [];\n    return {\n      items: items,\n      enqueue: function (item) { items.push(item); return item; },\n      // Send Now：插到最前面，原本排隊的依序往後，不清空。\n      enqueueFront: function (item) { items.unshift(item); return item; },\n      dequeue: function () { return items.length ? items.shift() : null; },\n      peek: function () { return items.length ? items[0] : null; },\n      cancel: function (id) {\n        var k = String(id);\n        for (var i = 0; i < items.length; i++) {\n          if (String(items[i].id) === k) { items.splice(i, 1); return true; }\n        }\n        return false;\n      },\n      clear: function () { var n = items.length; items.length = 0; return n; },\n      size: function () { return items.length; },\n      list: function () { return items.slice(); },\n    };\n  }\n\n  function decide(state) {\n    var s = state || {};\n    if (s.mode === 'now') return s.busy ? 'now' : 'run';\n    if (s.waitingAnswer) return 'answer';\n    return s.busy ? 'queue' : 'run';\n  }\n\n  function preview(item, maxChars) {\n    var max = typeof maxChars === 'number' && maxChars > 0 ? maxChars : 60;\n    var text = String((item && item.text) || '').replace(/\\s+/g, ' ').trim();\n    var n = item && Array.isArray(item.attachments) ? item.attachments.length : 0;\n    var label = text || (n ? '（只有附件）' : '（空白）');\n    if (label.length > max) label = label.slice(0, max) + '…';\n    if (n) label += ' 📎×' + n;\n    if (item && item.mode === 'now') label = '⏩ ' + label;\n    return label;\n  }\n\n  var api = { createQueue: createQueue, snapshotItem: snapshotItem, decide: decide, preview: preview };\n  if (typeof module === 'object' && module.exports) { module.exports = api; } else { root.AiSendQueue = api; }\n}(typeof self !== 'undefined' ? self : this));\n";
+/* SENDQUEUE-END */
 /* TOPICLOCAL-BEGIN */
 const FA_TOPIC_LOCAL_SRC = "// 本地話題偵測（純函式，不碰 DOM、不做 I/O、不呼叫模型）。\n// 取代「每則訊息都等模型判斷話題轉移」的 _checkTopicTransition（子對話 S2）。\n// 所有函式都回傳新值，不修改傳入的物件。\n//\n// 指紋（fingerprint）：可序列化的詞頻表 { token: count }，JSON 友善。\n//   - 中文（CJK）：連續中文字取二元組（bigram）；單一中文字取一元組\n//   - 英文與數字：小寫單字\n//   - 常見虛詞與口頭禪（見 STOP_TOKENS）不計入，避免「幫我」「一張」讓所有話題都像\n//\n// 判斷流程（detectShift）：\n//   1. 沒有目前話題（對話剛開始）→ 不判轉移（呼叫端把這則設為目前話題）\n//   2. 沒有實質內容（只有「好」「繼續」「謝謝」等）→ 不判轉移\n//   3. 與目前話題相似度 >= sameThreshold → 同話題，不轉移\n//   4. 與某個候選話題（舊話題的指紋）相似度 >= matchThreshold → 轉移，matchedTopicId 指向它\n//   5. 以「再／又／加／改／換成／also／again…」開頭的短句 → 視為延續（例如「再加一隻狗」），不轉移\n//   6. 其餘 → 轉移（新話題）\n//\n// 門檻自己決定的理由（使用者決定「選速度快的方式，誤判寧可多開」，所以偏向判轉移）：\n//   - sameThreshold = 0.25：兩則訊息的餘弦相似度要有四分之一的詞重疊才算同話題。\n//     手算「再畫一張狗的圖」與畫圖話題約 0.34，「幫我創作一首音樂」與畫圖約 0（測試中可驗證）。\n//     0.25 比 0.5 寬鬆，能接住「同一任務換個東西」的訊息，但不會讓無關話題被算成同一個。\n//   - matchThreshold = 0.25：與舊話題的判定門檻與 sameThreshold 相同，避免兩套標準互相打架。\n//   - 這兩個值是經驗值，用測試案例校準，可由 opts 覆寫；真實使用者訊息的誤判率尚未量測。\n//\n// 指紋大小：mergeFingerprint 預設只保留前 40 個詞。理由：話題的核心詞會反覆出現，\n//   次數高的留下，一次性的詞被擠掉；40 個詞大約能容納十來則內容訊息，又不會讓比對變慢。\n\n(function (root, factory) {\n  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.AiTopicLocal = factory(); }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var DEFAULT_MAX_TERMS = 40;\n  var DEFAULT_SAME_THRESHOLD = 0.25;\n  var DEFAULT_MATCH_THRESHOLD = 0.25;\n\n  // 中文二元組停用：虛詞、量詞組、客套語。這些出現在幾乎所有話題裡，不代表話題內容。\n  var STOP_CJK_BIGRAMS = [\n    '幫我', '我的', '你的', '請你', '可以', '一張', '一隻', '一首', '一個', '一下',\n    '這個', '那個', '什麼', '怎麼', '一些', '還是', '然後', '但是', '因為', '所以',\n    '如果', '就是', '我們', '你們', '這樣', '那樣', '不要', '需要', '已經', '謝謝',\n    '繼續', '好的', '我要', '要的', '麻煩'\n  ];\n  var STOP_EN_WORDS = [\n    'the', 'a', 'an', 'and', 'or', 'to', 'of', 'in', 'on', 'for', 'with', 'is', 'are',\n    'it', 'this', 'that', 'please', 'can', 'you', 'me', 'my', 'i', 'be', 'do'\n  ];\n  var STOP_CJK = {};\n  STOP_CJK_BIGRAMS.forEach(function (w) { STOP_CJK[w] = true; });\n  var STOP_EN = {};\n  STOP_EN_WORDS.forEach(function (w) { STOP_EN[w] = true; });\n\n  // 整句就是這些（去掉句尾標點、小寫後比對）→ 沒有新話題內容，不判轉移\n  var TRIVIAL = {\n    '好': 1, '好的': 1, '好啊': 1, '繼續': 1, '謝謝': 1, '謝謝你': 1, '對': 1, '對的': 1,\n    '是': 1, '是的': 1, '不是': 1, '嗯': 1, '喔': 1, '了解': 1, '再來一個': 1, '改一下': 1,\n    'ok': 1, 'okay': 1, 'yes': 1, 'no': 1, 'thanks': 1, 'thank you': 1, 'continue': 1,\n    'sure': 1, 'good': 1, 'cool': 1, 'right': 1\n  };\n\n  // 延續的開頭：中文「再／又／也／還」可加可不加，接「加／多／來／改／換成／換一／同樣／一樣／繼續／接著」；\n  // 英文整詞開頭 also／again／another／more／add／continue。\n  // 注意：「再畫一張狗的圖」不符合（畫不在清單內），交給候選話題比對處理。\n  // S8 步驟 D 補上「然後」「還要」「也說」「也講」開頭（語料中「然後呢」「還要再詳細一點」「也說說它的經濟」是明確的接續語，原清單漏了）。\n  // 這四個前綴也會漏掉以它們開頭的短新需求（例如「還要幫我寫一首詩」），語料裡留有這個反例，見 topic_corpus.json。\n  var CONTINUATION_RE = /^((再|又|也|還)?(加|多|來|改|換成|換一|同樣|一樣|繼續|接著))|^(然後|還要|也說|也講)|^(also|again|another|more|add|continue|one more)\\b/i;\n  // S8 步驟 D：延續句必須「短」才算。超過這個字數的通常是完整的新需求（例如「來個新的題目：寫一個猜數字遊戲」），不是接續語。\n  // 12 字：語料中最長的延續句是「再來一個範例」（6 字）、「還要再詳細一點」（7 字）；12 字留足餘裕，又不會把一整句新需求當延續。\n  var CONTINUATION_MAX_LEN = 12;\n  // 單獨的「來」開頭（不是「再來」「又來」「也來」「還來」）只有很短才是延續：「來一個」「來一份」是接續，「來一首音樂的歌」「來聊聊投資」是新需求。\n  // 4 字：「來一個」「來一份」3 字、「來兩張」4 字；「來一首音樂的歌」7 字。\n  var BARE_LAI_MAX_LEN = 4;\n  function isContinuation(text) {\n    var t = String(text == null ? '' : text).trim();\n    if (!CONTINUATION_RE.test(t)) return false;\n    // 中文以字元數計；英文字元數偏長，改以單字數計（上限 6 字，例如 \"add another dog\" 3 字、\"one more please\" 3 字）\n    if (/[一-鿿]/.test(t)) {\n      if (t.length > CONTINUATION_MAX_LEN) return false;\n      if (/^來/.test(t) && t.length > BARE_LAI_MAX_LEN) return false;\n    } else if (t.split(/\\s+/).length > 6) return false;\n    return true;\n  }\n\n  var CJK_RUN = /[㐀-鿿豈-﫿]+/g;\n  var ASCII_RUN = /[a-z0-9]+/g;\n\n  function tokensOf(text) {\n    var s = String(text == null ? '' : text).toLowerCase();\n    var out = [];\n    var m;\n    CJK_RUN.lastIndex = 0;\n    while ((m = CJK_RUN.exec(s)) !== null) {\n      var run = m[0];\n      if (run.length === 1) {\n        out.push(run);\n      } else {\n        for (var i = 0; i + 1 < run.length; i++) {\n          var bg = run.substr(i, 2);\n          if (!STOP_CJK[bg]) out.push(bg);\n        }\n      }\n    }\n    ASCII_RUN.lastIndex = 0;\n    while ((m = ASCII_RUN.exec(s)) !== null) {\n      if (!STOP_EN[m[0]]) out.push(m[0]);\n    }\n    return out;\n  }\n\n  // 文字 → 詞頻表（純物件，可 JSON 序列化）\n  function fingerprintOf(text) {\n    var fp = {};\n    var toks = tokensOf(text);\n    for (var i = 0; i < toks.length; i++) {\n      fp[toks[i]] = (fp[toks[i]] || 0) + 1;\n    }\n    return fp;\n  }\n\n  function isEmptyFp(fp) {\n    return !fp || typeof fp !== 'object' || Object.keys(fp).length === 0;\n  }\n\n  // 把新訊息併入話題指紋，並只保留次數最多的 max 個詞（同次數依詞字典序，結果確定）\n  function mergeFingerprint(fp, text, max) {\n    var limit = typeof max === 'number' && max > 0 ? max : DEFAULT_MAX_TERMS;\n    var merged = {};\n    var src = fp && typeof fp === 'object' ? fp : {};\n    Object.keys(src).forEach(function (k) { merged[k] = src[k]; });\n    var add = fingerprintOf(text);\n    Object.keys(add).forEach(function (k) { merged[k] = (merged[k] || 0) + add[k]; });\n    var keys = Object.keys(merged);\n    if (keys.length <= limit) return merged;\n    keys.sort(function (a, b) {\n      if (merged[b] !== merged[a]) return merged[b] - merged[a];\n      return a < b ? -1 : a > b ? 1 : 0;\n    });\n    var kept = {};\n    keys.slice(0, limit).forEach(function (k) { kept[k] = merged[k]; });\n    return kept;\n  }\n\n  // 餘弦相似度，範圍 0–1；任一邊為空回傳 0\n  function similarity(a, b) {\n    if (isEmptyFp(a) || isEmptyFp(b)) return 0;\n    var small = Object.keys(a).length <= Object.keys(b).length ? a : b;\n    var large = small === a ? b : a;\n    var dot = 0;\n    Object.keys(small).forEach(function (k) {\n      if (large[k]) dot += small[k] * large[k];\n    });\n    if (dot === 0) return 0;\n    var na = 0; Object.keys(a).forEach(function (k) { na += a[k] * a[k]; });\n    var nb = 0; Object.keys(b).forEach(function (k) { nb += b[k] * b[k]; });\n    return dot / (Math.sqrt(na) * Math.sqrt(nb));\n  }\n\n  function isTrivial(text) {\n    var t = String(text == null ? '' : text).trim().toLowerCase().replace(/[。！？!?．,，、~～]+$/g, '').trim();\n    // 少於 2 個字元（例如單獨一個「我」）視為太短，不足以代表一個新話題\n    return t.length < 2 || TRIVIAL[t] === 1;\n  }\n\n  // candidates：[{ id, fingerprint }]，通常是舊的（已被轉出的）話題或子對話\n  function detectShift(current, candidates, text, opts) {\n    var o = opts || {};\n    var sameT = typeof o.sameThreshold === 'number' ? o.sameThreshold : DEFAULT_SAME_THRESHOLD;\n    var matchT = typeof o.matchThreshold === 'number' ? o.matchThreshold : DEFAULT_MATCH_THRESHOLD;\n    var none = { isShifted: false, score: 0, matchedTopicId: null, reason: '' };\n\n    if (isEmptyFp(current)) { none.reason = 'no-current-topic'; return none; }\n\n    var fp = fingerprintOf(text);\n    if (isTrivial(text) || isEmptyFp(fp)) { none.reason = 'trivial'; return none; }\n\n    var sCur = similarity(fp, current);\n    if (sCur >= sameT) return { isShifted: false, score: sCur, matchedTopicId: null, reason: 'same-topic' };\n\n    var best = null;\n    var list = Array.isArray(candidates) ? candidates : [];\n    for (var i = 0; i < list.length; i++) {\n      var c = list[i];\n      if (!c || isEmptyFp(c.fingerprint)) continue;\n      var s = similarity(fp, c.fingerprint);\n      if (s >= matchT && (best === null || s > best.score)) best = { id: c.id, score: s };\n    }\n    if (best) return { isShifted: true, score: sCur, matchedTopicId: best.id, reason: 'returned-to-earlier-topic' };\n\n    if (isContinuation(text)) {\n      return { isShifted: false, score: sCur, matchedTopicId: null, reason: 'continuation-phrase' };\n    }\n    return { isShifted: true, score: sCur, matchedTopicId: null, reason: 'new-topic' };\n  }\n\n  return {\n    fingerprintOf: fingerprintOf,\n    mergeFingerprint: mergeFingerprint,\n    similarity: similarity,\n    detectShift: detectShift,\n    DEFAULT_MAX_TERMS: DEFAULT_MAX_TERMS,\n    DEFAULT_SAME_THRESHOLD: DEFAULT_SAME_THRESHOLD,\n    DEFAULT_MATCH_THRESHOLD: DEFAULT_MATCH_THRESHOLD\n  };\n}));\n";
 /* TOPICLOCAL-END */
@@ -16441,8 +16444,8 @@ return { MAXTOK, VOCAB, SOURCE, CKPT_VERSION, CKPT_KIND, CKPT_TENSORS, metaOf, i
 }).call(null, undefined, holder);
 return holder;
 })();
-const FA_STUDIO_SEED_COUNTS = {"algo2":{"total":15,"train":15,"holdout":0,"file":"renderer/src/uml/domain_algo2.test.js"},"avaudio":{"total":2,"train":1,"holdout":1,"file":"renderer/src/uml/domain_avpsycho.test.js"},"avbits":{"total":23,"train":16,"holdout":7,"file":"renderer/src/uml/domain_avbits.test.js"},"avimage":{"total":12,"train":5,"holdout":7,"file":"renderer/src/uml/domain_avimage.test.js"},"binfmt":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"bmpx":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"ds":{"total":40,"train":29,"holdout":11,"file":"renderer/src/uml/domain_ds.test.js"},"dsp":{"total":18,"train":18,"holdout":0,"file":"renderer/src/uml/seeds/domain_dsp.json","counted":"json"},"fieldcount":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"inflate":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_inflate.test.js"},"tarx":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_tarx.test.js"},"png":{"total":8,"train":6,"holdout":2,"file":"renderer/src/uml/domain_png.test.js"},"gif":{"total":9,"train":7,"holdout":2,"file":"renderer/src/uml/domain_gif.test.js"},"pcx":{"total":9,"train":7,"holdout":2,"file":"renderer/src/uml/domain_pcx.test.js"},"jpeg":{"total":7,"train":5,"holdout":2,"file":"renderer/src/uml/domain_jpeg.test.js"},"fs":{"total":40,"train":31,"holdout":9,"file":"renderer/src/uml/domain_fs.test.js"},"graph2":{"total":17,"train":13,"holdout":4,"file":"renderer/src/uml/domain_graph2.test.js"},"graph3":{"total":34,"train":19,"holdout":15,"file":"renderer/src/uml/domain_graph3.test.js"},"h264cabac":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264cabac.test.js"},"h264dec":{"total":3,"train":2,"holdout":1,"file":"renderer/src/uml/domain_h264totalzeros.test.js"},"h264motion":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264motion.test.js"},"h264pb":{"total":14,"train":7,"holdout":7,"file":"renderer/src/uml/domain_h264pb.test.js"},"linuxfmt":{"total":10,"train":6,"holdout":4,"file":"renderer/src/uml/domain_linuxfmt.test.js"},"linuxreal":{"total":24,"train":19,"holdout":5,"file":"renderer/src/uml/domain_linuxreal.test.js"},"linuxsem":{"total":37,"train":27,"holdout":10,"file":"renderer/src/uml/domain_linuxsem.test.js"},"linuxtext":{"total":19,"train":14,"holdout":5,"file":"renderer/src/uml/domain_linuxtext.test.js"},"lzma":{"total":10,"train":7,"holdout":3,"file":"renderer/src/uml/domain_lzma.test.js"},"os":{"total":24,"train":17,"holdout":7,"file":"renderer/src/uml/domain_os.test.js"},"par":{"total":18,"train":13,"holdout":5,"file":"renderer/src/uml/domain_par.test.js"},"par2":{"total":9,"train":6,"holdout":3,"file":"renderer/src/uml/domain_par2.test.js"},"par3":{"total":16,"train":11,"holdout":5,"file":"renderer/src/uml/domain_par3.test.js"},"sync":{"total":12,"train":8,"holdout":4,"file":"renderer/src/uml/domain_sync.test.js"},"sync2":{"total":22,"train":15,"holdout":7,"file":"renderer/src/uml/domain_sync2.test.js"},"twofile":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_twofile.test.js"}};
-const FA_STUDIO_LORA_DATA = {"datasets":[{"name":"app_snapshot_tools","rows":428,"counted_by":"各表筆數加總","file":"lora-train/data/app_snapshot_tools.json","bytes":164838},{"name":"coverage_when2call","rows":1266,"counted_by":"rows","file":"lora-train/data/coverage_when2call.json","bytes":7905},{"name":"llvm_opt_search","rows":284,"counted_by":"各表筆數加總","file":"lora-train/data/llvm_opt_search.json","bytes":1220107},{"name":"real_tools_all","rows":322,"counted_by":"total","file":"lora-train/data/real_tools_all.json","bytes":498949},{"name":"ref_facts","rows":180,"counted_by":"各表筆數加總","file":"lora-train/data/ref_facts.json","bytes":8146}],"generators":["lora-train/gen/gen_agent.js","lora-train/gen/gen_blockly_matrix.js","lora-train/gen/gen_code_split.js","lora-train/gen/gen_colu.js","lora-train/gen/gen_colu_full.js","lora-train/gen/gen_fn_template.js","lora-train/gen/gen_git_heldout.js","lora-train/gen/gen_llvm_opt.js","lora-train/gen/gen_natural.js","lora-train/gen/gen_reading.js","lora-train/gen/gen_think_stack.js","lora-train/gen/gen_tool_routing.js","lora-train/gen/gen_tool_routing_full.js","lora-train/gen/gen_uml_design.js","lora-train/gen/gen_uml_edit.js","lora-train/gen/gen_uml_multi.js","lora-train/gen/gen_when2call.js","lora-train/gen/gen_wiring.js","lora-train/gen/merge_dataset.js","lora-train/gen/w2c_common.js"]}; // 領域包種子題數（建置時由 scripts/domain-seed-counts.js 從 domain_*.test.js 算出；打包後沒有測試檔）
+const FA_STUDIO_SEED_COUNTS = {"algo2":{"total":15,"train":15,"holdout":0,"file":"renderer/src/uml/domain_algo2.test.js"},"avaudio":{"total":2,"train":1,"holdout":1,"file":"renderer/src/uml/domain_avpsycho.test.js"},"?domain_avbits.test.js":{"error":"測試檔在載入時呼叫 process.exit(0)，略過：domain_avbits.test.js","file":"renderer/src/uml/domain_avbits.test.js"},"avimage":{"total":12,"train":5,"holdout":7,"file":"renderer/src/uml/domain_avimage.test.js"},"binfmt":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"bmpx":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"ds":{"total":40,"train":29,"holdout":11,"file":"renderer/src/uml/domain_ds.test.js"},"dsp":{"total":18,"train":18,"holdout":0,"file":"renderer/src/uml/seeds/domain_dsp.json","counted":"json"},"fieldcount":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"inflate":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_inflate.test.js"},"tarx":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_tarx.test.js"},"png":{"total":8,"train":6,"holdout":2,"file":"renderer/src/uml/domain_png.test.js"},"gif":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"pcx":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"jpeg":{"total":27,"train":0,"holdout":27,"file":"renderer/src/uml/domain_fresh_holdout_v3.test.js","shared_with":["inflate","tarx","bmpx","png","gif","pcx","jpeg","binfmt","fieldcount"]},"fs":{"total":40,"train":31,"holdout":9,"file":"renderer/src/uml/domain_fs.test.js"},"?domain_gif.test.js":{"error":"python 失敗：null","file":"renderer/src/uml/domain_gif.test.js"},"graph2":{"total":17,"train":13,"holdout":4,"file":"renderer/src/uml/domain_graph2.test.js"},"graph3":{"total":34,"train":19,"holdout":15,"file":"renderer/src/uml/domain_graph3.test.js"},"h264cabac":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264cabac.test.js"},"h264dec":{"total":3,"train":2,"holdout":1,"file":"renderer/src/uml/domain_h264totalzeros.test.js"},"h264motion":{"total":16,"train":8,"holdout":8,"file":"renderer/src/uml/domain_h264motion.test.js"},"h264pb":{"total":14,"train":7,"holdout":7,"file":"renderer/src/uml/domain_h264pb.test.js"},"?domain_jpeg.test.js":{"error":"python 失敗：null","file":"renderer/src/uml/domain_jpeg.test.js"},"linuxfmt":{"total":10,"train":6,"holdout":4,"file":"renderer/src/uml/domain_linuxfmt.test.js"},"linuxreal":{"total":24,"train":19,"holdout":5,"file":"renderer/src/uml/domain_linuxreal.test.js"},"linuxsem":{"total":37,"train":27,"holdout":10,"file":"renderer/src/uml/domain_linuxsem.test.js"},"linuxtext":{"total":19,"train":14,"holdout":5,"file":"renderer/src/uml/domain_linuxtext.test.js"},"lzma":{"total":10,"train":7,"holdout":3,"file":"renderer/src/uml/domain_lzma.test.js"},"os":{"total":24,"train":17,"holdout":7,"file":"renderer/src/uml/domain_os.test.js"},"par":{"total":18,"train":13,"holdout":5,"file":"renderer/src/uml/domain_par.test.js"},"par2":{"total":9,"train":6,"holdout":3,"file":"renderer/src/uml/domain_par2.test.js"},"par3":{"total":16,"train":11,"holdout":5,"file":"renderer/src/uml/domain_par3.test.js"},"?domain_pcx.test.js":{"error":"python 失敗：null","file":"renderer/src/uml/domain_pcx.test.js"},"sync":{"total":12,"train":8,"holdout":4,"file":"renderer/src/uml/domain_sync.test.js"},"sync2":{"total":22,"train":15,"holdout":7,"file":"renderer/src/uml/domain_sync2.test.js"},"twofile":{"total":14,"train":10,"holdout":4,"file":"renderer/src/uml/domain_twofile.test.js"}};
+const FA_STUDIO_LORA_DATA = {"datasets":[{"name":"app_snapshot_tools","rows":428,"counted_by":"各表筆數加總","file":"lora-train/data/app_snapshot_tools.json","bytes":171929},{"name":"coverage_when2call","rows":1266,"counted_by":"rows","file":"lora-train/data/coverage_when2call.json","bytes":8298},{"name":"llvm_opt_search","rows":284,"counted_by":"各表筆數加總","file":"lora-train/data/llvm_opt_search.json","bytes":1293597},{"name":"real_tools_all","rows":322,"counted_by":"total","file":"lora-train/data/real_tools_all.json","bytes":509839},{"name":"ref_facts","rows":180,"counted_by":"各表筆數加總","file":"lora-train/data/ref_facts.json","bytes":8487}],"generators":["lora-train/gen/gen_agent.js","lora-train/gen/gen_blockly_matrix.js","lora-train/gen/gen_code_split.js","lora-train/gen/gen_colu.js","lora-train/gen/gen_colu_full.js","lora-train/gen/gen_fn_template.js","lora-train/gen/gen_git_heldout.js","lora-train/gen/gen_llvm_opt.js","lora-train/gen/gen_natural.js","lora-train/gen/gen_reading.js","lora-train/gen/gen_think_stack.js","lora-train/gen/gen_tool_routing.js","lora-train/gen/gen_tool_routing_full.js","lora-train/gen/gen_uml_design.js","lora-train/gen/gen_uml_edit.js","lora-train/gen/gen_uml_multi.js","lora-train/gen/gen_when2call.js","lora-train/gen/gen_wiring.js","lora-train/gen/merge_dataset.js","lora-train/gen/w2c_common.js"]}; // 領域包種子題數（建置時由 scripts/domain-seed-counts.js 從 domain_*.test.js 算出；打包後沒有測試檔）
 const FA_STUDIO_LAYOUT_SRC = "/* Studio 視窗版面核心（UMD，純函式，不碰 DOM）。設計見 DESIGN.TODO.offline-training-studio.md §4：\n * 左右兩個分頁區，分頁可搬移／關閉／重新開啟，分隔線可拖曳（有上下限、雙擊還原），每區可最大化／還原，窄於 640px 上下堆疊。\n * 版面狀態 L = { panes:{left:[tabId…], right:[…]}, active:{left, right}, closed:[tabId…], split:0.45, max:null|'left'|'right' }\n * 偏好存主程式 localStorage（iframe 沒有儲存空間），所以所有輸入都當不可信：normalize 會丟掉未知分頁、補回遺失的、保證兩區至少各一個。 */\n(function (root, factory) {\n    if (typeof module === 'object' && module.exports) module.exports = factory();\n    else root.FaStudioLayout = factory();\n})(typeof self !== 'undefined' ? self : this, function () {\n    'use strict';\n    const TABS = [\n        { id: 'assets', title: '資產清單', icon: '📦' },\n        { id: 'lora', title: 'LoRA 登錄', icon: '🧩' },\n        { id: 'ingest', title: '資料匯入', icon: '📥' },\n        { id: 'datasets', title: '資料集', icon: '🗂️' },\n        { id: 'domains', title: '領域', icon: '🧬' },\n        { id: 'eval', title: '評量', icon: '📊' },\n        { id: 'train', title: '訓練', icon: '🏋️' },\n        { id: 'pipeline', title: '流程', icon: '🧭' },\n        { id: 'teacher', title: '老師', icon: '🎓' },\n        { id: 'log', title: '紀錄', icon: '📜' },\n    ];\n    const IDS = TABS.map((t) => t.id);\n    const DEFAULT = { panes: { left: ['assets', 'lora', 'ingest', 'datasets', 'domains', 'eval'], right: ['train', 'pipeline', 'teacher', 'log'] }, active: { left: 'assets', right: 'train' }, closed: [], split: 0.45, max: null };\n    const SPLIT_MIN = 0.2, SPLIT_MAX = 0.8, STACK_BELOW = 640;\n    const clone = (o) => JSON.parse(JSON.stringify(o));\n    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));\n\n    function defaults() { return clone(DEFAULT); }\n    // 正規化：未知分頁丟掉、重複只留第一個、沒出現在任何地方的（也不在 closed）補回預設所在側、兩區至少一個分頁\n    function normalize(input) {\n        const L = defaults(); if (!input || typeof input !== 'object') return L;\n        const seen = new Set(), panes = { left: [], right: [] }, closed = [];\n        ['left', 'right'].forEach((side) => { const a = input.panes && Array.isArray(input.panes[side]) ? input.panes[side] : []; a.forEach((id) => { if (IDS.indexOf(id) >= 0 && !seen.has(id)) { seen.add(id); panes[side].push(id); } }); });\n        (Array.isArray(input.closed) ? input.closed : []).forEach((id) => { if (IDS.indexOf(id) >= 0 && !seen.has(id)) { seen.add(id); closed.push(id); } });\n        IDS.forEach((id) => { if (!seen.has(id)) { seen.add(id); (DEFAULT.panes.left.indexOf(id) >= 0 ? panes.left : panes.right).push(id); } });\n        ['left', 'right'].forEach((side, i) => { if (!panes[side].length) { const other = side === 'left' ? 'right' : 'left'; if (panes[other].length > 1) panes[side].push(panes[other].pop()); else if (closed.length) panes[side].push(closed.shift()); } });\n        L.panes = panes; L.closed = closed;\n        ['left', 'right'].forEach((side) => { const a = input.active && input.active[side]; L.active[side] = panes[side].indexOf(a) >= 0 ? a : (panes[side][0] || null); });\n        const sp = Number(input.split); L.split = Number.isFinite(sp) ? clamp(sp, SPLIT_MIN, SPLIT_MAX) : DEFAULT.split;\n        L.max = input.max === 'left' || input.max === 'right' ? input.max : null;\n        if (L.max && !panes[L.max].length) L.max = null;\n        return L;\n    }\n    const sideOf = (L, id) => (L.panes.left.indexOf(id) >= 0 ? 'left' : (L.panes.right.indexOf(id) >= 0 ? 'right' : null));\n    const total = (L) => L.panes.left.length + L.panes.right.length;\n    // 搬移：兩區各至少一個分頁（來源只剩這一個時拒絕，除非搬進同一側重新排序）\n    function moveTab(L, id, side, index) {\n        const from = sideOf(L, id); if (!from) return { ok: false, error: '分頁不在任何一區（先用「+」開啟）' };\n        if (side !== 'left' && side !== 'right') return { ok: false, error: '目標只能是 left／right' };\n        if (from !== side && L.panes[from].length <= 1) return { ok: false, error: '每一區至少要保留一個分頁' };\n        const N = clone(L); N.panes[from] = N.panes[from].filter((x) => x !== id);\n        const at = index === undefined || index < 0 || index > N.panes[side].length ? N.panes[side].length : index;\n        N.panes[side].splice(at, 0, id); N.active[side] = id;\n        if (from !== side) N.active[from] = N.panes[from].indexOf(N.active[from]) >= 0 ? N.active[from] : N.panes[from][0];\n        return { ok: true, layout: N };\n    }\n    function closeTab(L, id) {\n        const side = sideOf(L, id); if (!side) return { ok: false, error: '分頁已經關閉' };\n        if (L.panes[side].length <= 1) return { ok: false, error: '每一區至少要保留一個分頁' };\n        const N = clone(L); N.panes[side] = N.panes[side].filter((x) => x !== id); N.closed.push(id);\n        if (N.active[side] === id) N.active[side] = N.panes[side][Math.min(L.panes[side].indexOf(id), N.panes[side].length - 1)];\n        return { ok: true, layout: N };\n    }\n    function openTab(L, id, side) {\n        if (IDS.indexOf(id) < 0) return { ok: false, error: '沒有這個分頁' };\n        if (sideOf(L, id)) { const N = clone(L); N.active[sideOf(L, id)] = id; return { ok: true, layout: N }; }\n        const s = side === 'left' || side === 'right' ? side : (DEFAULT.panes.left.indexOf(id) >= 0 ? 'left' : 'right');\n        const N = clone(L); N.closed = N.closed.filter((x) => x !== id); N.panes[s].push(id); N.active[s] = id; return { ok: true, layout: N };\n    }\n    function activate(L, id) { const s = sideOf(L, id); if (!s) return L; const N = clone(L); N.active[s] = id; return N; }\n    // 分隔線：以比例（0–1）記，拖曳時夾在上下限；雙擊還原\n    const setSplit = (L, v) => { const N = clone(L), x = Number(v); N.split = Number.isFinite(x) ? clamp(x, SPLIT_MIN, SPLIT_MAX) : DEFAULT.split; return N; };\n    const resetSplit = (L) => { const N = clone(L); N.split = DEFAULT.split; return N; };\n    const toggleMax = (L, side) => { const N = clone(L); N.max = N.max === side ? null : (side === 'left' || side === 'right' ? side : null); return N; };\n    const orientation = (widthPx) => (widthPx < STACK_BELOW ? 'stack' : 'side');\n    // 滑鼠位置 → 比例；horizontal＝左右（用 x），否則上下（用 y）\n    const ratioFromPointer = (pos, start, size) => (size > 0 ? clamp((pos - start) / size, SPLIT_MIN, SPLIT_MAX) : DEFAULT.split);\n    return { TABS, IDS, DEFAULT, SPLIT_MIN, SPLIT_MAX, STACK_BELOW, defaults, normalize, sideOf, total, moveTab, closeTab, openTab, activate, setSplit, resetSplit, toggleMax, orientation, ratioFromPointer };\n});\n";
 const FA_STUDIO_LORA_MANAGE_SRC = "'use strict';\n/* LoRA 管理（純函式＋畫面字串，不碰檔案、網路、登錄表本體）。設計見 DESIGN.TODO.offline-training-studio.md §21。\n *   CARD_FORMAT／validateModelCard(card)     model_card.json 的欄位檢查（格式 fa-lora-card，版本 1）\n *   summarizeCard(card)                       model card → 顯示用摘要（評量：基底、微調、差距、判定；缺資料寫「無資料」）\n *   budgetOf(status)                          登錄表的容量（rank 用量與剩餘）\n *   rowsFromStatus(status)                    登錄表 status() → 每列：載入中、推論中計數、釘選、最後使用、按鈕可不可按與原因\n *   cardFromRegistered(entry)                 登錄表的 model card（能力標籤、觸發字、相容性、評量贏與輸清單）\n *   renderLoraManageHTML(model)               列表、登錄表卡片與 model_card.json 卡片的 HTML（所有外部字串先跳脫）\n * 欄位與責任分工見 §21.2：描述檔（註冊表）由 lora-slot-js 提供；model_card.json 由 lora-manager-2 產生，放在資產裡。\n */\n(function (root, factory) {\n    if (typeof module === 'object' && module.exports) module.exports = factory();\n    else root.FaStudioLoraManage = factory();\n}(typeof self !== 'undefined' ? self : this, function () {\n    const CARD_FORMAT = 'fa-lora-card', CARD_VERSION = 1;\n    const METRIC_KEYS = { split_legal_rate: '拆題合法率', fc_format_rate: 'function call 格式合法率' };\n    const SMALL_N = 30;\n\n    const isStr = (x) => typeof x === 'string' && x.length > 0;\n    const isNum01 = (x) => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1;\n    const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n\n    // ---- model card 檢查 ----\n    function validateModelCard(card) {\n        const errors = [], warnings = [];\n        if (!card || typeof card !== 'object') return { ok: false, errors: ['model card 不是物件'], warnings };\n        if (card.format !== CARD_FORMAT) errors.push('format 必須是 ' + CARD_FORMAT);\n        if (card.version !== CARD_VERSION) errors.push('version 必須是 ' + CARD_VERSION);\n        if (!isStr(card.id)) errors.push('缺 id');\n        if (!isStr(card.name)) errors.push('缺 name');\n        if (!isStr(card.intro)) warnings.push('沒有介紹（intro）');\n        if (!card.base || !isStr(card.base.name)) errors.push('缺 base.name（基底模型）');\n        if (!isStr(card.created) || Number.isNaN(Date.parse(card.created))) errors.push('created 必須是可解析的日期');\n        if (!Array.isArray(card.capabilities)) errors.push('capabilities 必須是陣列');\n        else card.capabilities.forEach((c, i) => { if (!c || !isStr(c.id) || !isStr(c.label)) errors.push('capabilities[' + i + '] 要有 id 與 label'); });\n        if (!Array.isArray(card.known_limits)) errors.push('known_limits 必須是陣列（沒有限制也要給空陣列）');\n        else if (!card.known_limits.length) warnings.push('known_limits 是空的：請確認真的沒有已知限制');\n        const ev = card.eval;\n        if (!ev || typeof ev !== 'object') warnings.push('沒有評量數字（eval）');\n        else Object.keys(METRIC_KEYS).forEach((k) => {\n            const m = ev[k]; if (!m) return;\n            if (!isNum01(m.base) || !isNum01(m.tuned)) errors.push('eval.' + k + '：base 與 tuned 必須是 0 到 1 之間的數字');\n            if (!Number.isInteger(m.n) || m.n < 0) errors.push('eval.' + k + '：n 必須是非負整數');\n        });\n        if (card.training && card.training.rows !== undefined && !Number.isInteger(card.training.rows)) errors.push('training.rows 必須是整數');\n        return { ok: errors.length === 0, errors, warnings };\n    }\n\n    // ---- 評量摘要：差距用百分點；缺的指標寫無資料 ----\n    function summarizeCard(card) {\n        const v = validateModelCard(card);\n        const metrics = Object.keys(METRIC_KEYS).map((k) => {\n            const m = card && card.eval ? card.eval[k] : null;\n            if (!m || !isNum01(m.base) || !isNum01(m.tuned)) return { key: k, label: METRIC_KEYS[k], available: false, reason: '沒有這項評量數字' };\n            const delta = Math.round((m.tuned - m.base) * 1000) / 10;\n            const verdict = delta > 0 ? '進步' : delta < 0 ? '退步' : '持平';\n            const warn = m.n < SMALL_N ? '樣本數 ' + m.n + ' 題偏少，數字只供參考' : '';\n            return { key: k, label: METRIC_KEYS[k], available: true, base: Math.round(m.base * 1000) / 10, tuned: Math.round(m.tuned * 1000) / 10, deltaPts: delta, verdict, n: m.n, warn };\n        });\n        return {\n            ok: v.ok, errors: v.errors, warnings: v.warnings,\n            id: card && card.id || '', name: card && card.name || '', intro: card && card.intro || '', version: card && card.version_tag || '未標註',\n            created: card && card.created || '', base: card && card.base ? card.base.name : '', rank: card && card.applicable ? card.applicable.rank : null,\n            capabilities: card && Array.isArray(card.capabilities) ? card.capabilities : [], limits: card && Array.isArray(card.known_limits) ? card.known_limits : [],\n            training: card && card.training ? { rows: card.training.rows, domains: card.training.domains || [], sources: card.training.sources || '' } : null,\n            metrics\n        };\n    }\n\n    // ---- 登錄表（lora_registry_core 的 status() 形狀，§21.5）----\n    // 真實模型：容量以 rank 計（slotCapacity，已用 usedRank，剩 freeRank），不是編號槽。\n    // 權威規則在登錄表本身（pin、推論中計數、容量、相容性）；這裡只把它的狀態換成畫面列與按鈕提示。\n    function sizeText(b) {\n        if (!Number.isFinite(b)) return '未知';\n        const u = ['位元組', 'KB', 'MB', 'GB']; let x = b, i = 0; while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }\n        return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + u[i];\n    }\n    const timeText = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '從未使用');\n\n    function budgetOf(status) {\n        const s = status || {};\n        return { slotCapacity: s.slotCapacity, usedRank: s.usedRank, freeRank: s.freeRank, maxActive: s.maxActive, usedBytes: s.usedBytes, budget: s.budget, text: 'rank ' + (s.usedRank === undefined ? '?' : s.usedRank) + ' / ' + (s.slotCapacity === undefined ? '?' : s.slotCapacity) + '，剩 ' + (s.freeRank === undefined ? '?' : s.freeRank) };\n    }\n\n    // 每個已註冊的 LoRA 一列：是否載入、推論中計數、釘選、最後使用時間、按鈕能不能按（與原因）\n    function rowsFromStatus(status) {\n        const s = status || {}, slots = Array.isArray(s.slots) ? s.slots : [], reg = Array.isArray(s.registered) ? s.registered : [];\n        const live = new Map(slots.map((x) => [x.id, x]));\n        return reg.map((r) => {\n            const sl = live.get(r.id) || null, loaded = !!sl, pinned = !!r.pinned, inUse = sl && Number.isFinite(sl.inUse) ? sl.inUse : 0;\n            const reject = r.compat === 'reject' ? (Array.isArray(r.compatReasons) && r.compatReasons.length ? r.compatReasons.join('；') : '相容性檢查不通過') : '';\n            const actions = {\n                load: loaded ? { ok: false, reason: '已經載入' } : reject ? { ok: false, reason: reject } : r.enabled === false ? { ok: false, reason: '已停用：請先啟用' } : { ok: true },\n                unload: !loaded ? { ok: false, reason: '目前沒有載入' } : pinned ? { ok: false, reason: '已釘選：先取消釘選才能卸載' } : inUse > 0 ? { ok: false, reason: '推論中（計數 ' + inUse + '）' } : { ok: true },\n                remove: loaded ? { ok: false, reason: '載入中不能移除：請先卸載' } : { ok: true },\n                replace: loaded ? { ok: false, reason: '已經載入' } : reject ? { ok: false, reason: reject } : { ok: true, note: '替換會重建推論 session（桌面約 2 秒；網頁版重新併權重，數秒到數十秒）' },\n                pin: { ok: true, label: pinned ? '取消釘選' : '釘選' },\n                enable: { ok: true, label: r.enabled === false ? '啟用' : '停用' }\n            };\n            return {\n                id: r.id, name: r.name || r.id, version: r.version || '未標註', base: r.base || '未標註', rank: r.rank, size: sizeText(r.size),\n                sizeBytes: r.size, loaded, pinned, inUse, slot: null, lastUsed: timeText(sl ? sl.lastUsed : NaN),\n                source: r.source || '未標註', enabled: r.enabled !== false, compat: r.compat || 'ok', compatReasons: Array.isArray(r.compatReasons) ? r.compatReasons : [],\n                domains: Array.isArray(r.domains) ? r.domains : [], triggers: Array.isArray(r.triggers) ? r.triggers : [], description: r.description || '',\n                gate: r.gate && typeof r.gate === 'object' ? r.gate : null, evalWin: r.eval && Array.isArray(r.eval.win) ? r.eval.win : null, evalLose: r.eval && Array.isArray(r.eval.lose) ? r.eval.lose : null,\n                evalBlocked: r.eval && Array.isArray(r.eval.blocked) ? r.eval.blocked : null,\n                evalNegs: r.eval && r.eval.negs && typeof r.eval.negs === 'object' && Object.keys(r.eval.negs).length ? r.eval.negs : null,\n                // 自動選用與否（與登錄表 select() 的規則一致）：有評量未過就只能手動選\n                autoSelect: !(r.eval && Array.isArray(r.eval.blocked) && r.eval.blocked.length),\n                location: r.location || '', created: timeText(Number(r.added)), actions,\n                slotRank: r.slotRank != null ? r.slotRank : r.rank, compatWarnings: Array.isArray(r.compatWarnings) ? r.compatWarnings : [], limits: Array.isArray(r.limits) ? r.limits : [], evalMetrics: r.evalMetrics || null\n            };\n        });\n    }\n\n    // 替換進行中（status.replacing = {out, in}，完成或失敗後為 null）→ 畫面的替換中文字；沒有就回空字串\n    function busyText(status) {\n        const r = status && status.replacing;\n        return r && r.out && r.in ? '替換中：' + r.out + ' → ' + r.in + '（完成前，列表的載入狀態可能暫時不準）' : '';\n    }\n\n    // 登錄表的 model card（卡片用）：能力標籤、觸發字、相容性與原因、評量的贏與輸清單\n    function cardFromRegistered(r) {\n        const row = rowsFromStatus({ registered: [r] })[0];\n        return Object.assign({}, row, { hasRegistryCard: true });\n    }\n\n    // 卡片揭露：已知限制裡提到退步、未量、沒有量、不可用於的，要在最上面標出來（不能藏在清單底下）\n    // 「沒有保證」「偏向」「範圍外」是 decompose-r4-v2 等卡片的實際用語（範圍外沒量、負例偏少可能偏向判 ok），也要標出來\n    const DISCLOSURE_RE = /退步|未量|沒有量|沒有評量|沒有保證|偏向|範圍外|不可用於|不能用於|不可以用於|不可用|不可以/;\n    function disclosuresOf(limits) { return (Array.isArray(limits) ? limits : []).filter((x) => DISCLOSURE_RE.test(String(x))); }\n    // 評量未過：登錄不會自動選用（只能手動選），原因列在卡片頂端\n    const evalBlockBanner = (bl) => (Array.isArray(bl) && bl.length ? '<div class=\"warn\"><b>評量未過（不自動選用，可手動選）：</b><ul>' + bl.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : '');\n    const discBanner = (limits) => { const d = disclosuresOf(limits); return d.length ? '<div class=\"warn\"><b>卡片揭露（' + d.length + ' 項）：</b><ul>' + d.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : ''; };\n\n    // 評量數字的一行文字（只用 card 的 split_legal_rate／fc_format_rate；沒有的寫無資料）\n    function evalLinesHTML(ev) {\n        if (!ev) return '<div class=\"na\">無資料（沒有評量數字）</div>';\n        const lines = Object.keys(METRIC_KEYS).map((k) => { const m = ev[k]; return m && isNum01(m.base) && isNum01(m.tuned) ? '<div>' + esc(METRIC_KEYS[k]) + '：' + esc(Math.round(m.base * 1000) / 10) + '% → ' + esc(Math.round(m.tuned * 1000) / 10) + '%（n=' + esc(m.n) + '）</div>' : null; }).filter(Boolean);\n        return lines.length ? lines.join('') : '<div class=\"na\">無資料（沒有評量數字）</div>';\n    }\n\n    // 版本比較的表（diffSummaries 的結果）：有差異的列加粗\n    function renderCompareHTML(diff) {\n        if (!diff) return '<div class=\"na\">無資料（沒有可比較的版本）</div>';\n        const rows = diff.rows.map((r) => '<tr' + (r.changed ? ' class=\"on\"' : '') + '><td>' + esc(r.field) + '</td><td>' + esc(r.a) + '</td><td>' + esc(r.b) + '</td><td>' + (r.changed ? '<b>有差異</b>' : '相同') + '</td></tr>').join('');\n        const lim = (diff.limitsAdded.length || diff.limitsRemoved.length)\n            ? '<div>已知限制：新增 ' + esc(diff.limitsAdded.join('；') || '無') + '；移除 ' + esc(diff.limitsRemoved.join('；') || '無') + '</div>' : '<div>已知限制：相同</div>';\n        return '<div class=\"card\"><b>版本比較' + (diff.same ? '（沒有差異）' : '') + '</b><table><tr><th>項目</th><th>A</th><th>B</th><th>結果</th></tr>' + rows + '</table>' + lim + '</div>';\n    }\n\n    // ---- HTML ----\n    function cardHTML(s) {\n        const v = s.ok ? '' : '<div class=\"err\">model card 有 ' + s.errors.length + ' 處需要修正：' + esc(s.errors.join('；')) + '</div>';\n        const caps = s.capabilities.length ? '<ul>' + s.capabilities.map((c) => '<li><b>' + esc(c.label) + '</b>' + (c.desc ? '：' + esc(c.desc) : '') + '</li>').join('') + '</ul>' : '<div class=\"na\">無資料（沒有列出能力）</div>';\n        const mets = s.metrics.map((m) => m.available\n            ? '<tr><td>' + esc(m.label) + '</td><td>' + esc(m.base) + '%</td><td>' + esc(m.tuned) + '%</td><td>' + (m.deltaPts > 0 ? '+' : '') + esc(m.deltaPts) + ' 點（' + esc(m.verdict) + '）</td><td>' + esc(m.n) + ' 題' + (m.warn ? '<div class=\"warn\">' + esc(m.warn) + '</div>' : '') + '</td></tr>'\n            : '<tr><td>' + esc(m.label) + '</td><td colspan=\"4\"><span class=\"na\">無資料（' + esc(m.reason) + '）</span></td></tr>').join('');\n        const lim = s.limits.length ? '<ul>' + s.limits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<div class=\"na\">無資料（card 沒有列已知限制）</div>';\n        const tr = s.training ? '<div>訓練列數：' + esc(s.training.rows) + '；領域：' + esc(s.training.domains.map((d) => d.domain + ' ' + d.rows).join('、') || '無資料') + '</div><div>來源摘要：' + esc(s.training.sources || '無資料') + '</div>' : '<div class=\"na\">無資料（沒有訓練資料摘要）</div>';\n        return '<div class=\"card\"><div class=\"ttl\">' + esc(s.name) + '</div>' + v + discBanner(s.limits) +\n            '<div class=\"intro\">' + esc(s.intro || '無資料（沒有介紹）') + '</div>' +\n            '<div class=\"kv\">版本 ' + esc(s.version) + '・基底 ' + esc(s.base) + (s.rank !== null ? '・rank ' + esc(s.rank) : '') + '・建立 ' + esc(s.created) + '</div>' +\n            '<h5>具備的能力</h5>' + caps +\n            '<h5>評量（基底 vs 微調）</h5><table><tr><th>項目</th><th>基底</th><th>微調</th><th>差距</th><th>樣本</th></tr>' + mets + '</table>' +\n            '<h5>訓練資料摘要</h5>' + tr + '<h5>已知限制</h5>' + lim + '</div>';\n    }\n\n    function registryCardHTML(r) {\n        const chips = (xs) => (xs && xs.length ? xs.map((x) => '<span class=\"chip\">' + esc(x) + '</span>').join('') : '<span class=\"na\">無資料</span>');\n        const comp = (r.gate && !r.gate.pass ? '<div class=\"warn\">未通過把關：' + esc(r.gate.reason) + '</div>' : '')\n            + (r.compat === 'reject' ? '<div class=\"err\">相容性不通過：' + esc(r.compatReasons.join('；') || '未說明') + '</div>' : '')\n            + (r.compatWarnings && r.compatWarnings.length ? '<div class=\"warn\">相容性提醒：' + esc(r.compatWarnings.join('；')) + '</div>' : '')\n            + (r.compat === 'warn' && r.compatReasons.length ? '<div class=\"warn\">相容性提醒：' + esc(r.compatReasons.join('；')) + '</div>' : '');\n        const ev = r.evalMetrics ? evalLinesHTML(r.evalMetrics) : ((r.evalWin || r.evalLose) ? '<div>評量：贏 ' + esc((r.evalWin || []).join('、') || '無') + '；輸 ' + esc((r.evalLose || []).join('、') || '無') + '</div>' : '<div class=\"na\">無資料（沒有評量結果）</div>');\n        const lim = r.limits && r.limits.length ? '<h5>已知限制</h5><ul>' + r.limits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '';\n        // 負例（標準答案 ok=false）答對數：退化答案的證據，寫出分子與分母（例如 0/39）\n        const negLines = r.evalNegs ? Object.keys(r.evalNegs).map((g) => { const x = r.evalNegs[g]; return '<div>' + esc(g) + '：負例答對 ' + esc(x.tuned) + '/' + esc(x.n) + (x.base !== null && x.base !== undefined ? '（基底 ' + esc(x.base) + '/' + esc(x.n) + '）' : '') + '</div>'; }).join('') : '';\n        const negBlock = negLines ? '<h5>負例</h5>' + negLines : '';\n        return '<div class=\"card\"><div class=\"ttl\">' + esc(r.name) + '</div>' + evalBlockBanner(r.evalBlocked) + discBanner(r.limits) + '<div class=\"intro\">' + esc(r.description || '無資料（沒有說明）') + '</div>' +\n            '<div class=\"kv\">版本 ' + esc(r.version) + '・基底 ' + esc(r.base) + '・訓練秩 ' + esc(r.rank) + '・槽寬 ' + esc(r.slotRank) + '・' + esc(r.size) + '・來源 ' + esc(r.source) + (r.location ? '・位置 ' + esc(r.location) : '') + '</div>' +\n            comp + '<h5>能力（適用領域）</h5><div>' + chips(r.domains) + '</div><h5>觸發字</h5><div>' + chips(r.triggers) + '</div><h5>評量</h5>' + ev + negBlock + lim + '</div>';\n    }\n\n    function renderLoraManageHTML(model) {\n        const m = model || {};\n        const bud = m.budget ? '<div class=\"kv\">容量：' + esc(m.budget.text) + (m.budget.maxActive !== undefined ? '・同時載入上限 ' + esc(m.budget.maxActive) : '') + '</div>' : '';\n        const busy = m.busy ? '<div class=\"warn\">替換中：' + esc(m.busy) + '</div>' : '';\n        const btn = (name, label, a, id) => '<button class=\"act\" data-lora-action=\"' + esc(name) + '\" data-id=\"' + esc(id) + '\"' + (a && a.ok ? '' : ' disabled title=\"' + esc(a && a.reason) + '\"') + '>' + esc(label) + '</button>';\n        const rows = (m.rows || []).map((r) => {\n            const state = r.loaded ? '<span class=\"badge b-done\">載入中（推論中 ' + esc(r.inUse) + '）</span>' : '<span class=\"na\">未載入</span>';\n            const flags = (r.pinned ? '<span class=\"badge\">釘選</span> ' : '') + (r.enabled ? '' : '<span class=\"badge\">停用</span> ') + (r.compat !== 'ok' ? '<span class=\"badge b-fail\">相容 ' + esc(r.compat) + '</span>' : '')\n                + (r.autoSelect === false ? '<span class=\"badge b-fail\" title=\"' + esc((r.evalBlocked || []).join('；')) + '\">評量未過（僅手動選）</span>' : '');\n            return '<tr class=\"' + (r.loaded ? 'on' : '') + '\"><td><b>' + esc(r.name) + '</b><div class=\"id\">' + esc(r.id) + '</div>' + flags + '</td><td>' + esc(r.base) + '・rank ' + esc(r.rank) + '</td><td>' + esc(r.size) + '</td><td>' + esc(r.version) + '</td><td>' + state + '</td><td>' + esc(r.lastUsed) + '</td><td>' +\n                '<button class=\"act\" data-lora-action=\"card\" data-id=\"' + esc(r.id) + '\">介紹</button> ' +\n                btn('load', '載入', r.actions.load, r.id) + ' ' + btn('unload', '卸載', r.actions.unload, r.id) + ' ' + btn('pin', r.actions.pin.label, r.actions.pin, r.id) + ' ' + btn('enable', r.actions.enable.label, r.actions.enable, r.id) + ' ' + btn('replace', '替換', r.actions.replace, r.id) + ' ' + btn('remove', '移除', r.actions.remove, r.id) + '</td></tr>';\n        }).join('');\n        const table = rows ? '<table><tr><th>LoRA</th><th>基底</th><th>大小</th><th>版本</th><th>狀態</th><th>最後使用</th><th>操作</th></tr>' + rows + '</table>' : '<div class=\"na\">無資料（還沒有註冊的 LoRA）</div>';\n        const regCard = m.registryCard ? registryCardHTML(m.registryCard) : '';\n        const card = m.card ? cardHTML(m.card) : '';\n        return '<div class=\"lora-manage\"><div class=\"ttl\">LoRA 管理</div>' + bud + busy + table + regCard + card + '</div>';\n    }\n\n    // 內建 LoRA 卡片（DESIGN §33 批 3）：總開關、六顆卡片（用途、評量、限制、已下載大小、啟用、下載／刪除重下）、被把關擋下的原因、下載失敗的原因。\n    // v 來自 studio_server_core 的 GET /api/builtin：{ok, available, master, source, note, entries:[…], message}。所有外部字串跳脫。\n    function builtinCardsHTML(v) {\n        const head = '<div class=\"grp\">內建 LoRA（預設使用）</div>';\n        if (!v) return '';\n        if (v.available === false) return head + '<div class=\"na\">' + esc(v.message || '只有桌面版啟用') + '</div>';\n        if (!v.ok) return head + '<div class=\"warn\">' + esc(v.message || '抓不到內建清單') + '</div><button class=\"act\" data-builtin-action=\"refresh\">重新抓清單</button>';\n        const note = v.source === 'cache' && v.note ? '<div class=\"warn\">' + esc(v.note) + '</div>' : '';\n        const master = '<label><input type=\"checkbox\" data-builtin-action=\"master\"' + (v.master ? ' checked' : '') + '> 使用內建 LoRA 強化（總開關）</label>';\n        const cards = (v.entries || []).map((e) => {\n            const dl = e.downloaded ? '已下載 ' + sizeText(e.downloadedBytes) + '（可刪除，之後會重新下載）' : '未下載（第一次被路由選到時才下載，約 ' + esc(e.sizeMB) + ' MB）';\n            const prog = e.progress ? '<div class=\"kv\">下載中：第 ' + esc(e.progress.part) + ' ／ ' + esc(e.progress.parts) + ' 片</div>' : '';\n            const blocked = e.gatePass ? '' : '<div class=\"warn\">被把關擋下，不會自動使用：' + esc(e.note) + '</div>';\n            const failed = e.failed ? '<div class=\"err\">上次下載失敗：' + esc(e.failed) + '</div>' : '';\n            const lim = (e.limits || []).length ? '<h5>已知限制</h5><ul>' + e.limits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '';\n            const act = e.downloaded\n                ? '<button class=\"act\" data-builtin-action=\"delete\" data-id=\"' + esc(e.id) + '\">刪除（之後重新下載）</button>'\n                : '<button class=\"act\" data-builtin-action=\"fetch\" data-id=\"' + esc(e.id) + '\"' + (e.progress ? ' disabled' : '') + '>下載</button>';\n            return '<div class=\"card\"><div class=\"ttl\">' + esc(e.name) + '</div><div class=\"intro\">用途：' + esc(e.purpose || '無資料') + '</div>' +\n                '<div class=\"kv\">評量：' + esc(e.evalSummary || '無資料') + '</div>' + blocked + failed + prog +\n                '<div class=\"kv\">' + dl + '</div>' + lim +\n                '<label><input type=\"checkbox\" data-builtin-action=\"enable\" data-id=\"' + esc(e.id) + '\"' + (e.enabled ? ' checked' : '') + (v.master ? '' : ' disabled') + '> 啟用這顆</label> ' + act + '</div>';\n        }).join('');\n        return head + note + '<div class=\"kv\">' + master + '</div>' + cards + '<button class=\"act\" data-builtin-action=\"refresh\">重新抓清單</button>';\n    }\n\n    // LoRA 介紹（model card，§21）：summarizeCard 的結果 → HTML（所有外部字串跳脫；沒有的評量寫「無資料」）\n    function cardIntroHTML(c) {\n        if (!c) return '<div class=\"todo\">沒有介紹資料</div>';\n        const list = (xs, f) => (xs && xs.length ? '<ul>' + xs.map((x) => '<li>' + esc(f(x)) + '</li>').join('') + '</ul>' : '<div class=\"todo\">沒有</div>');\n        const head = esc(c.name || '') + '　版本 ' + esc(c.version || '未標註') + '　基底 ' + esc(c.base || '未標註') + (c.rank !== null && c.rank !== undefined ? '　rank ' + esc(c.rank) : '');\n        const errs = c.errors && c.errors.length ? '<div class=\"warn\">model_card 有問題：' + esc(c.errors.join('；')) + '</div>' : '';\n        const metrics = (c.metrics || []).map((m) => (m.available\n            ? m.label + '：' + m.base + '% → ' + m.tuned + '%（' + m.verdict + '，' + m.deltaPts + ' 個百分點，' + m.n + ' 題）' + (m.warn ? '　⚠ ' + m.warn : '')\n            : m.label + '：無資料（' + m.reason + '）'));\n        return '<div class=\"card\"><b>' + head + '</b>' + discBanner(c.limits)\n            + (c.intro ? '<div>' + esc(c.intro) + '</div>' : '') + errs\n            + '<div class=\"grp\">會附帶的能力</div>' + list(c.capabilities, (k) => (typeof k === 'string' ? k : (k.label || k.id || '') + (k.desc ? '：' + k.desc : '')))\n            + '<div class=\"grp\">已知限制</div>' + list(c.limits, (t) => String(t))\n            + '<div class=\"grp\">評量（基底 → 微調；沒有的寫無資料）</div>' + list(metrics, (x) => x)\n            + '</div>';\n    }\n\n    // 逾時包裝：超過 ms 還沒回應就以錯誤結束（畫面要顯示錯誤，不能一直空白等）\n    function withTimeout(p, ms, what) {\n        let timer = null;\n        const limit = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(String(what || '請求') + '逾時（超過 ' + Math.round(ms / 1000) + ' 秒沒有回應）')), ms); });\n        return Promise.race([Promise.resolve(p), limit]).finally(() => clearTimeout(timer));\n    }\n    // 錯誤文字：哪一步、錯誤訊息、耗時（毫秒）\n    function errorText(step, err, elapsedMs) {\n        const msg = err && err.message ? err.message : String(err === undefined || err === null ? '未知錯誤' : err);\n        return String(step || '步驟') + '失敗：' + msg + '（耗時 ' + Math.max(0, Math.round(Number(elapsedMs) || 0)) + ' 毫秒）';\n    }\n\n    return { CARD_FORMAT, CARD_VERSION, METRIC_KEYS, validateModelCard, summarizeCard, budgetOf, busyText, rowsFromStatus, cardFromRegistered, renderLoraManageHTML, builtinCardsHTML, cardIntroHTML, sizeText, timeText, disclosuresOf, renderCompareHTML, evalLinesHTML, registryCardHTML, withTimeout, errorText };\n}));\n";
 const FA_STUDIO_PIPELINE_VIEW_SRC = "'use strict';\n/* 流程總覽的畫面產生器（純函式，回 HTML 字串；所有外部字串都先跳脫）。設計見 DESIGN.TODO.offline-training-studio.md §19。\n *   renderPipelineHTML(view, advice)  view＝GET /api/pipeline 的回傳；advice＝GET /api/advice 的回傳（可省）\n * 規則：資料沒有就寫「無資料」（附缺什麼）；功能沒做就寫「尚未實作」（附阻礙），不假裝可用。\n */\n(function (root, factory) {\n    if (typeof module === 'object' && module.exports) module.exports = factory();\n    else root.FaStudioPipelineView = factory();\n}(typeof self !== 'undefined' ? self : this, function () {\n    const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n    const NA = (why) => '<span class=\"na\">無資料' + (why ? '（' + esc(why) + '）' : '') + '</span>';\n    const NOT_IMPL = (why) => '<span class=\"unimpl\">尚未實作' + (why ? '：' + esc(why) : '') + '</span>';\n    const STATE_CLASS = { '待做': 'todo', '進行中': 'run', '完成': 'done', '失敗': 'fail', '略過': 'skip' };\n\n    function fmtSec(sec) {\n        if (sec === null || sec === undefined || !Number.isFinite(sec)) return null;\n        const s = Math.max(0, Math.round(sec)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;\n        const pad = (x) => (x < 10 ? '0' + x : String(x));\n        return h ? h + ':' + pad(m) + ':' + pad(r) : pad(m) + ':' + pad(r);\n    }\n    function fmtBytes(b) {\n        if (b === null || b === undefined || !Number.isFinite(b)) return null;\n        const units = ['位元組', 'KB', 'MB', 'GB']; let x = b, i = 0;\n        while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }\n        return (i === 0 ? String(Math.round(x)) : x.toFixed(1)) + ' ' + units[i];\n    }\n    const num = (x) => (Number.isFinite(x) ? String(x) : null);\n\n    function stageCard(s) {\n        const cls = STATE_CLASS[s.state] || 'todo';\n        const parts = [];\n        if (s.unimplemented) parts.push(NOT_IMPL(s.reason));\n        else if (s.reason) parts.push('<div class=\"why\">' + esc(s.reason) + '</div>');\n        if (s.products && s.products.length) {\n            const p = s.products[0];\n            parts.push('<div class=\"prod\">產物：' + esc(p.count) + ' 筆・' + esc(p.files) + ' 個檔案・sha256 ' + esc(p.sha256 || '') + '</div>');\n        }\n        const el = fmtSec(s.elapsedMs === null || s.elapsedMs === undefined ? null : s.elapsedMs / 1000);\n        if (el) parts.push('<div class=\"el\">耗時 ' + esc(el) + '</div>');\n        if (s.lookup && s.state === '略過') parts.push('<div class=\"why\">' + esc(s.note || '') + '</div>');\n        return '<div class=\"stg st-' + cls + (s.unimplemented ? ' unimpl' : '') + '\" data-stage=\"' + esc(s.id) + '\">' +\n            '<div class=\"hd\"><span class=\"nm\">' + esc(s.label) + '</span><span class=\"badge b-' + cls + '\">' + esc(s.state) + '</span></div>' + parts.join('') + '</div>';\n    }\n\n    function liveBlock(view) {\n        const L = view.live, memTxt = fmtBytes(view.memory && view.memory.lastBytes);\n        if (!L) return '<div class=\"live\">' + NA('沒有訓練紀錄：請指定訓練資料夾（run）') + '</div>';\n        const pct = L.pct;\n        const bar = pct === null || pct === undefined ? '' : '<div class=\"bar\"><span style=\"width:' + Math.max(0, Math.min(100, pct)) + '%\"></span></div>';\n        const row = (k, v) => '<div class=\"kv\"><span class=\"k\">' + esc(k) + '</span><span class=\"v\">' + (v === null || v === undefined || v === '' ? NA() : v) + '</span></div>';\n        const stepTxt = L.step !== null && L.total !== null ? esc(L.step) + ' / ' + esc(L.total) + '（' + esc(pct) + '%）' : null;\n        const lossTxt = L.loss !== null ? esc(L.loss) + (L.lossFirst !== null ? '（第一次 ' + esc(L.lossFirst) + '）' : '') : null;\n        const secTxt = L.secPerStep !== null ? esc(Number(L.secPerStep).toFixed(2)) + ' 秒／步（' + esc(L.secSource) + '）' : null;\n        const etaTxt = fmtSec(L.etaSec) ? fmtSec(L.etaSec) + '（估）' : null;\n        const memRow = memTxt ? row('記憶體（子行程 RSS）', esc(memTxt) + '，峰值 ' + esc(fmtBytes(view.memory.peakBytes))) : row('記憶體', NA(view.memoryReason || '沒有取樣'));\n        const errTxt = L.logState === '失敗' && L.errorText ? '<div class=\"err\">' + esc(L.errorText) + '</div>' : '';\n        return '<div class=\"live\"><div class=\"ls\">日誌狀態：' + esc(L.logState) + '</div>' + bar +\n            row('步數', stepTxt) + row('loss', lossTxt) + row('每步耗時', secTxt) + row('預估剩餘', etaTxt) + row('已經過', fmtSec(L.elapsedSec)) + memRow + errTxt + '</div>';\n    }\n\n    function exportBlock(view) {\n        const x = view.export; if (!x) return '';\n        const opts = (x.options || []).map((o) => '<tr><td>' + esc(o.format.toUpperCase()) + '</td><td>' + esc(o.quant) + '</td><td>' +\n            (o.available ? '可用' : NOT_IMPL(o.reason)) + '</td></tr>').join('');\n        const head = x.default ? '預設格式：' + esc(x.default.toUpperCase()) + '（' + esc(x.quant) + '，' + (x.env === 'web' ? '網頁' : '桌面本機') + '）' : NOT_IMPL(x.reason);\n        return '<div class=\"export\"><div class=\"ls\">匯出格式</div><div>' + head + '</div><table><tr><th>格式</th><th>量化</th><th>狀態</th></tr>' + opts + '</table></div>';\n    }\n\n    function adviceBlock(advice) {\n        if (!advice) return '<div class=\"advice\">' + NA('還沒有評量輸出；在「評量」跑完後再來看') + '</div>';\n        if (advice.ok === false) return '<div class=\"advice\">' + '<span class=\"err\">' + esc(advice.error || '建議失敗') + '</span></div>';\n        const sug = advice.suggestions || [], ins = advice.insufficient || [];\n        const items = sug.map((s) => '<li class=\"sg sev-' + esc(s.severity) + '\"><div class=\"tx\">' + esc(s.text) + '</div>' +\n            '<div class=\"ev\">依據：' + esc(s.evidence && s.evidence.source) + '</div>' +\n            '<button class=\"act\" data-action=\"' + esc(s.action) + '\" data-target=\"' + esc(s.name) + '\" title=\"' + esc(s.actionHint) + '\">' + esc(s.actionLabel) + '</button></li>').join('');\n        const missing = ins.map((i) => '<li class=\"na\">' + esc(i.name) + '：' + (i.rule === 'position-bias' ? '無資料（' + esc(i.reason) + '）' : esc(i.reason)) + '</li>').join('');\n        return '<div class=\"advice\">' + (sug.length ? '<ul>' + items + '</ul>' : '<div class=\"ok\">目前沒有需要加強的項目（依現有的評量門檻）。</div>') +\n            (ins.length ? '<div class=\"ls\">證據不足，暫不建議</div><ul>' + missing + '</ul>' : '') + '</div>';\n    }\n\n    function renderPipelineHTML(view, advice) {\n        if (!view || view.ok === false) return '<div class=\"err\">' + esc((view && view.error) || '流程總覽讀取失敗') + '</div>';\n        const stages = (view.stages || []).map(stageCard).join('<div class=\"arrow\">→</div>');\n        const src = view.source || {};\n        const srcTxt = '資料來源：' + (src.manifest ? '資產 ' + esc(src.asset) : NA('沒有資產')) + '・訓練紀錄 ' + (src.log ? '已讀取 ' + esc(src.runDir) : NA('沒有 train.log'));\n        return '<div class=\"pipe\"><div class=\"ttl\">' + esc(view.label) + ' 流程</div><div class=\"src\">' + srcTxt + '</div>' +\n            '<div class=\"flow\">' + stages + '</div>' +\n            '<h4>即時狀態</h4>' + liveBlock(view) +\n            exportBlock(view) +\n            '<h4>下一次該加強什麼</h4>' + adviceBlock(advice) + '</div>';\n    }\n\n    return { esc, fmtSec, fmtBytes, renderPipelineHTML, stageCard, liveBlock, adviceBlock, exportBlock };\n}));\n";
@@ -91670,6 +91673,7 @@ const FA_CHAT_CTX_KEYS = new Set([
     '_turnPruneCount', '_currentTurnUserText',
     '_latestScene3DYaml', '_latestViewerYaml', '_latestAnim2DYaml', '_latestDeckUrl', '_rgTarget',
     '_steeringLog', '_lastTopicShift',
+    '_sendQueue', '_submitActive',
     '_bcUsedThisTurn',
 ]);
 
@@ -153576,6 +153580,12 @@ ${sourceTool.handlerScript}
         return this._chatDeleteModule;
     }
 
+    // 送出佇列的純函式模組（renderer/src/chat/send_queue.js）：忙碌時送出排隊、Send Now 插隊。嵌入時用 FA_SEND_QUEUE_SRC，只載入一次。
+    _sendQueueMod() {
+        if (!this._sendQueueModule) { const holder = { exports: {} }; new Function('module', FA_SEND_QUEUE_SRC)(holder); this._sendQueueModule = holder.exports; }
+        return this._sendQueueModule;
+    }
+
     _chatBackend() {
         if (this._chatBackendObj) return this._chatBackendObj;
         const api = typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.chats;
@@ -153644,6 +153654,7 @@ ${sourceTool.handlerScript}
             visibleWaiters: [],     // 等這個對話被切回前景才能繼續的動作
             messages: [], archivedDisplayBlocks: [], topicData: { currentTopic: '無（新對話開始）' },
             isResponding: false, stopRequested: false, currentAbortController: null,
+            _sendQueue: null, _submitActive: false, _queueDraining: false,
             responseStartedAt: 0, responseElapsedMs: 0, responseIndicatorTimer: null, responseIndicatorLabel: '',
             _autoFallbackActive: false,
         };
@@ -153814,9 +153825,9 @@ ${sourceTool.handlerScript}
 
     // 斜線指令（沒有AI參與）也算「這個對話用過了」：記進索引的touched旗標（讓「新對話」不會把它誤判成空對話），
     // 標題還是預設的「新對話」時改用這個指令當標題，清單裡才分得出是哪個對話。
-    _chatMarkTouched(commandText) {
+    _chatMarkTouched(commandText, ctxId) {
         if (!this._chatListEnabled || !this._chatIndex) return;
-        const entry = this._chatEntry(this._chatIndex.currentId);
+        const entry = this._chatEntry(ctxId || (this._ctx && this._ctx.id) || this._chatIndex.currentId);
         if (!entry) return;
         let changed = false;
         if (!entry.touched) { entry.touched = true; changed = true; }
@@ -153848,7 +153859,7 @@ ${sourceTool.handlerScript}
     _chatCtxPrune() {
         for (const [id, c] of this._chatCtxs) {
             if (c === this._activeCtx) continue;
-            if (c.isResponding || c.unread || c.waitingForUser || c.visibleWaiters.length || c.pendingForm) continue;
+            if (c.isResponding || c._submitActive || (c._sendQueue && c._sendQueue.size()) || c.unread || c.waitingForUser || c.visibleWaiters.length || c.pendingForm) continue;
             this._chatCtxs.delete(id);
         }
     }
@@ -153875,6 +153886,7 @@ ${sourceTool.handlerScript}
         this._scrollChatToBottom();
         if (ctx.isResponding) this._updateElapsedIndicator(); else this._renderResponseIndicator('');
         this._syncStopButton();
+        this._renderSendQueue();
         const waiters = ctx.visibleWaiters.splice(0);
         waiters.forEach((fn) => { try { fn(); } catch (err) { console.warn('切回對話後續動作失敗:', err); } });
         if (waiters.length) this._renderChatList();
@@ -153941,6 +153953,7 @@ ${sourceTool.handlerScript}
             running.stopRequested = true;
             try { if (running.currentAbortController) running.currentAbortController.abort(); } catch (_) { /* 已經結束 */ }
         }
+        if (running && running._sendQueue) running._sendQueue.clear(); // 排隊中的訊息跟著對話一起刪，不會之後又跑出來
         this._chatIndex.chats = this._chatIndex.chats.filter((c) => c.id !== id);
         // 刪父對話：底下的子對話提升為根對話（不連帶刪除）；展開狀態也一併清掉
         this._chatIndex.chats.forEach((c) => { if (c.parentId === id) c.parentId = null; });
@@ -154044,6 +154057,7 @@ ${sourceTool.handlerScript}
                     running.stopRequested = true;
                     try { if (running.currentAbortController) running.currentAbortController.abort(); } catch (_) { /* 已經結束 */ }
                 }
+                if (running && running._sendQueue) running._sendQueue.clear();
                 await this._chatBackend().del(id);
                 this._chatIndex.chats = this._chatIndex.chats.filter((c) => c.id !== id);
                 if (this._chatIndex.expanded) delete this._chatIndex.expanded[id];
@@ -173294,6 +173308,8 @@ _result
         stopBtn.disabled = !this.isResponding;
         stopBtn.style.opacity = this.isResponding ? '1' : '0.45';
         stopBtn.style.cursor = this.isResponding ? 'pointer' : 'not-allowed';
+        this._syncSendNowButton();
+        this._renderSendQueue();
     }
 
     _updateElapsedIndicator() {
@@ -173366,6 +173382,7 @@ _result
         // 對話清單：AI還在跑的對話前面顯示沙漏；背景對話跑完＝有未讀更新
         this._renderChatList();
         if (!isResponding && !visibleNow) this._chatMarkUnread(this._ctx);
+        if (!isResponding) this._scheduleQueueDrain(this._ctx); // 這一輪結束：佇列下一則接著跑
     }
 
     // tw_stock_db客製: 2026-09-26使用者要求「desktop必須always auto agent mode」
@@ -177198,15 +177215,16 @@ ${existingNodeSummaries}
     // 不需要也不應該讓AI自己「決定」要不要執行；實際指令清單見
     // this.slashCommands（見register_slash_command()的註冊機制）。
     // 把待送出的附件收進訊息：等還在上傳的完成，回傳「檔名（file_id=…）、…」並清空待送清單（沒有就回空字串）。
-    async _takeAttachmentNote() {
-        const stillUploading = this._pendingAttachments.filter(a => a.status === 'uploading');
+    async _takeAttachmentNote(captured) {
+        // captured：入列當下固定下來的附件清單（佇列用）。不給＝舊行為，取目前待送清單並清空。
+        const list = Array.isArray(captured) ? captured : this._pendingAttachments;
+        const stillUploading = list.filter(a => a.status === 'uploading');
         if (stillUploading.length) {
             this._log('⏳ 等待附件上傳完成中...');
             await Promise.all(stillUploading.map(a => a.promise || Promise.resolve()));
         }
-        const note = this._pendingAttachments.filter(a => a.status === 'done').map(a => `${a.filename}（file_id=${a.id}）`).join('、');
-        this._pendingAttachments = [];
-        this._renderPendingAttachments();
+        const note = list.filter(a => a.status === 'done').map(a => `${a.filename}（file_id=${a.id}）`).join('、');
+        if (!Array.isArray(captured)) { this._pendingAttachments = []; this._renderPendingAttachments(); }
         return note;
     }
 
@@ -182066,101 +182084,301 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         }, true);
     }
 
-    async _submitChatInput(inputText, suggestBar) {
-        let textToSend = inputText.value.trim();
-        // tw_stock_db客製: 階段2——如果有📎附加的檔案，就算輸入框是空的也
-        // 允許送出（單純附檔案、讓AI自己判斷要不要主動看內容，是合理的使用
-        // 情境），沒有附件時維持原本「空白不送出」的行為。
-        const hasAttachments = this._pendingAttachments.length > 0;
-        if (!textToSend && !hasAttachments) return;
+    // ============================================================
+    // 送出佇列 + Send Now（2026-12-29 使用者要求）
+    // AI 還在跑的時候可以一直送出需求：一般送出排入這個對話的佇列、依序執行，
+    // 輸入框立刻清空可以打下一則；Send Now（按鈕或 Ctrl+Enter）＝停止目前的回應、
+    // 這一則插到佇列最前面立刻送，後面原本排隊的保留。
+    // 每個對話各一份佇列（ctx._sendQueue），切換對話不會串到別的對話；
+    // 背景對話的佇列照樣在背景依序跑。佇列不存檔（重新整理後不保留）。
+    // 純邏輯（順序、判斷、摘要）在 renderer/src/chat/send_queue.js。
+    // ============================================================
+    _queueOf(ctx) {
+        if (!ctx._sendQueue) ctx._sendQueue = this._sendQueueMod().createQueue();
+        return ctx._sendQueue;
+    }
 
-        // 子對話 S5：@對話名稱。歧義就不送出（保留原文）；找到的對話只以隱藏的 system 提示給模型。提示只活一輪：每次送出先清掉上一則的提示。
-        const mention = this._mentionPrepare(textToSend);
-        if (mention.blocked) { this._log(mention.message); return; }
-        this.messages = this.messages.filter((m) => !(m && m._mentionHint));
-        if (mention.hint) this.messages.push({ role: 'system', content: mention.hint, _mentionHint: true });
+    // 這個對話現在有沒有工作進行中：AI 回應中，或一則送出正在處理
+    // （斜線指令／遠端派工／離線／翻譯／語音合成都算，_submitActive 涵蓋它們）。
+    _queueBusy(ctx) { return !!(ctx && (ctx.isResponding || ctx._submitActive)); }
 
-        inputText.value = '';
+    // 目前這一輪是不是在等使用者回答（選擇題卡片，或可打字補充的表單）。
+    // 是的話打字是「回答」，不能排到佇列後面，不然等回答的那一輪跟佇列互相死等。
+    // 要同意的表單（allowSupplement 沒開）不算：打字不能被當成同意，那種訊息照常排隊。
+    _hasFeedablePendingAsk(ctx) {
+        if (!ctx) return false;
+        const pf = ctx.pendingForm;
+        if (pf && pf.options && pf.options.allowSupplement && Array.isArray(pf.options.choices) && pf.options.choices.length) return true;
+        const msgs = ctx.messages || [];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const m = msgs[i];
+            if (m && m._card && m._card.state.status === 'open' && this._cardWaitersMap().get(m)) return true;
+        }
+        return false;
+    }
+
+    // Send Now 前先把等回答的卡片／表單取消掉，讓目前這一輪能收尾，
+    // 不然它會一直等下去、Send Now 那一則永遠輪不到。
+    _cancelPendingAsk(ctx) {
+        if (!ctx) return;
+        const pf = ctx.pendingForm;
+        if (pf) {
+            try { pf.container.remove(); } catch (_) { /* 已經不在畫面上 */ }
+            ctx.pendingForm = null;
+            ctx.waitingForUser = false;
+            try { pf.resolve({ confirmed: false, cancelled: true }); } catch (_) { /* */ }
+        }
+        const msgs = ctx.messages || [];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const m = msgs[i];
+            if (!m || !m._card || m._card.state.status !== 'open') continue;
+            const w = this._cardWaitersMap().get(m);
+            if (!w) continue;
+            const r = Object.assign(this._cardResult(m), { confirmed: false, status: 'cancelled' });
+            try { FaCard.cancel(m._card.state); } catch (_) { /* 狀態改不了也還是要放行 */ }
+            this._cardWaitersMap().delete(m);
+            try { w(r); } catch (_) { /* */ }
+        }
+    }
+
+    _syncSendNowButton() {
+        if (!this._chatIsVisible()) return;
+        const btn = document.getElementById('ai-send-now-btn');
+        if (!btn) return;
+        const busy = this._queueBusy(this._ctx);
+        btn.style.opacity = busy ? '1' : '0.65';
+        btn.title = busy
+            ? 'Send Now：停止目前的回應，立刻送出輸入框這一則（Ctrl+Enter）；排隊中的保留在後面'
+            : 'Send Now：立刻送出輸入框這一則（Ctrl+Enter）';
+    }
+
+    // 佇列清單（只畫目前顯示的對話）：第幾則、摘要、逐則取消。
+    _renderSendQueue() {
+        if (typeof document === 'undefined') return;
+        const box = document.getElementById('ai-send-queue');
+        if (!box) return;
+        const ctx = this._activeCtx;
+        const q = ctx && ctx._sendQueue;
+        const items = q ? q.list() : [];
+        if (!items.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+        const palette = this._getThemePalette();
+        const mod = this._sendQueueMod();
+        box.style.display = 'block';
+        box.style.cssText = `display:block; margin-bottom:6px; padding:6px 8px; border:1px solid ${palette.inputBorder}; border-radius:8px; background:${palette.detailBg}; color:${palette.detailText}; font-size:12px;`;
+        box.innerHTML = '';
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex; align-items:center; gap:8px; font-weight:600; margin-bottom:4px;';
+        const title = document.createElement('span');
+        title.textContent = `⏳ 佇列 ${items.length} 則（依序送出）`;
+        title.style.flex = '1';
+        head.appendChild(title);
+        if (items.length > 1) {
+            const clearAll = document.createElement('button');
+            clearAll.type = 'button';
+            clearAll.textContent = '全部取消';
+            clearAll.style.cssText = `padding:1px 8px; border:1px solid ${palette.inputBorder}; border-radius:999px; background:transparent; color:${palette.detailText}; font-size:11px; cursor:pointer;`;
+            clearAll.onclick = () => { q.clear(); this._renderSendQueue(); this._log('🗑 佇列已全部取消'); };
+            head.appendChild(clearAll);
+        }
+        box.appendChild(head);
+        items.forEach((item, idx) => {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; align-items:center; gap:8px; padding:2px 0;';
+            const label = document.createElement('span');
+            label.textContent = `${idx + 1}. ${mod.preview(item, 60)}`;
+            label.title = item.text || '';
+            label.style.cssText = 'flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;';
+            const cancel = document.createElement('button');
+            cancel.type = 'button';
+            cancel.textContent = '✖';
+            cancel.title = '取消這一則';
+            cancel.style.cssText = `flex:0 0 auto; padding:0 7px; border:1px solid ${palette.inputBorder}; border-radius:999px; background:transparent; color:${palette.detailText}; font-size:11px; cursor:pointer;`;
+            cancel.onclick = () => { if (q.cancel(item.id)) { this._renderSendQueue(); this._log('🗑 已取消佇列中的一則'); } };
+            row.appendChild(label);
+            row.appendChild(cancel);
+            box.appendChild(row);
+        });
+    }
+
+    _scheduleQueueDrain(ctx) {
+        if (!ctx || !ctx._sendQueue || !ctx._sendQueue.size()) return;
+        setTimeout(() => { this._drainSendQueue(ctx).catch((e) => console.warn('佇列執行失敗:', e)); }, 0);
+    }
+
+    async _drainSendQueue(ctx) {
+        if (!ctx || ctx._queueDraining) return;
+        ctx._queueDraining = true;
+        try {
+            while (ctx._sendQueue && ctx._sendQueue.size() && !this._queueBusy(ctx)) {
+                const item = ctx._sendQueue.dequeue();
+                if (ctx === this._activeCtx) this._renderSendQueue();
+                await this._runSubmitItem(ctx, item);
+            }
+        } finally {
+            ctx._queueDraining = false;
+            if (ctx === this._activeCtx) this._renderSendQueue();
+        }
+    }
+
+    // 真的執行一則送出（閒置直接送、佇列取出、或回答等候中的問題都走這裡）。
+    // _submitActive 標記「有一則正在處理」，佇列靠它＋isResponding 判斷忙碌，
+    // 所以離線／翻譯／斜線指令這種不一定設 isResponding 的路徑也不會被插隊。
+    async _runSubmitItem(ctx, item) {
+        const own = !ctx._submitActive;
+        if (own) ctx._submitActive = true;
+        try {
+            await this._chatRunner(ctx)._submitCore(item);
+        } catch (e) {
+            console.error('送出處理失敗', e);
+            try { this._chatRunner(ctx)._pushAssistantMessage('⚠️ 這一則送出處理失敗：' + String((e && e.message) || e), null); } catch (_) { /* */ }
+        } finally {
+            if (own) {
+                ctx._submitActive = false;
+                if (ctx === this._activeCtx) { this._renderSendQueue(); this._syncSendNowButton(); }
+                this._scheduleQueueDrain(ctx);
+            }
+        }
+    }
+
+    async _submitChatInput(inputText, suggestBar, opts) {
+        const ctx = this._ctx;
+        const text = String((inputText && inputText.value) || '').trim();
+        const attachments = (this._pendingAttachments || []).slice();
+        // 有📎附加的檔案，就算輸入框是空的也允許送出；沒有附件時空白不送出。
+        if (!text && !attachments.length) return null;
+
+        // @對話名稱：歧義就不送出（保留原文與附件）；找到的對話提示跟著這一則走，
+        // 執行到這一則時才放進對話，不會提前插進目前這一輪。
+        const mention = this._mentionPrepare(text);
+        if (mention.blocked) { this._log(mention.message); return null; }
+
+        const item = this._sendQueueMod().snapshotItem({
+            id: 'q_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+            text,
+            attachments,
+            mentionHint: mention.hint || '',
+            armedSkill: this._armedSkill ? Object.assign({}, this._armedSkill) : null,
+            rgTarget: this._rgTarget || null,
+            mode: opts && opts.mode === 'now' ? 'now' : 'queue',
+            at: Date.now(),
+        });
+
+        // 這一則的文字與附件在送出當下固定下來：輸入框與待送附件立刻清空，
+        // 可以馬上打下一則、附下一則的檔案，互不干擾。
+        if (inputText) inputText.value = '';
         if (suggestBar) suggestBar.style.display = 'none';
+        if (attachments.length) { this._pendingAttachments = []; this._renderPendingAttachments(); }
+        // 等圖片的技能指令被這一則用掉（帶附件）或被新的斜線指令取消，跟舊行為一致；
+        // 純文字訊息不動它，之後貼圖還能接上。
+        if (attachments.length || text.startsWith('/')) this._armedSkill = null;
+
+        const decision = this._sendQueueMod().decide({
+            busy: this._queueBusy(ctx),
+            waitingAnswer: !!text && !text.startsWith('/') && this._hasFeedablePendingAsk(ctx),
+            mode: item.mode,
+        });
+        if (decision === 'run' || decision === 'answer') {
+            await this._runSubmitItem(ctx, item);
+            return item;
+        }
+        const q = this._queueOf(ctx);
+        if (decision === 'now') {
+            q.enqueueFront(item);
+            this._renderSendQueue();
+            this._log('⏩ Send Now：停止目前的回應，這一則立刻送出（排隊中的保留在後面）');
+            this._cancelPendingAsk(ctx);
+            const run = this._chatRunner(ctx);
+            if (ctx.isResponding) run._requestStopResponse();
+            else if (ctx._submitActive) {
+                ctx.stopRequested = true;
+                try { if (ctx.currentAbortController) ctx.currentAbortController.abort(); } catch (_) { /* 已經結束 */ }
+            }
+            this._scheduleQueueDrain(ctx);
+            return item;
+        }
+        q.enqueue(item);
+        this._renderSendQueue();
+        this._log(`⏳ 已排入佇列（第 ${q.size()} 則），目前的完成後依序送出`);
+        return item;
+    }
+
+    // 一則送出的實際處理（原本 _submitChatInput 的內容）：斜線指令、遠端派工、
+    // 附件、等回答的補充、翻譯／語音合成意圖、離線模式、一般 AI 對話。
+    // this 是這個對話的 runner，背景執行時訊息落在原本的對話。
+    async _submitCore(item) {
+        let textToSend = item.text;
+        const hasAttachments = item.attachments.length > 0;
+
+        // @提及提示只活一輪：執行這一則時先清掉上一則的提示，再放這一則的。
+        this.messages = this.messages.filter((m) => !(m && m._mentionHint));
+        if (item.mentionHint) this.messages.push({ role: 'system', content: item.mentionHint, _mentionHint: true });
 
         this._installOfflineGuard();
         // 「交給」其他機器時，所有非 edit 的斜線指令都由對方執行（重運算在小機器上會把記憶體吃光）；edit 類與群組自己的 /machines、/remote* 仍在本機
         // 先打了 /image-to-3d（沒圖）等圖片、之後才貼圖送出：把這一則補回指令，一樣交給對方
-        if (this._rg && this._rgTarget && hasAttachments && this._armedSkill && this._armedSkill.name === 'image-to-3d' && Date.now() - this._armedSkill.at < 15 * 60 * 1000 && !textToSend.startsWith('/')) {
-            textToSend = ('/image-to-3d ' + (textToSend || this._i3dCmdArgs || '')).trim(); this._armedSkill = null; this._i3dCmdArgs = '';
+        if (this._rg && item.rgTarget && hasAttachments && item.armedSkill && item.armedSkill.name === 'image-to-3d' && Date.now() - item.armedSkill.at < 15 * 60 * 1000 && !textToSend.startsWith('/')) {
+            textToSend = ('/image-to-3d ' + (textToSend || this._i3dCmdArgs || '')).trim(); item.armedSkill = null; this._i3dCmdArgs = '';
         }
-        const remoteSlash = !!(this._rg && this._rgTarget && (/^\/media-presentation\s+\S/i.test(textToSend) || this._rgSlashRemotable(textToSend)));
+        const remoteSlash = !!(this._rg && item.rgTarget && (/^\/media-presentation\s+\S/i.test(textToSend) || this._rgSlashRemotable(textToSend)));
         if (textToSend.startsWith('/') && !remoteSlash) {
             const firstToken = textToSend.split(/\s+/)[0].toLowerCase();
             const entry = this.slashCommands.get(firstToken);
             if (entry) {
-                // tw_stock_db客製: 2026-09-30使用者實測發現——斜線指令這條路徑
-                // 直接return，從沒走到executeChat()裡「送出的文字記進
-                // commandHistory＋存localStorage」那段（見executeChat結尾），
-                // 導致按方向鍵↑recall輸入框歷史時完全叫不出剛打過的斜線指令，
-                // 只會叫出更早之前的一般訊息。這裡補上同一份記錄邏輯，讓斜線
-                // 指令跟一般訊息共用同一份輸入框recall歷史，行為一致。
-                this._chatMarkTouched(textToSend);
+                // 斜線指令也要進輸入框 recall 歷史，跟一般訊息共用同一份。
+                this._chatMarkTouched(textToSend, this._ctx.id);
                 this._recordCommandHistory(textToSend);
                 let argsText = textToSend.slice(firstToken.length).trim();
-                // 2026-10-05：技能包指令（例如 /image-decompose-redraw）先貼圖再打指令時，待送的附件要一起帶進去，不然附件留在輸入框上方被忽略
+                // 技能包指令先貼圖再打指令時，附件要一起帶進去，不然附件被忽略
                 if (hasAttachments) { // 有附件就一律帶進指令（不挑哪個指令）
-                    const note = await this._takeAttachmentNote();
+                    const note = await this._takeAttachmentNote(item.attachments);
                     if (note) argsText = (argsText ? argsText + '\n\n' : '') + '[附件：' + note + ']';
                     else { try { this._pushAssistantMessage('⚠️ 你附的檔案沒有帶上這則指令（上傳失敗或被取消了）。請重新附一次再送出。', null); } catch (_) { /* */ } }
                 }
-                this._armedSkill = null; // 打了別的斜線指令就取消「等圖片」
-                // 2026-10-03使用者回報：斜線指令（例如 /sp1-weekly-report-v2）執行到一半切去別的對話，再切回來就看不到執行中，
-                // 對話清單也沒有沙漏。原因：斜線指令沒有走一般 AI 執行的「對話狀態」（isResponding）。這裡把它綁在送出指令的對話上：
-                // 執行期間標成執行中（沙漏、停止鈕、計時），第二個參數把「綁定這個對話的代理物件」交給 handler，handler 用它呼叫內部方法，
-                // 訊息／進度卡片就會落在原本的對話，不會因為使用者切走而跑到別的對話裡。
-                const ctx = this._activeCtx;
-                const run = this._chatRunner(ctx);
+                // 斜線指令綁在送出的對話上執行：執行期間標成執行中（沙漏、停止鈕、計時），
+                // handler 用 runner 呼叫內部方法，訊息落在原本的對話。
+                const run = this._chatRunner(this._ctx);
                 try { run._setRespondingState(true, '⏳ 指令執行中：' + firstToken); } catch (_) {}
-                Promise.resolve().then(() => entry.handler(argsText, run))
+                await Promise.resolve().then(() => entry.handler(argsText, run))
                     .catch((e) => { console.error('斜線指令失敗', firstToken, e); try { run._pushAssistantMessage('⚠️ 指令執行失敗：' + String((e && e.message) || e), null); } catch (_) {} })
                     .finally(() => { try { run._setRespondingState(false, '', run.stopRequested ? 'stopped' : 'completed'); } catch (_) {} });
                 return;
             }
         }
 
-        // 遠端群組：這個對話選了「交給」其他機器，就把需求送過去（斜線指令仍在本機執行）
-        if (textToSend && (!textToSend.startsWith('/') || remoteSlash) && this._rg && this._rgTarget) {
-            const rFiles = hasAttachments ? await this._rgTakeAttachments(this._rgTarget) : [];
-            this._chatMarkTouched(textToSend);
+        // 遠端群組：這一則送出時選了「交給」其他機器，就把需求送過去（斜線指令仍在本機執行）
+        if (textToSend && (!textToSend.startsWith('/') || remoteSlash) && this._rg && item.rgTarget) {
+            const rFiles = hasAttachments ? await this._rgTakeAttachments(item.rgTarget, item.attachments) : [];
+            this._chatMarkTouched(textToSend, this._ctx.id);
             if (!this.commandHistory.includes(textToSend)) { this.commandHistory.unshift(textToSend); if (this.commandHistory.length > 50) this.commandHistory.pop(); localStorage.setItem(this.HISTORY_KEY, JSON.stringify(this.commandHistory)); }
             this.historyIndex = -1;
-            const rctx = this._activeCtx, rrun = this._chatRunner(rctx);
-            rrun._rgDispatch(textToSend, rFiles).catch((e) => { try { rrun._pushAssistantMessage('⚠️ 遠端派工失敗：' + String((e && e.message) || e), null); rrun._renderMessageHistory(); rrun._setRespondingState(false, '', 'stopped'); } catch (_) { /* */ } });
+            const rrun = this._chatRunner(this._ctx);
+            const prevTarget = rrun._rgTarget;
+            rrun._rgTarget = item.rgTarget; // 用入列當下選的機器，不受之後改選影響
+            const dispatched = rrun._rgDispatch(textToSend, rFiles).catch((e) => { try { rrun._pushAssistantMessage('⚠️ 遠端派工失敗：' + String((e && e.message) || e), null); rrun._renderMessageHistory(); rrun._setRespondingState(false, '', 'stopped'); } catch (_) { /* */ } });
+            rrun._rgTarget = prevTarget;
+            await dispatched;
             return;
         }
         if (hasAttachments) {
-            // tw_stock_db客製: 2026-09-05使用者要求——送出＝把附件上傳結果
-            // commit進使用者訊息。如果剛好還有附件在背景上傳中，先等它們
-            // 完成（或使用者中途按×取消）再組附件清單，避免把還沒真的寫進
-            // FileCache的file_id塞進訊息裡，造成之後AI查詢file_id時找不到
-            // 檔案。
-            const stillUploading = this._pendingAttachments.filter(a => a.status === 'uploading');
+            // 送出＝把附件上傳結果 commit 進使用者訊息；還在上傳的先等完成。
+            const stillUploading = item.attachments.filter(a => a.status === 'uploading');
             if (stillUploading.length) {
                 this._log('⏳ 等待附件上傳完成中...');
                 await Promise.all(stillUploading.map(a => a.promise || Promise.resolve()));
             }
-            const attachmentNote = this._pendingAttachments
+            const attachmentNote = item.attachments
                 .filter(a => a.status === 'done')
                 .map(a => `${a.filename}（file_id=${a.id}）`)
                 .join('、');
-            // 2026-10-05：先打了需要圖片的技能指令（沒帶圖片）、之後才貼圖送出——不用重打指令，這一則自動交給那個技能
-            const armed = this._armedSkill;
+            // 先打了需要圖片的技能指令（沒帶圖片）、之後才貼圖送出——不用重打指令，這一則自動交給那個技能
+            const armed = item.armedSkill;
             if (armed && attachmentNote && Date.now() - armed.at < 15 * 60 * 1000) {
                 const armedEntry = this.slashCommands.get('/' + armed.name);
                 if (armedEntry) {
-                    this._armedSkill = null;
-                    this._pendingAttachments = [];
-                    this._renderPendingAttachments();
                     const argsText = (textToSend ? textToSend + '\n\n' : '') + '[附件：' + attachmentNote + ']';
-                    const run = this._chatRunner(this._activeCtx);
+                    const run = this._chatRunner(this._ctx);
                     try { run._setRespondingState(true, '⏳ 指令執行中：/' + armed.name); } catch (_) {}
-                    Promise.resolve().then(() => armedEntry.handler(argsText, run))
+                    await Promise.resolve().then(() => armedEntry.handler(argsText, run))
                         .catch((e) => { try { run._pushAssistantMessage('⚠️ 指令執行失敗：' + String((e && e.message) || e), null); } catch (_) {} })
                         .finally(() => { try { run._setRespondingState(false, '', run.stopRequested ? 'stopped' : 'completed'); } catch (_) {} });
                     return;
@@ -182169,28 +182387,24 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             const instruction = textToSend
                 ? textToSend
                 : '請視需要使用檔案解讀能力（parse_uploaded_file / delegate_to_subagent的file_analysis領域）查看下面附件的內容，再回答我。';
-            // attachmentNote可能因為等待期間全部被取消而變空——這種情況下
-            // 不要留下一個空的「[附件：]」標記。
             if (!attachmentNote) { try { this._pushAssistantMessage('⚠️ 你附的檔案沒有帶上這則訊息（上傳失敗或被取消了），AI 看不到它。請重新附一次再送出。', null); } catch (_) { /* */ } }
             textToSend = attachmentNote ? `${instruction}\n\n[附件：${attachmentNote}]` : instruction;
-            this._pendingAttachments = [];
-            this._renderPendingAttachments();
         }
 
-        if (this._tryFeedPendingAsk(textToSend)) return; // 有選擇題在等
-        if (!hasAttachments && await this._dialogueActGate(textToSend)) return; // 對話動作判斷：反駁或糾正上一步時先辨認，不讓句中的動詞直接執行
-        this._recordCommandHistory(textToSend); // 翻譯、單句不要再問、離線模式等提前 return 的路徑也要進輸入框歷史（線上路徑 executeChat 結尾會再記一次，已去重）
-        { const tr = !hasAttachments ? FaTranslate.intent(textToSend) : null; if (tr) { this._runTranslateIntent(textToSend, tr); return; } } // 「把這句翻成英文：…」：程式直接翻，譯文就是回覆
-        { const ti = !hasAttachments && !this.advancedSettings.offlineMode ? FaTtsIntent.parse(textToSend) : null; if (ti) { this._runTtsIntent(textToSend, ti); return; } } // 「用英文語音說…」「把「…」念出來」：程式直接認得、直接合成，不經過模型（念的字一個字都不改）
-        if (!hasAttachments && this._handleAskModeIntent(textToSend)) return; // 單獨一句「不要再問」「統一走建議」：記成偏好，不送給模型
-        //：這段話是對它的補充，不是插話也不是新的一輪
+        if (this._tryFeedPendingAsk(textToSend)) return; // 有選擇題在等，這一則是回答
+        if (!hasAttachments && await this._dialogueActGate(textToSend)) return; // 對話動作判斷：反駁或糾正上一步時先辨認
+        this._recordCommandHistory(textToSend); // 翻譯、離線模式等提前 return 的路徑也要進輸入框歷史
+        { const tr = !hasAttachments ? FaTranslate.intent(textToSend) : null; if (tr) { await this._runTranslateIntent(textToSend, tr); return; } } // 「把這句翻成英文：…」：程式直接翻
+        { const ti = !hasAttachments && !this.advancedSettings.offlineMode ? FaTtsIntent.parse(textToSend) : null; if (ti) { await this._runTtsIntent(textToSend, ti); return; } } // 語音合成意圖：程式直接合成，不經過模型
+        if (!hasAttachments && this._handleAskModeIntent(textToSend)) return; // 「不要再問」：記成偏好，不送給模型
         if (this.isResponding) {
+            // 理論上佇列會擋住忙碌時的送出；走到這裡是競態，executeChat 會當 Steering 處理。
             this._setRespondingState(true, '⏳ AI 回應中（Steering 已加入）');
         }
-        // 離線模式：完全不經過LLM，用離線訓練器（規則＋語意＋文字重排）決定要做什麼
+        // 離線模式：完全不經過LLM，用離線訓練器決定要做什麼
         if (this.advancedSettings.offlineMode) { await this._offlineRespond(textToSend); return; }
-        // 從這一刻起，這次AI執行的所有狀態都落在「送出時的這個對話」上；使用者中途切到別的對話，它照樣在原本的對話裡繼續做事。
-        this._chatRunner(this._ctx).executeChat(textToSend);
+        // 從這一刻起，這次AI執行的所有狀態都落在「送出時的這個對話」上。
+        await this._chatRunner(this._ctx).executeChat(textToSend);
     }
 
     // ============================================================
@@ -183826,11 +184040,11 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     // 自然語言的翻譯命令（「把這句翻成英文：…」）：程式直接做，不經過模型的「理解」那一步；譯文就是回覆本身
     _runTranslateIntent(original, intent) {
-        const ctx = this._activeCtx; const run = this._chatRunner(ctx);
+        const ctx = this._ctx; const run = this._chatRunner(ctx);
         try { if (!this.commandHistory.includes(original)) { this.commandHistory.unshift(original); if (this.commandHistory.length > 50) this.commandHistory.pop(); localStorage.setItem(this.HISTORY_KEY, JSON.stringify(this.commandHistory)); } this.historyIndex = -1; } catch (_) { /* */ }
         run.messages.push({ role: 'user', content: original }); try { run._renderMessageHistory(); } catch (_) { /* */ }
         try { run._setRespondingState(true, '⏳ 翻譯中'); } catch (_) { /* */ }
-        Promise.resolve().then(() => run.translateText({ text: intent.text, to: intent.to })).then((r) => {
+        return Promise.resolve().then(() => run.translateText({ text: intent.text, to: intent.to })).then((r) => {
             if (!r.ok) run._pushAssistantMessage('⚠️ ' + r.error, null);
             else run._pushAssistantMessage(r.text + (r.engine !== 'none' ? String.fromCharCode(10, 10) + '（' + (r.engine === 'online' ? '線上語言模型' : '離線翻譯模型 OPUS-MT') + '）' + (r.warnings && r.warnings.length ? '　⚠️ ' + r.warnings.join('、') : '') : String.fromCharCode(10, 10) + '（' + r.note + '）'), null);
         }).catch((e) => { try { run._pushAssistantMessage('⚠️ 翻譯失敗：' + String((e && e.message) || e), null); } catch (_) { /* */ } })
@@ -183838,10 +184052,10 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     }
     // 自然語言的語音合成命令：跟斜線指令走同一條路，只是畫面上先放使用者原本打的那句話
     _runTtsIntent(original, intent) {
-        const ctx = this._activeCtx; const run = this._chatRunner(ctx); this._chatMarkTouched && this._chatMarkTouched(original);
+        const ctx = this._ctx; const run = this._chatRunner(ctx); this._chatMarkTouched && this._chatMarkTouched(original, ctx.id);
         try { if (!this.commandHistory.includes(original)) { this.commandHistory.unshift(original); if (this.commandHistory.length > 50) this.commandHistory.pop(); localStorage.setItem(this.HISTORY_KEY, JSON.stringify(this.commandHistory)); } this.historyIndex = -1; } catch (_) { /* */ }
         try { run._setRespondingState(true, '⏳ 語音合成中'); } catch (_) { /* */ }
-        Promise.resolve().then(() => run._handleMediaTextToSpeechCommand(intent.text, { echoText: original }))
+        return Promise.resolve().then(() => run._handleMediaTextToSpeechCommand(intent.text, { echoText: original }))
             .catch((e) => { try { run._pushAssistantMessage('⚠️ 語音合成失敗：' + String((e && e.message) || e), null); } catch (_) { /* */ } })
             .finally(() => { try { run._setRespondingState(false, '', run.stopRequested ? 'stopped' : 'completed'); } catch (_) { /* */ } });
     }
@@ -185665,7 +185879,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         // 這裡不再重複呼叫一次。
 
         if (this.advancedSettings.topicShiftCheck === true) this._localTopicCheck(userText); // 話題更動檢查（子對話 S2）：預設關閉；開啟時只做本地同步偵測，不等模型、不摘要、不改 messages
-        if (this.stopRequested) return;
+        if (this.stopRequested) { this._setRespondingState(false, '', 'stopped'); return; }
 
         // ============================================================
         // 🧠 【RAG 記憶圖譜喚醒與遞迴依賴拉取】：對話前提取整個前置依賴鏈
@@ -189029,6 +189243,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             <div id="ai-input-wrap" style="padding:10px; background:${palette.windowBg}; border-top:1px solid ${palette.windowBorder}; position:relative;">
                 <div id="ai-history-panel" style="display:none; position:absolute; left:10px; right:10px; bottom:100%; margin-bottom:6px; max-height:45vh; overflow-y:auto; background:${palette.windowBg}; border:1px solid ${palette.inputBorder}; border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,0.25); z-index:20;"></div>
                 <div id="ai-slash-menu" style="display:none; position:absolute; left:10px; right:10px; bottom:100%; margin-bottom:6px; max-height:30vh; overflow-y:auto; background:${palette.windowBg}; border:1px solid ${palette.inputBorder}; border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,0.25); z-index:21;"></div>
+                <div id="ai-send-queue" style="display:none; margin-bottom:6px;"></div>
                 <div id="ai-pending-attachments" style="display:none; flex-wrap:wrap; gap:6px; margin-bottom:6px;"></div>
                 <input type="file" id="ai-attach-input" multiple style="display:none;">
                 <div style="display:flex; align-items:stretch; gap:6px;">
@@ -189040,6 +189255,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
                 </div>
                 <div style="margin-top:6px; display:flex; align-items:center; gap:8px;">
                     <button id="ai-stop-response-btn" type="button" style="padding:2px 8px; border:1px solid ${palette.inputBorder}; border-radius:999px; background:${palette.detailBg}; color:${palette.detailText}; font-size:11px; line-height:1.4;">⏹ Stop</button>
+                    <button id="ai-send-now-btn" type="button" title="Send Now：停止目前的回應，立刻送出輸入框這一則（Ctrl+Enter）；排隊中的保留在後面" style="padding:2px 8px; border:1px solid ${palette.inputBorder}; border-radius:999px; background:${palette.detailBg}; color:${palette.detailText}; font-size:11px; line-height:1.4; cursor:pointer;">⏩ Send Now</button>
                     <div id="ai-response-indicator" style="font-size:11px; color:${palette.detailText};">✅ 已完成</div>
                 </div>
             </div>
@@ -190264,6 +190480,8 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
     // 等同「完全沒有對話」。
     _clearChatHistory() {
         try { this._midiReleaseAll(); } catch (_) { /* */ }
+        if (this._ctx && this._ctx._sendQueue) this._ctx._sendQueue.clear(); // 清除對話＝排隊中的也一併取消
+        this._renderSendQueue();
         this.messages = [];
         this.archivedDisplayBlocks = [];
         // tw_stock_db客製: 2026-09-09使用者實測回報——清除對話後，緊接著的
@@ -192341,6 +192559,7 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
         document.getElementById('ai-btn-config').onclick = () => this._openAdvancedModal();
         try { this._rgInstallUi(); } catch (e) { console.warn('遠端群組面板安裝失敗', e); }
         document.getElementById('ai-stop-response-btn').onclick = () => this._requestStopResponse();
+        { const snb = document.getElementById('ai-send-now-btn'); if (snb) snb.onclick = () => { const inp = document.getElementById('ai-input-text'); const bar = document.getElementById('ai-autocomplete-bar'); if (inp) this._submitChatInput(inp, bar, { mode: 'now' }); }; }
         document.getElementById('ai-advanced-close').onclick = () => this._closeAdvancedModal();
         document.getElementById('ai-advanced-done').onclick = () => this._closeAdvancedModal();
         this._wireAdvancedResize();
@@ -193648,12 +193867,12 @@ ${sel.script === 'cjk' ? '<div style="opacity:.8;margin-bottom:2px">每格的部
             }
 
             if (e.key === 'Enter') {
-                if (e.shiftKey || e.ctrlKey) {
-                    return;
+                if (e.shiftKey) {
+                    return; // Shift+Enter 換行
                 }
-
                 e.preventDefault();
-                this._submitChatInput(inputText, suggestBar);
+                // Enter＝送出（忙碌時排入佇列）；Ctrl+Enter＝Send Now（停目前的、這一則立刻送）
+                this._submitChatInput(inputText, suggestBar, e.ctrlKey ? { mode: 'now' } : null);
             }
         });
 
