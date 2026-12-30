@@ -17,4 +17,8 @@ r = allocGuard({ ...base, base: 0x20001000, size: 0x1000, type: 0x1000, protect:
 assert.strictEqual(r.action, 'js');
 // 一般 commit+reserve 走 unix
 assert.strictEqual(allocGuard({ ...base, base: 0, size: 0x1000, type: 0x3000, protect: 4 }).action, 'unix');
-console.log('alloc_guard.test.js OK 7');
+r = allocGuard({ ...base, memBytes: 0x80400000, base: 0x7ffe0000, size: 0x1000, type: 0x3000, protect: 4 });
+assert.strictEqual(r.action, 'js');
+r = allocGuard({ ...base, base: 0, size: 0x1000, type: 0x2000 | 0x100000, protect: 4 });
+assert.strictEqual(r.action, 'js');
+console.log('alloc_guard.test.js OK 9');

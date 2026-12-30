@@ -182,6 +182,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   let dbgOverlays = [];          // 差分除錯器：M1_INIT 的覆蓋層（修補 API 用）
   const tsink = opts.trace !== undefined ? opts.trace : traceFromEnv();  // 差分除錯器：TRACE_OUT=路徑 時寫入軌跡（nt+／nt-／srv，見 trace.js）
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
+  let jsNextAlloc = 0x60000000; // JS 承接區：避開 unix 配置/DLL/heap 區，避免覆寫既有資料（notepad 文字消失嫌疑）
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
@@ -324,15 +325,34 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       if (name === 'NtAllocateVirtualMemory') {
         try {
           const dv = cpu.dv, pBase = arg(1) >>> 0, pSize = arg(3) >>> 0;
-          const g = allocGuard({ base: dv.getUint32(pBase, true), size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []) });
+          const g = allocGuard({ base: dv.getUint32(pBase, true), size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc: jsNextAlloc, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []) });
           if (g.action === 'error') return { status: g.status };
-          if (g.action === 'js') { dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); nextAlloc = g.nextAlloc; globalThis.__jsReserved.push({ base: g.base, size: g.size }); return { status: 0 }; }
+          if (g.action === 'js') { dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); jsNextAlloc = Math.max(jsNextAlloc, g.nextAlloc); if (arg(4) & 0x1000) new Uint8Array(memory.buffer, g.base, Math.min(g.size, MEM_BYTES - g.base)).fill(0); globalThis.__jsReserved.push({ base: g.base, size: g.size }); return { status: 0 }; }
         } catch (e) { return { status: 0xC000000D }; }
       }
       let st;
       try { st = unix.u[name](...args) >>> 0; }
       catch (e) {   // NtTerminateProcess：unix 側在伺服端 terminate_process 之後呼叫 exit(code)（libc 墊片以例外表示）：行程結束
         const m = /^exit\((-?\d+)\)$/.exec(String(e && e.message));
+        if (!m && (name === 'NtAllocateVirtualMemory' || name === 'NtMapViewOfSection' || name === 'NtProtectVirtualMemory' || name === 'NtFreeVirtualMemory')) {
+          // virtual.c create_view assert/unreachable trap 不可殺行程（天地劫魔法 bug、
+          // 踩地雷最佳成績對話框、notepad 皆同源）：平坦記憶體 JS 承接或回錯誤碼，程式繼續。
+          console.log('[wine] ' + name + ' unix trap 已攔截降級：' + String(e && e.message) + ' args=' + args.map((v) => '0x' + (v >>> 0).toString(16)).join(' '));
+          if (name === 'NtAllocateVirtualMemory') {
+            try {
+              const dv2 = cpu.dv, pB = arg(1) >>> 0, pS = arg(3) >>> 0;
+              const want2 = dv2.getUint32(pS, true) >>> 0;
+              const size2 = Math.max(0x1000, Math.ceil(want2 / 0x1000) * 0x1000);
+              let base2 = dv2.getUint32(pB, true) >>> 0;
+              if (!base2) { base2 = Math.ceil(jsNextAlloc / 0x10000) * 0x10000; jsNextAlloc = base2 + size2; }
+              if (base2 + size2 > MEM_BYTES) return { status: 0xC0000017 };
+              dv2.setUint32(pB, base2, true); dv2.setUint32(pS, size2, true); if (arg(4) & 0x1000) new Uint8Array(memory.buffer, base2, Math.min(size2, MEM_BYTES - base2)).fill(0);
+              (globalThis.__jsReserved || (globalThis.__jsReserved = [])).push({ base: base2, size: size2 });
+              return { status: 0 };
+            } catch (_) { return { status: 0xC000000D }; }
+          }
+          return { status: name === 'NtFreeVirtualMemory' ? 0 : 0xC000000D };
+        }
         if (!m) throw e;
         exitCode = +m[1] >>> 0;
         return { halt: true };

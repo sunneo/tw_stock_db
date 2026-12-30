@@ -19,6 +19,10 @@ function allocGuard(o) {
   if ((type & MEM_COMMIT) && base && o.jsReserved && o.jsReserved.some((r) => base >= r.base && base < r.base + r.size)) {
     return { action: 'js', status: STATUS_SUCCESS, base: base & ~0xfff, size: rounded, nextAlloc };
   }
+  // 高位址（system view 區）commit+reserve 進 unix 會撞 VPROT_SYSTEM：JS 承接
+  if (base && (base >>> 0) >= 0x70000000 && (base >>> 0) + rounded <= memBytes) {
+    return { action: 'js', status: STATUS_SUCCESS, base: (base >>> 0) & ~0xfff, size: rounded, nextAlloc };
+  }
   return { action: 'unix' };
 }
 module.exports = { allocGuard, MEM_COMMIT, MEM_RESERVE };
