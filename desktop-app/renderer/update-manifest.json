@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2026-12-30T08:10:51.038Z",
+  "generatedAt": "2026-12-30T08:23:43.399Z",
   "files": {
     "renderer/index.html": "03413c732b24a8e494b4f6e8f352a101",
-    "renderer/bootstrap.js": "7ea0d0c0c9893d4ecf201a10fa0f5f28",
+    "renderer/bootstrap.js": "f863c51abddc02bbd9e4216b8294ae5f",
     "renderer/floating-assistant.js": "7323a4789c480497beff212c84dcbcad",
     "renderer/floating-assistant.min.js": "7323a4789c480497beff212c84dcbcad",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
@@ -130,7 +130,7 @@
   },
   "sizes": {
     "renderer/index.html": 10310,
-    "renderer/bootstrap.js": 211870,
+    "renderer/bootstrap.js": 212042,
     "renderer/floating-assistant.js": 25389500,
     "renderer/floating-assistant.min.js": 25389500,
     "renderer/vendor/jsnes/LICENSE": 10758,
