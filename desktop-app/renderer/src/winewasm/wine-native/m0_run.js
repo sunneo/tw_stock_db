@@ -370,7 +370,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           } else if (process.env.CDDBG) console.log('CDDBG devpath skip maxl', maxl, 'nl', nl, JSON.stringify(cdromOpenName));
         } catch (e) { cdDevFix = null; }
       }
-      if (name === 'NtAllocateVirtualMemory') {
+      // 一般位址（含 base=0 由系統挑）的「只保留」照常交給 Wine：由 JS 自己發位址時 Wine 不知道那塊區域，之後查詢／設保護就出錯
+      //（Diablo II 啟動即當）。Wine 端真的丟例外時，下面的攔截降級仍會接手。
+      if (name === 'NtAllocateVirtualMemory' && !((arg(4) & 0x3000) === 0x2000 && (cpu.dv.getUint32(arg(1) >>> 0, true) >>> 0) < 0x60000000)) {
         try {
           const dv = cpu.dv, pBase = arg(1) >>> 0, pSize = arg(3) >>> 0;
           const wantBase = dv.getUint32(pBase, true);
