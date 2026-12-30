@@ -578,8 +578,10 @@
       this.mem8 = new Uint8Array(this.buf);   // SMC 驗證用（decodeAt）
       // 頁權限表：每 4 KiB 一個位元組（bit0 讀、bit1 寫、bit2 執行；0＝未映射）。放在記憶體最頂端（長度 memBytes/4096）。
       // 客體位址不得進入 [cacheBase, memBytes)。
+      // aux CPU（音訊 worker）：state/cache 區下移 opts.topOffset，與主 CPU 頂端區分離；prot 表共用同一張（opts.sharedProt）
+      const topOffset = opts.topOffset || 0;
       this.protBase = memBytes - memBytes / PROT_PAGE;
-      this.stateBase = this.protBase - STATE_BYTES;
+      this.stateBase = this.protBase - STATE_BYTES - topOffset;
       const ceRaw = opts.chainEntries !== undefined ? opts.chainEntries
         : (typeof process !== 'undefined' && process.env && process.env.SAMPLER_CHAIN_ENTRIES ? +process.env.SAMPLER_CHAIN_ENTRIES : CACHE_ENTRIES);
       this.cacheEntries = (Number.isInteger(ceRaw) && ceRaw >= 64 && ceRaw <= 16384 && (ceRaw & (ceRaw - 1)) === 0) ? ceRaw : CACHE_ENTRIES;
@@ -589,7 +591,7 @@
       // stackRlimit（RLIMIT_STACK）：主堆疊的上限，堆疊區＝ [cacheBase−stackRlimit, cacheBase)；其下方未映射，就是 guard。
       this.stackFloor = opts.stackFloor !== undefined ? opts.stackFloor : (opts.stackRlimit ? this.cacheBase - opts.stackRlimit : DEFAULT_STACK_FLOOR);
       // 預設（裸 CPU）：客體 RAM 全部可讀寫執行，與舊的範圍檢查行為相同；linux_abi 會改成實際映射。
-      this.prot.fill(15, 0, Math.ceil(this.cacheBase / PROT_PAGE));
+      if (!opts.sharedProt) this.prot.fill(15, 0, Math.ceil(this.cacheBase / PROT_PAGE));
       this.S = new Int32Array(this.buf, this.stateBase, STATE_BYTES / 4);
       this.S[19] = this.stackFloor;   // 狀態區 slot 19：堆疊下限（每個執行緒可以不同；JIT 也從這裡讀）
       this.S[26] = 0x1f80;   // MXCSR 預設值（SSE；fxsave／ldmxcsr 用）

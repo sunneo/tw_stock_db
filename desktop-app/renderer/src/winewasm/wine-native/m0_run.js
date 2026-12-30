@@ -117,7 +117,12 @@ function makeYielder(useMc, hops = 2, sliceMs = 20) {
 async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   if (globalThis.__winePhase) globalThis.__winePhase('emuStart');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
   const INIT = opts.init !== undefined ? opts.init : !!process.env.M1_INIT;
-  const memory = new WebAssembly.Memory({ initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
+  // 音訊 worker 搬移地基：WINE_AUDIO_WORKER=1 且 SAB 可用時 guest RAM shared，aux worker 可共用；否則舊路徑
+  const audioWorkerShared = process.env.WINE_AUDIO_WORKER === '1' && typeof SharedArrayBuffer !== 'undefined';
+  const memory = new WebAssembly.Memory(audioWorkerShared
+    ? { initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536, shared: true }
+    : { initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
+  globalThis.__wineGuestMemory = memory; globalThis.__wineAudioWorkerShared = audioWorkerShared;
   const stdout = [];
   let exitCode = null;
   const bytesAt = (p, n) => {
