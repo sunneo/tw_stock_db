@@ -187,7 +187,9 @@ async function runConsole(msg, post) {
   if (msg.env && msg.env.WINE_COOP_YIELD_MS) process.env.WINE_COOP_YIELD_MS = msg.env.WINE_COOP_YIELD_MS;
   if (msg.env && msg.env.WINE_COOP_PENDING_MS) process.env.WINE_COOP_PENDING_MS = msg.env.WINE_COOP_PENDING_MS;
   if (msg.env && msg.env.WINE_COOP_NEW_INSTR) process.env.WINE_COOP_NEW_INSTR = msg.env.WINE_COOP_NEW_INSTR;   // 新執行緒延後起跑的指令數（0＝舊行為，立刻起跑）
-  if (msg.env && msg.env.WINE_COOP_SLICE_INSTR) process.env.WINE_COOP_SLICE_INSTR = msg.env.WINE_COOP_SLICE_INSTR;
+  if (msg.env && msg.env.WINE_COOP_SLICE_INSTR) process.env.WINE_COOP_SLICE_INSTR = msg.env.WINE_COOP_SLICE_INSTR; else delete process.env.WINE_COOP_SLICE_INSTR;
+  if (msg.env && msg.env.WINE_COOP_SLICE_MS) process.env.WINE_COOP_SLICE_MS = msg.env.WINE_COOP_SLICE_MS; else delete process.env.WINE_COOP_SLICE_MS;   // 之前沒轉發：export WINE_COOP_SLICE_MS=10/50/600 全無效
+  if (msg.env && msg.env.WINE_COOP_HOOK_MS) process.env.WINE_COOP_HOOK_MS = msg.env.WINE_COOP_HOOK_MS; else delete process.env.WINE_COOP_HOOK_MS;
   if (msg.env && msg.env.WINE_SELECT_COOP_MIN_MS) process.env.WINE_SELECT_COOP_MIN_MS = msg.env.WINE_SELECT_COOP_MIN_MS;
   if (msg.env && msg.env.WINE_HOST_SLEEP_BUSY_MS) process.env.WINE_HOST_SLEEP_BUSY_MS = msg.env.WINE_HOST_SLEEP_BUSY_MS;
   if (msg.env && msg.env.WINE_PEEK_CACHE_MS) process.env.WINE_PEEK_CACHE_MS = msg.env.WINE_PEEK_CACHE_MS;

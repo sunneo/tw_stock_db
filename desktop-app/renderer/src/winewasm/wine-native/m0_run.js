@@ -1072,13 +1072,22 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           }
           return best;
         };
-        globalThis.__wineCoopHook = (force, mainInstr) => {
+        globalThis.__wineCoopHook = (force, mainInstr, inner) => {
           if (mainInstr) coopMainInstr += mainInstr;
           if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer
           // §2.236 40ms 節流（僅非 force 的主迴圈呼叫；wsrv 等待 force 繞過）須在選緒前檢查：
           // 舊版在 th.lastReplay=now 之後才節流 return，被節流的呼叫刷新 lastReplay 卻沒跑 slice，
           // pendingYield 執行緒隨後被 500ms 重播節流跳過（音訊緒可被無故延後）。coopLast 只在真的跑 slice 時更新。
-          if (!force && Date.now() - coopLast < 40) return false;
+          if (!force && !inner && Date.now() - coopLast < 40) {
+            // 到期執行緒（sleepUntil 已到／pendingYield 可重播）不等滿 40ms：主執行緒忙像素迴圈時
+            // 音樂緒被 40ms 節流壓到 25 次/秒、PCM 供給只有約四成即時（天地劫 log 實測）而斷音。
+            // 到期者 10ms 節流；沒到期者維持 40ms，不搶主執行緒。
+            const nowMs = Date.now();
+            const due = coopThreads.some((t) => (t.state === 'new' || t.state === 'runnable') &&
+              !(t.sleepUntil && nowMs < t.sleepUntil) &&
+              !(t.pendingYield && t.waitQ && t.waitQ.buf.length < 16 && nowMs - (t.lastReplay || 0) < (t.retryMs || 500)));
+            if (!due || nowMs - coopLast < 10) return false;
+          }
           const pend = unix.ctx.coopPending || [];
           while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0, born: coopMainInstr }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
@@ -1215,6 +1224,17 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           }
           return true;   // §2.199 本次真的跑了一個 coop slice（有進展）
         };
+        { // 一次 hook 跑多緒：舊版一次只跑一緒，4 條 coop 緒輪一圈要 4 次 hook（忙時 40ms×4），音樂緒餓死。
+          // 改為牆鐘預算內逐緒各跑一片（force=主緒等待中 16ms、非 force 8ms，WINE_COOP_HOOK_MS 可調，0=舊行為一片）。
+          const coopOnce = globalThis.__wineCoopHook;
+          globalThis.__wineCoopHook = (force, mainInstr) => {
+            if (!coopOnce(force, mainInstr)) return false;
+            const budget = process.env.WINE_COOP_HOOK_MS === undefined ? (force ? 16 : 8) : +process.env.WINE_COOP_HOOK_MS;
+            const t0 = Date.now();
+            for (let i = 1; i < Math.max(1, coopThreads.length) && Date.now() - t0 < budget; i++)
+              if (!coopOnce(true, 0, true)) break;
+            return true;
+          }; }
         if (process.env.WINE_COOP_DEBUG) console.log('COOP scheduler installed');
       }
     } else {

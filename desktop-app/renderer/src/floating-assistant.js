@@ -165355,7 +165355,7 @@ ${sourceTool.handlerScript}
                   const prof = String(term.wineJitProfile || 'compat');
                   run.jitEnable = envJit || profs[prof] || profs.compat; }
                 // 終端機 export 的執行器設定：協作執行緒開關（預設開，=0 關）、自訂 Indeo 解碼器網址
-                for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
+                for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS', 'WINE_COOP_SLICE_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_COOP_HOOK_MS', 'WINE_COOP_DEBUG', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_AUDIO_STATS', 'WINE_SELECT_COOP_MIN_MS', 'WINE_SELECT_TRACE']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
                 // Direct3D 由顯示卡畫並直接呈現（設定 terminal.wineRasterGl；終端機 WINE_RASTER_GL=0／lazy 單次覆蓋）；工作執行緒沒有 WebGL2 時自動用軟體
                 if (isGui) {
                     const v = String((session.userExportedEnv && session.userExportedEnv.get('WINE_RASTER_GL')) ?? '').trim() || (term.wineRasterGl === 'off' ? '0' : 'lazy');
