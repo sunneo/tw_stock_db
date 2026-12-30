@@ -1555,7 +1555,7 @@ function LIBC(w) {
   L.exit = (code) => { throw new Error('exit(' + code + ')'); };
   L._exit = L.exit;
   L.abort = () => { throw new Error('abort()'); };
-  L.__assert_fail = (a, f, l) => { throw new Error('assert: ' + w.cstr(a) + ' (' + w.cstr(f) + ':' + l + ')'); };
+  L.__assert_fail = (a, f, l) => { const msg = 'assert: ' + w.cstr(a) + ' (' + w.cstr(f) + ':' + l + ')'; if (process.env.WINE_ASSERT_STRICT === '1') throw new Error(msg); w._assertCount = (w._assertCount || 0) + 1; if (w._assertCount <= 5) console.log('[wine] assert 已攔截降級（繼續執行）#' + w._assertCount + ' ' + msg); }; // 如 virtual.c VPROT_SYSTEM
 
   // 時間
   // 指標邊界 guard：伺服端傳入越界指標時回 EFAULT 並記錄一次，不讓 RangeError 殺掉整個程式

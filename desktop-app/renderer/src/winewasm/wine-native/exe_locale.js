@@ -18,12 +18,19 @@ function resourceLanguages(exe, types = [4, 5, 6]) {   // 預設看對話框（5
   } catch (_) { return new Set(); }   // 資源表不完整：當作沒有
   return out;
 }
-function exeLocale(exe, forced) {
+function exeLocale(exe, forced, hint) {
   const f = String(forced || '').trim().replace(/[.@].*$/, '').replace('-', '_');
   if (f) return KNOWN.has(f) ? f : null;
   const pick = (langs) => { const got = new Set([...langs].filter((l) => l !== 0).map((l) => BY_LANG[l] || 'other')); return got.size === 1 && !got.has('other') ? [...got][0] : null; };
   const ui = resourceLanguages(exe);
-  if (ui.size) return pick(ui);
+  if (ui.size) { const r = pick(ui); if (r) return r; }
+  // 資源是英文（如 WinZip 自解壓）但路徑/參數有中文：ANSI 路徑轉換需要 Big5，否則 C:\Program Files\漢堂資訊\天地劫 變 ????。
+  // 依路徑文字判：假名→ja_JP、諺文→ko_KR、漢字→zh_TW（WINE_LANG 可覆蓋）。
+  const h = String(hint || '');
+  if (/[\u3040-\u30ff]/.test(h)) return 'ja_JP';
+  if (/[\uac00-\ud7af]/.test(h)) return 'ko_KR';
+  if (/[\u3400-\u9fff]/.test(h)) return 'zh_TW';
+  if (ui.size) return null;
   // 沒有 UI 資源的舊程式（對話框文字寫死在程式碼裡）：退看版本資訊（16）的語言，那是作者宣告的。
   // 圖示（3）不算，語言常是工具預設值。
   return pick(resourceLanguages(exe, [16]));

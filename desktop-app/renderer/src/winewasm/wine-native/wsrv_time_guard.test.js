@@ -3,7 +3,7 @@ const assert = require('assert');
 const { LIBC } = require('./wsrv_host.js');
 const mem = { buffer: new ArrayBuffer(4096) };
 const w = { mem, errnoPtr: 4000, dv: () => new DataView(mem.buffer), u8: () => new Uint8Array(mem.buffer),
-  wr32: (p, v) => new DataView(mem.buffer).setUint32(p, v >>> 0, true), malloc: () => 1024, blocks: new Map(), fds: new Map(), envPtr: new Map(), tls: new Map(), stderr: [] };
+  cstr: () => 'x', wr32: (p, v) => new DataView(mem.buffer).setUint32(p, v >>> 0, true), malloc: () => 1024, blocks: new Map(), fds: new Map(), envPtr: new Map(), tls: new Map(), stderr: [] };
 const L = LIBC(w);
 assert.strictEqual(L.__gettimeofday64(100), 0);
 assert.ok(new DataView(mem.buffer).getBigInt64(100, true) > 0n);
@@ -18,4 +18,5 @@ for (const k of ['wineJitProfile', 'wineCoopSliceMs', 'wineRecordLevel', 'wineDe
   assert.ok((fa.match(new RegExp(k, 'g')) || []).length >= 4, k + ' 應在 defaults+normalize+winecfg+讀取處出現');
 const m0 = fs.readFileSync(__dirname + '/m0_run.js', 'utf8');
 assert.ok(m0.includes('force ? 16 : 3'), 'coop 非 force 公平預算 3ms');
+assert.doesNotThrow(() => L.__assert_fail(0, 0, 1612));
 console.log('wsrv_time_guard + winecfg persistence + coop budget tests OK');
