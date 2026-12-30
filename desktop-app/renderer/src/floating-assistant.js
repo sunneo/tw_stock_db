@@ -163542,6 +163542,11 @@ ${sourceTool.handlerScript}
         applySettings();
         setStatus('C: 在 ' + (pf ? pf.describe : '保存區（OPFS/IndexedDB）') + '　D: ' + (env('WINE_CDROM_ISO') || env('WINE_CDROM') || '（尚未掛載，雙擊 .iso 掛載）') + '　單擊選取、雙擊開啟、拖曳移動圖示、右鍵選單');
         let dCache = null, zTop = 10;
+        // ---- 真 guest 程式（/usr/wine/bin 附屬應用程式、/usr/wine/game/bin 遊樂場；資產隨需下載）----
+        const guestExePath = (name) => (Object.keys(FA_WINE_LINK_DIRS).find((d) => FA_WINE_LINK_DIRS[d].includes(name)) || '/usr/wine/bin') + '/' + name + '.exe';
+        const launchGuest = async (name, argsText) => { setStatus('啟動 ' + name + '（' + guestExePath(name) + '）…'); await this._terminalWine(session, name + (argsText ? ' ' + argsText : ''), guiTimeoutSec); };
+        const promptArgs = async (label, fn) => { const a = prompt('帶參數開啟：' + label + '\n參數（可留空，例：-window 或檔案路徑）', ''); if (a === null) return; await fn(a.trim()); };
+        const guestIconUrl = async (name) => { try { const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded()); const st = fsStore.statSync(guestExePath(name)); if (!st || !st.size) return null; return this._wineExeIconUrl(this._terminalSandboxFileBytes(fsStore, guestExePath(name))); } catch (_) { return null; } };
         const wins = new Map();
         const closeMenus = () => { surface.querySelectorAll('.fa-wd-menu').forEach((m) => m.remove()); };
         const showMenu = (px, py, items, z) => {
@@ -163711,145 +163716,6 @@ ${sourceTool.handlerScript}
             };
             await load();
         };
-        // ---- 遊樂場：踩地雷 ----
-        const openMines = () => {
-            const { body } = makeWindow('mines', '💣 踩地雷', 380, 480);
-            if (body.dataset.ready) return; body.dataset.ready = '1';
-            const head = el('div', 'display:flex;gap:10px;align-items:center;padding:10px;flex:none;');
-            const info = el('span', 'flex:1;font-weight:600;');
-            const again = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:5px 14px;cursor:pointer;border-radius:4px;', '新局');
-            again.type = 'button'; head.append(info, again);
-            const grid = el('div', 'display:grid;grid-template-columns:repeat(9,34px);gap:2px;padding:10px;justify-content:center;overflow:auto;');
-            body.append(head, el('div', 'padding:0 10px;color:#57606a;font-size:12px;', '左鍵翻開、右鍵插旗。9×9、10 顆雷。'), grid);
-            let cells = [], over = false, opened = 0;
-            const start = () => {
-                over = false; opened = 0; cells = Array.from({ length: 81 }, () => ({ mine: false, open: false, flag: false, n: 0 }));
-                const idx = [...Array(81).keys()].sort(() => Math.random() - 0.5).slice(0, 10);
-                idx.forEach((i) => { cells[i].mine = true; });
-                const nb = (i) => { const r = Math.floor(i / 9), c = i % 9, out = []; for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < 9 && cc >= 0 && cc < 9 && (dr || dc)) out.push(rr * 9 + cc); } return out; };
-                cells.forEach((cell, i) => { cell.n = nb(i).filter((j) => cells[j].mine).length; });
-                const render = () => {
-                    grid.textContent = '';
-                    cells.forEach((cell, i) => {
-                        const b = el('button', 'width:34px;height:34px;border:1px solid rgba(0,0,0,.3);border-radius:4px;cursor:pointer;font-weight:700;font-size:15px;background:' + (cell.open ? (cell.mine ? '#f8d7da' : '#eef1f4') : '#c0c0c0') + ';color:' + ['#000', '#2563eb', '#15803d', '#dc2626', '#7c3aed', '#b45309', '#0e7490', '#111', '#555'][cell.n] + ';', cell.open ? (cell.mine ? '💣' : cell.n ? String(cell.n) : '') : cell.flag ? '🚩' : '');
-                        b.type = 'button';
-                        b.onclick = () => {
-                            if (over || cell.open || cell.flag) return;
-                            const reveal = (j) => { const c2 = cells[j]; if (c2.open || c2.flag) return; c2.open = true; opened++; if (!c2.mine && c2.n === 0) nb(j).forEach(reveal); };
-                            reveal(i);
-                            if (cell.mine) { over = true; cells.forEach((c2) => { if (c2.mine) c2.open = true; }); info.textContent = '💥 踩到了！按新局再來。'; }
-                            else if (opened >= 71) { over = true; info.textContent = '🎉 贏了！雷全避開了。'; }
-                            else info.textContent = '已翻開 ' + opened + ' / 71';
-                            render();
-                        };
-                        b.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); if (!over && !cell.open) { cell.flag = !cell.flag; render(); } };
-                        grid.append(b);
-                    });
-                };
-                info.textContent = '已翻開 0 / 71'; render();
-            };
-            again.onclick = start; start();
-        };
-        // ---- 遊樂場：接龍（Klondike 基礎版，點選移動）----
-        const openSolitaire = () => {
-            const { body } = makeWindow('solitaire', '🃏 接龍', 760, 560);
-            if (body.dataset.ready) return; body.dataset.ready = '1';
-            const head = el('div', 'display:flex;gap:10px;align-items:center;padding:10px;flex:none;');
-            const info = el('span', 'flex:1;color:#57606a;font-size:12px;', '點牌堆抽牌；點一張牌選取，再點目的地移動；雙擊送到右上花色堆。');
-            const again = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:5px 14px;cursor:pointer;border-radius:4px;', '新局');
-            again.type = 'button'; head.append(info, again);
-            const table = el('div', 'flex:1;overflow:auto;background:#0b6e3f;padding:12px;');
-            body.append(head, table);
-            const SUITS = ['♠', '♥', '♦', '♣'], RANKS = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-            let stock = [], waste = [], found = [[], [], [], []], tab = [], sel = null;
-            const cardEl = (card, opts) => {
-                const o = opts || {};
-                const d = el('div', 'width:64px;height:90px;border-radius:7px;border:1px solid rgba(0,0,0,.4);box-sizing:border-box;padding:5px;font-weight:700;user-select:none;cursor:pointer;flex:none;background:' + (!card ? 'rgba(255,255,255,.14)' : card.up ? '#fff' : 'repeating-linear-gradient(45deg,#1d4ed8,#1d4ed8 6px,#2563eb 6px,#2563eb 12px)') + ';color:' + (card && (card.s === 1 || card.s === 2) ? '#c81e1e' : '#111') + ';' + (o.selected ? 'outline:3px solid #fbbf24;' : '') + (o.style || ''), card && card.up ? RANKS[card.r] + SUITS[card.s] : '');
-                return d;
-            };
-            const canFound = (card, f) => card && card.s === f && card.r === found[f].length + 1;
-            const canTab = (card, col) => { const t = tab[col]; if (!t.length) return card.r === 13; const top = t[t.length - 1]; return top.up && top.r === card.r + 1 && ((top.s === 1 || top.s === 2) !== (card.s === 1 || card.s === 2)); };
-            const moving = () => {
-                if (!sel) return null;
-                if (sel.from === 'waste') return waste.length ? [waste[waste.length - 1]] : null;
-                if (sel.from === 'found') return found[sel.col].length ? [found[sel.col][found[sel.col].length - 1]] : null;
-                return tab[sel.col].slice(sel.idx);
-            };
-            const takeMoving = () => {
-                if (sel.from === 'waste') return [waste.pop()];
-                if (sel.from === 'found') return [found[sel.col].pop()];
-                const cards = tab[sel.col].splice(sel.idx);
-                const t = tab[sel.col]; if (t.length && !t[t.length - 1].up) t[t.length - 1].up = true;
-                return cards;
-            };
-            const tryMove = (dest) => {
-                const cards = moving(); if (!cards || !cards.length) { sel = null; return false; }
-                if (dest.kind === 'found') {
-                    if (cards.length !== 1 || !canFound(cards[0], dest.col)) return false;
-                    found[dest.col].push(takeMoving()[0]);
-                } else {
-                    if (!canTab(cards[0], dest.col)) return false;
-                    tab[dest.col].push(...takeMoving());
-                }
-                sel = null;
-                if (found.every((f) => f.length === 13)) info.textContent = '🎉 贏了！四個花色都收齊了。';
-                return true;
-            };
-            const render = () => {
-                table.textContent = '';
-                const top = el('div', 'display:flex;gap:10px;margin-bottom:16px;align-items:flex-start;');
-                const stockEl = cardEl(stock.length ? { up: false } : null);
-                stockEl.title = '抽牌';
-                stockEl.onclick = () => { sel = null; if (stock.length) { const c = stock.pop(); c.up = true; waste.push(c); } else { stock = waste.reverse().map((c) => { c.up = false; return c; }); waste = []; } render(); };
-                top.append(stockEl);
-                const wasteTop = waste[waste.length - 1];
-                const wasteEl = cardEl(wasteTop || null, { selected: sel && sel.from === 'waste' });
-                wasteEl.onclick = () => { if (wasteTop) { sel = sel && sel.from === 'waste' ? null : { from: 'waste' }; render(); } };
-                wasteEl.ondblclick = () => { if (wasteTop) { sel = { from: 'waste' }; tryMove({ kind: 'found', col: wasteTop.s }); render(); } };
-                top.append(wasteEl, el('div', 'flex:1;'));
-                found.forEach((f, fi) => {
-                    const fe = cardEl(f[f.length - 1] || null, { selected: sel && sel.from === 'found' && sel.col === fi });
-                    if (!f.length) fe.append(el('span', 'color:rgba(255,255,255,.65);font-size:20px;', SUITS[fi]));
-                    fe.onclick = () => { if (sel && !(sel.from === 'found' && sel.col === fi)) { if (tryMove({ kind: 'found', col: fi })) { render(); return; } } sel = f.length ? { from: 'found', col: fi } : null; render(); };
-                    top.append(fe);
-                });
-                table.append(top);
-                const cols = el('div', 'display:flex;gap:10px;align-items:flex-start;');
-                tab.forEach((colCards, ci) => {
-                    const col = el('div', 'position:relative;width:64px;min-height:90px;flex:none;');
-                    if (!colCards.length) {
-                        const ph = cardEl(null);
-                        ph.onclick = () => { if (sel) { tryMove({ kind: 'tab', col: ci }); render(); } };
-                        col.append(ph);
-                    }
-                    colCards.forEach((card, idx) => {
-                        const ce = cardEl(card, { selected: sel && sel.from === 'tab' && sel.col === ci && idx >= sel.idx, style: 'position:absolute;left:0;top:' + (idx * 26) + 'px;' });
-                        ce.onclick = () => {
-                            if (!card.up) return;
-                            if (sel && !(sel.from === 'tab' && sel.col === ci)) { if (tryMove({ kind: 'tab', col: ci })) { render(); return; } }
-                            sel = sel && sel.from === 'tab' && sel.col === ci && sel.idx === idx ? null : { from: 'tab', col: ci, idx };
-                            render();
-                        };
-                        ce.ondblclick = () => { if (card.up && idx === colCards.length - 1) { sel = { from: 'tab', col: ci, idx }; tryMove({ kind: 'found', col: card.s }); render(); } };
-                        col.append(ce);
-                    });
-                    col.style.height = (90 + Math.max(0, colCards.length - 1) * 26) + 'px';
-                    cols.append(col);
-                });
-                table.append(cols);
-            };
-            const start = () => {
-                const deck = [];
-                for (let s = 0; s < 4; s++) for (let r = 1; r <= 13; r++) deck.push({ r, s, up: false });
-                deck.sort(() => Math.random() - 0.5);
-                tab = Array.from({ length: 7 }, (_, i) => deck.splice(0, i + 1));
-                tab.forEach((c) => { c[c.length - 1].up = true; });
-                stock = deck; waste = []; found = [[], [], [], []]; sel = null;
-                info.textContent = '點牌堆抽牌；點一張牌選取，再點目的地移動；雙擊送到右上花色堆。';
-                render();
-            };
-            again.onclick = start; start();
-        };
         // ---- 桌面設定 ----
         const openSettings = () => {
             const { body } = makeWindow('wd-settings', '🎨 桌面設定', 520, 560);
@@ -163981,6 +163847,13 @@ ${sourceTool.handlerScript}
                         row.onmouseenter = () => { if (!row.style.background) row.style.background = '#e8f0fe'; };
                         row.onmouseleave = () => { if (row.style.background === 'rgb(232, 240, 254)') row.style.background = ''; };
                         row.ondblclick = () => { openEntry(loc, e, show).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
+                        row.oncontextmenu = (ev) => {
+                            ev.preventDefault(); ev.stopPropagation(); row.onclick();
+                            const r = surface.getBoundingClientRect();
+                            const items = [{ label: '開啟', glyph: '▶️', fn: async () => openEntry(loc, e, show) }];
+                            if (!e.dir && /\.exe$/i.test(e.name)) items.push({ label: '帶參數開啟…', glyph: '⌨️', fn: async () => promptArgs(e.name, async (a) => openEntry(loc, e, show, a)) });
+                            showMenu(ev.clientX - r.left, ev.clientY - r.top, items);
+                        };
                         list.append(row);
                     }
                 } catch (err) { list.textContent = ''; list.append(el('div', 'padding:12px;color:#b42318;', String((err && err.message) || err))); }
@@ -163994,7 +163867,7 @@ ${sourceTool.handlerScript}
             show(cur);
             return show;
         };
-        const openEntry = async (loc, e, show) => {
+        const openEntry = async (loc, e, show, argsText) => {
             if (e.go) return show(e.go);
             if (/\.(txt|md|log|ini|json|cfg)$/i.test(e.name)) {
                 if (loc.kind === 'c') return openNotepad({ kind: 'c', rel: e.rel });
@@ -164018,15 +163891,15 @@ ${sourceTool.handlerScript}
                     ui.done(code === 0 ? '安裝完成，桌面已出現程式圖示。' : '安裝未完成（看上面訊息）。');
                     await refreshIcons(); return;
                 }
-                setStatus('執行 D:\\' + e.rel.replace(/\//g, '\\') + '…');
+                setStatus('執行 D:\\' + e.rel.replace(/\//g, '\\') + '…' + (argsText ? '（光碟程式經 AUTORUN 啟動，參數未套用）' : ''));
                 return this._terminalWineMount(session, [dCache.abs], guiTimeoutSec);
             }
             if (loc.kind === 'c') {
                 const m = /^Program Files\/([^/]+)\/([^/]+)\/(.+)$/.exec(e.rel || '');
-                if (m) { setStatus('啟動 ' + m[2] + '…'); return this._terminalWineInstalled(session, [m[2], m[3]], guiTimeoutSec); }
+                if (m) { setStatus('啟動 ' + m[2] + '…'); return this._terminalWineInstalled(session, [m[2], m[3]], guiTimeoutSec, argsText || ''); }
                 setStatus('C:\\' + (e.rel || '').replace(/\//g, '\\') + '：請從桌面圖示或 Program Files 裡的程式啟動'); return;
             }
-            if (e.abs) { setStatus('執行 ' + e.abs + '…'); return this._terminalWine(session, this._shQuote(e.abs), guiTimeoutSec); }
+            if (e.abs) { setStatus('執行 ' + e.abs + '…'); return this._terminalWine(session, this._shQuote(e.abs) + (argsText ? ' ' + argsText : ''), guiTimeoutSec); }
         };
         // ---- 圖示 ----
         let selectedIcon = null;
@@ -164044,9 +163917,14 @@ ${sourceTool.handlerScript}
                 { id: 'cdrom', glyph: '💿', label: '光碟 D:', fn: async () => openExplorer({ kind: 'd', dir: '' }, '💿 光碟 D:') },
                 { id: 'winecfg', glyph: '⚙️', label: 'winecfg', fn: async () => { this._terminalWineCfg(session, []); } },
                 { id: 'regedit', glyph: '🧾', label: 'regedit', fn: openRegedit },
-                { id: 'notepad', glyph: '📝', label: '記事本', fn: async () => openNotepad(null) },
+                { id: 'guest:notepad', glyph: '📝', label: '記事本', fn: async () => launchGuest('notepad'), argsFn: async (a) => launchGuest('notepad', a) },
+                { id: 'guest:calc', glyph: '🧮', label: '小算盤', fn: async () => launchGuest('calc'), argsFn: async (a) => launchGuest('calc', a) },
+                { id: 'guest:mspaint', glyph: '🎨', label: '小畫家', fn: async () => launchGuest('mspaint'), argsFn: async (a) => launchGuest('mspaint', a) },
+                { id: 'guest:winemine', glyph: '💣', label: '踩地雷', fn: async () => launchGuest('winemine'), argsFn: async (a) => launchGuest('winemine', a) },
+                { id: 'guest:sol', glyph: '🃏', label: '接龍', fn: async () => launchGuest('sol'), argsFn: async (a) => launchGuest('sol', a) },
                 { id: 'settings', glyph: '🎨', label: '桌面設定', fn: async () => openSettings() },
             ];
+            for (const d of defs) if (d.id.startsWith('guest:')) d.imgUrl = await guestIconUrl(d.id.slice(6));
             installedApps = [];
             try {
                 const priv = await this._privOpen();
@@ -164066,7 +163944,7 @@ ${sourceTool.handlerScript}
                             });
                         } catch (_) { /* 解不到圖示就用預設 */ }
                         installedApps.push(r);
-                        defs.push({ id: 'app:' + r.app, glyph: '🎮', label: r.app, imgUrl, fn: async () => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec); } });
+                        defs.push({ id: 'app:' + r.app, glyph: '🎮', label: r.app, imgUrl, fn: async () => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec); }, argsFn: async (a) => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec, a); } });
                     }
                     // C 槽桌面檔案也上桌面
                     try {
@@ -164097,11 +163975,11 @@ ${sourceTool.handlerScript}
                 b.addEventListener('contextmenu', (e) => {
                     e.preventDefault(); e.stopPropagation(); selectIcon(b);
                     const r = surface.getBoundingClientRect();
-                    showMenu(e.clientX - r.left, e.clientY - r.top, [
-                        { label: '開啟', glyph: '▶️', fn: d.fn },
-                        { sep: true },
-                        { label: '恢復這個圖示位置', fn: async () => { const pos = Object.assign({}, S.iconPos); delete pos[d.id]; S = saveCfg({ iconPos: pos }); await refreshIcons(); } },
-                    ]);
+                    const items = [{ label: '開啟', glyph: '▶️', fn: d.fn }];
+                    if (d.argsFn) items.push({ label: '帶參數開啟…', glyph: '⌨️', fn: async () => promptArgs(d.label, d.argsFn) });
+                    items.push({ sep: true },
+                        { label: '恢復這個圖示位置', fn: async () => { const pos = Object.assign({}, S.iconPos); delete pos[d.id]; S = saveCfg({ iconPos: pos }); await refreshIcons(); } });
+                    showMenu(e.clientX - r.left, e.clientY - r.top, items);
                 });
                 b.addEventListener('pointerdown', (e) => {
                     if (e.button !== 0) return;
@@ -164134,7 +164012,7 @@ ${sourceTool.handlerScript}
             showMenu(e.clientX - r.left, e.clientY - r.top, [
                 { head: '新增' },
                 { label: '文字文件', glyph: '📄', fn: async () => { const n = await newDesktopFile('新增文字文件', '.txt', ''); await openNotepad({ kind: 'c', rel: DESKTOP_DIR + '/' + n }); } },
-                { label: '記事本（空白）', glyph: '📝', fn: async () => openNotepad(null) },
+                { label: '記事本（桌面版，空白）', glyph: '🗒️', fn: async () => openNotepad(null) },
                 { sep: true },
                 { label: '重新整理圖示', glyph: '🔄', fn: refreshIcons },
                 { label: '恢復圖示位置', glyph: '🧲', fn: async () => { S = saveCfg({ iconPos: {} }); await refreshIcons(); setStatus('圖示已恢復預設位置'); } },
@@ -164149,15 +164027,18 @@ ${sourceTool.handlerScript}
             if (existing) { closeMenus(); return; }
             const items = [
                 { head: '附屬應用程式' },
-                { label: '記事本', glyph: '📝', fn: async () => openNotepad(null) },
+                { label: '記事本（notepad.exe）', glyph: '📝', fn: async () => launchGuest('notepad') },
+                { label: '小算盤（calc.exe）', glyph: '🧮', fn: async () => launchGuest('calc') },
+                { label: '小畫家（mspaint.exe）', glyph: '🎨', fn: async () => launchGuest('mspaint') },
+                { label: '記事本（桌面版）', glyph: '🗒️', fn: async () => openNotepad(null) },
                 { label: '檔案總管', glyph: '🗂️', fn: async () => openExplorer({ kind: 'home', dir: '' }) },
                 { label: '我的電腦', glyph: '🖥️', fn: async () => openExplorer({ kind: 'root', dir: '' }, '🖥️ 我的電腦') },
                 { label: 'regedit（登錄編輯程式）', glyph: '🧾', fn: openRegedit },
                 { label: 'winecfg（Wine 設定）', glyph: '⚙️', fn: async () => { this._terminalWineCfg(session, []); } },
                 { label: '桌面設定', glyph: '🎨', fn: async () => openSettings() },
                 { head: '遊樂場' },
-                { label: '踩地雷', glyph: '💣', fn: async () => openMines() },
-                { label: '接龍', glyph: '🃏', fn: async () => openSolitaire() },
+                { label: '踩地雷（winemine.exe）', glyph: '💣', fn: async () => launchGuest('winemine') },
+                { label: '接龍（sol.exe）', glyph: '🃏', fn: async () => launchGuest('sol') },
             ];
             if (installedApps.length) {
                 items.push({ head: '已安裝程式' });
@@ -164468,7 +164349,7 @@ ${sourceTool.handlerScript}
         } catch (e) { return fail(String((e && e.message) || e), 1); }
     }
     // wine installed：列出 C:\Program Files 裝好的程式；wine installed <程式名> [exe]：從安裝目錄執行（光碟照舊用 WINE_CDROM_ISO 掛 D:）
-    async _terminalWineInstalled(session, args, guiTimeoutSec) {
+    async _terminalWineInstalled(session, args, guiTimeoutSec, extraArgsText) {
         const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
         const fail = (s, c) => { session.term.write('\x1b[31mwine installed: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
         try {
@@ -164499,7 +164380,7 @@ ${sourceTool.handlerScript}
             const guestDir = '/wineprefix' + hit.dir;
             say('從安裝目錄執行 ' + hit.record.targetDir + '\\' + exeActual);
             const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
-            await this._terminalRunPe(session, fsStore, exeActual, exeBytes, '', guiTimeoutSec, null, undefined, undefined, { installed: true, exeDir: guestDir, cwd: guestDir, extraDlls });
+            await this._terminalRunPe(session, fsStore, exeActual, exeBytes, extraArgsText || '', guiTimeoutSec, null, undefined, undefined, { installed: true, exeDir: guestDir, cwd: guestDir, extraDlls });
             return typeof session._elfExit === 'number' ? session._elfExit : 0;
         } catch (e) { return fail(String((e && e.message) || e), 1); }
     }
