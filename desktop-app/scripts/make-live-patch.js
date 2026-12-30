@@ -39,7 +39,14 @@ const FILES = Object.keys(local.files); // 發佈的檔案清單以 build-assist
 // 前幾版的版本說明（新到舊，最多 5 筆）：patch 分支只有一個 commit，所以由上一次發佈的 manifest.v2.json 接力帶下去；「檢查更新」用它列出前一版特性
 const history = (() => {
   try {
-    const prev = JSON.parse(require('child_process').execFileSync('git', ['show', (process.env.LIVE_PATCH_PREV_REF || 'origin/desktop-app-patch') + ':manifest.v2.json'], { cwd: root, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).toString('utf8'));
+    const cp = require('child_process');
+    const refs = process.env.LIVE_PATCH_PREV_REF ? [process.env.LIVE_PATCH_PREV_REF] : ['github/desktop-app-patch', 'origin/desktop-app-patch'];
+    let prev = null;
+    for (const ref of refs) {
+      try { cp.execFileSync('git', ['fetch', '-q', ref.split('/')[0], 'desktop-app-patch'], { cwd: root, stdio: 'ignore', timeout: 60000 }); } catch (_) { /* 抓不到就用本機的 */ }
+      try { const got = JSON.parse(cp.execFileSync('git', ['show', ref + ':manifest.v2.json'], { cwd: root, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).toString('utf8')); if (!prev || +got.version > +prev.version) prev = got; } catch (_) { /* 這個 remote 沒有就試下一個 */ }
+    }
+    if (!prev) throw new Error('no prev manifest');
     const list = [{ version: prev.version, publishedAt: prev.publishedAt, notes: prev.notes || '' }].concat(Array.isArray(prev.history) ? prev.history : []);
     return list.filter((x) => x && String(x.version) !== String(version)).slice(0, 5);
   } catch (_) { return []; }
