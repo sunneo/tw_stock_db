@@ -75,7 +75,7 @@ if (!isMainThread) {
     const { d, g, big } = mk(); const before = tree(d);
     const o = await run(d, true, {}, () => fs.writeFileSync(path.join(g, 'conflict.txt'), 'changed outside'));
     assert.deepStrictEqual(o.list, ['Sub', 'big.bin', 'conflict.txt', 'ddraw.dll', 'del.txt', 'keep.txt', 'mod.txt']); assert.deepStrictEqual(o.sub, ['x.dat']);
-    assert.strictEqual(o.big, sha(big)); assert.strictEqual(o.mid, sha(big.subarray(1500000, 2800000))); assert.strictEqual(o.missing, null); assert.strictEqual(o.case, null); assert.strictEqual(o.shim, 3);
+    assert.strictEqual(o.big, sha(big)); assert.strictEqual(o.mid, sha(big.subarray(1500000, 2800000))); assert.strictEqual(o.missing, null); assert.ok(o.case && o.case.size > 0, '大小寫不同也要找得到（Windows 檔案系統）'); assert.strictEqual(o.shim, 3);
     assert.ok(o.negCalls <= 2, '找不到的檔名不該每次往返：' + o.negCalls); assert.strictEqual(o.idleCalls, 0);
     assert.strictEqual(o.afterRead, 'changed'); assert.strictEqual(o.delStat, null); assert.strictEqual(o.afterStat.size, 5);
     const after = tree(d); const want = Object.assign({}, before); delete want['game/del.txt']; want['game/mod.txt'] = sha('changed'); want['game/new/'] = 'dir'; want['game/new/deep/'] = 'dir'; want['game/new/deep/a.sav'] = sha('second!'); want['game/conflict.txt'] = sha('changed outside');

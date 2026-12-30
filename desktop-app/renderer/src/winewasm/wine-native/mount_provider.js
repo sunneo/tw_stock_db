@@ -19,6 +19,20 @@ class MountProvider {
     try { m = new Set(this.store.readdirSync(join(this.base, dir))); } catch (_) { m = null; }
     m = m || new Set(); this.kinds.set(dir, m); return m;
   }
+  /* Windows 檔案系統大小寫不敏感：客體用 SWORDMAN.EXE／Swordman.exe／中文路徑任何寫法，
+   * 都要對到保存區裡實際的檔名（安裝紀錄的捷徑大小寫常跟光碟上的檔案不同）。 */
+  _resolve(rel) {
+    if (!rel) return '';
+    const parts = rel.split('/'); let dir = '';
+    for (let i = 0; i < parts.length; i++) {
+      const names = this._names(dir);
+      let hit = names.has(parts[i]) ? parts[i] : null;
+      if (!hit) { const want = parts[i].normalize('NFC').toLowerCase(); for (const n of names) if (n.normalize('NFC').toLowerCase() === want) { hit = n; break; } }
+      if (!hit) return null;
+      parts[i] = hit; dir = dir ? dir + '/' + hit : hit;
+    }
+    return parts.join('/');
+  }
   /** 自己寫、增、刪之後叫：讓該資料夾的名字重新列 */
   changed(rel) { let d = rel; for (;;) { const i = d.lastIndexOf('/'); d = i < 0 ? '' : d.slice(0, i); this.kinds.delete(d); if (!d) break; } }
   stat(rel) {
@@ -26,20 +40,19 @@ class MountProvider {
     if (rel === '') return { size: 0, isDirectory: true };
     if (this._hidden(rel)) return null;
     this.stats.stat++;
-    const parts = rel.split('/'); let dir = '';
-    for (const p of parts) { if (!this._names(dir).has(p)) { this.stats.missFromList++; return null; } dir = dir ? dir + '/' + p : p; }
-    try { const st = this.store.statSync(join(this.base, rel)); const d = (st.mode & 0o170000) === 0o040000; return { size: d ? 0 : st.size, isDirectory: d }; } catch (_) { return null; }
+    const actual = this._resolve(rel); if (actual === null) { this.stats.missFromList++; return null; }
+    try { const st = this.store.statSync(join(this.base, actual)); const d = (st.mode & 0o170000) === 0o040000; return { size: d ? 0 : st.size, isDirectory: d }; } catch (_) { return null; }
   }
   list(rel) {
     const st = this.stat(rel); if (!st || !st.isDirectory) return null;
-    const out = new Set(this._names(rel)); const pre = rel ? rel + '/' : '';
+    const out = new Set(this._names(this._resolve(rel) || '')); const pre = rel ? rel + '/' : '';
     if (!rel) for (const n of [...out]) if (this._hidden(n)) out.delete(n);
     for (const k of Object.keys(this.extra)) if (k.startsWith(pre)) out.add(k.slice(pre.length).split('/')[0]);
     return [...out];
   }
   read(rel, off, len) {
     const x = this.extra[rel]; if (x) return x.subarray(off, Math.min(off + len, x.length));
-    const p = join(this.base, rel), size = this.store.statSync(p).size, n = Math.max(0, Math.min(len, size - off)), t0 = Date.now(), buf = new Uint8Array(n);
+    const p = join(this.base, this._resolve(rel) || rel), size = this.store.statSync(p).size, n = Math.max(0, Math.min(len, size - off)), t0 = Date.now(), buf = new Uint8Array(n);
     if (n) this.store.readSync(p, buf, off, off + n);
     this.stats.reads++; this.stats.bytes += n; this.stats.ms += Date.now() - t0; return buf;
   }
