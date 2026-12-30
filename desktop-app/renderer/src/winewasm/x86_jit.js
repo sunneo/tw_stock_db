@@ -1823,6 +1823,71 @@
         default: throw new Error('translate: bad destination ' + o2.k);
       }
     };
+    // ---- guest 原子語意（shared 時）：LOCK RMW／cmpxchg／xadd／xchg 記憶體形式 → wasm atomic RMW ----
+    // 非 shared 時不走這裡（單執行緒 plain 路徑 byte-identical）。wasm atomic 未對齊會 trap，所以執行期
+    // 對齊檢查：未對齊 escape 給直譯器（容器 CAS 處理不跨 32 位元邊界者；跨邊界限制見 x86_subset）。
+    // 舊值一律放 A；afterFn 只在原子路徑 emit（escape 路徑直譯器已完成整條指令，不可再跑 afterFn）。
+    const atomicRmwOp = (kind, size) => op['i32_atomic_rmw' + (size === 32 ? '' : size) + '_' + kind + (size === 32 ? '' : '_u')](0);
+    const atomicLoadOp = (size) => size === 8 ? op.i32_atomic_load8_u(0) : size === 16 ? op.i32_atomic_load16_u(0) : op.i32_atomic_load(0);
+    const loadOperand = (o2, size) => size === 16 ? loadOp16(o2) : loadOp(o2, size);
+    const storeOperand = (o2, size, fn) => size === 16 ? storeOp16(o2, fn) : storeOp(o2, size, fn);
+    const maskOf = (size) => size === 8 ? 0xff : size === 16 ? 0xffff : -1;
+    // EA 已在 EA local 且已 guard（need=3）：valueFn 推 RMW 運算元（cmpxchg 推 expected、replacement 兩值）
+    const atomicRmwAtEa = (ins, size, kind, valueFn, afterFn) => {
+      memWrite = true; eaCacheKey = null;
+      const alignMask = (size >> 3) - 1;
+      const doAtomic = () => { emit(op.local_get(EA)); valueFn(); emit(atomicRmwOp(kind, size)); emit(op.local_set(A)); afterFn(); };
+      if (!alignMask) { doAtomic(); return; }
+      emit(op.local_get(EA)); emit(op.i32_const(alignMask)); emit(op.i32_and); emit(op.if_void);
+      escapeEmit(ins, 'atomic: unaligned guest atomic 交給直譯器');
+      emit(op.else); doAtomic(); emit(op.end);
+    };
+    const atomicRmwEmit = (ins, memOp, size, kind, valueFn, afterFn) => {
+      addrEmit(memOp); nullGuard(size >> 3, 3); emit(op.local_set(EA));
+      atomicRmwAtEa(ins, size, kind, valueFn, afterFn);
+    };
+    // CAS 迴圈（adc/sbb/neg 無單一 rmw op）：A=舊值，computeFn 由 A/B/CF 算新值→R（已遮罩）；
+    // cmpxchg 成功才進 afterFn（A=舊、R=新），失敗重讀重算。B/CF 迴圈中不變，lock-free 保證進展。
+    const atomicCasEmit = (ins, memOp, size, computeFn, afterFn) => {
+      addrEmit(memOp); nullGuard(size >> 3, 3); emit(op.local_set(EA));
+      memWrite = true; eaCacheKey = null;
+      const alignMask = (size >> 3) - 1;
+      const doCas = () => {
+        emit(op.block); emit(op.loop);
+        emit(op.local_get(EA)); emit(atomicLoadOp(size)); emit(op.local_set(A));
+        computeFn();
+        emit(op.local_get(EA)); emit(op.local_get(A)); emit(op.local_get(R));
+        emit(atomicRmwOp('cmpxchg', size)); emit(op.local_set(T1));
+        emit(op.local_get(T1)); emit(op.local_get(A)); emit(op.i32_eq); emit(op.br_if(1));
+        emit(op.br(0)); emit(op.end); emit(op.end);
+        afterFn();
+      };
+      if (!alignMask) { doCas(); return; }
+      emit(op.local_get(EA)); emit(op.i32_const(alignMask)); emit(op.i32_and); emit(op.if_void);
+      escapeEmit(ins, 'atomic: unaligned guest atomic 交給直譯器');
+      emit(op.else); doCas(); emit(op.end);
+    };
+    // 直接 rmw 後算 R 與旗標：A=舊、B=來源（與 aluGx 相同的 A/B/R 約定）
+    const atomicResultAfter = (alu, size, need, withCarry = false, skipCF = false) => () => {
+      emit(op.local_get(A)); emit(op.local_get(B));
+      emit(alu === 'sub' || alu === 'sbb' || alu === 'cmp' ? op.i32_sub
+        : alu === 'and' || alu === 'test' ? op.i32_and : alu === 'or' ? op.i32_or : alu === 'xor' ? op.i32_xor : op.i32_add);
+      if (withCarry) { emit(op.local_get(CF)); emit(alu === 'sbb' ? op.i32_sub : op.i32_add); }
+      if (size < 32) { emit(op.i32_const(maskOf(size))); emit(op.i32_and); }
+      emit(op.local_set(R)); setFlags(alu, size, withCarry, skipCF, need);
+    };
+    // LOCK alu 共用（8/16/32）：B 已載入來源；add/sub/and/or/xor 直接 rmw，adc/sbb 走 CAS
+    const atomicAluEmit = (ins, size, need) => {
+      const kind = { add: 'add', sub: 'sub', and: 'and', or: 'or', xor: 'xor' }[ins.alu];
+      if (kind) { atomicRmwEmit(ins, ins.dst, size, kind, () => emit(op.local_get(B)), atomicResultAfter(ins.alu, size, need)); return; }
+      atomicCasEmit(ins, ins.dst, size, () => {
+        emit(op.local_get(A)); emit(op.local_get(B)); emit(ins.alu === 'sbb' ? op.i32_sub : op.i32_add);
+        emit(op.local_get(CF)); emit(ins.alu === 'sbb' ? op.i32_sub : op.i32_add);
+        if (size < 32) { emit(op.i32_const(maskOf(size))); emit(op.i32_and); }
+        emit(op.local_set(R));
+      }, () => setFlags(ins.alu, size, true, false, need));
+    };
+
     // 旗標（A、B 是運算元，R 是結果，都已在區域變數裡）。withCarry：adc／sbb 讀舊的 CF。skipCF：inc／dec 不改 CF。
     // 奇偶旗標 PF：R 低 8 位元 popcount 為偶數時 PF=1（與 X.pfOf 相同；§2.292 起 popcnt，PFT 為 lazy snapshot 暫存）。
     const pfEmit = () => {
@@ -1883,6 +1948,9 @@
 
     const aluGx = (ins, need = FALL) => {
       const size = ins.size;
+      if (shared && ins.lock && ins.write && ins.dst.k === 'm') {
+        loadOp(ins.src, size); emit(op.local_set(B)); atomicAluEmit(ins, size, need); return;
+      }
       loadOp(ins.dst, size); emit(op.local_set(A));
       loadOp(ins.src, size); emit(op.local_set(B));
       const withCarry = ins.alu === 'adc' || ins.alu === 'sbb';
@@ -1910,6 +1978,12 @@
 
     const incdecGx = (ins, need = FALL) => {
       const size = ins.size;
+      if (shared && ins.lock && ins.dst.k === 'm') {
+        emit(op.i32_const(1)); emit(op.local_set(B));
+        atomicRmwEmit(ins, ins.dst, size, ins.delta < 0 ? 'sub' : 'add', () => emit(op.local_get(B)),
+          atomicResultAfter(ins.delta < 0 ? 'sub' : 'add', size, need, false, true));
+        return;
+      }
       loadOp(ins.dst, size); emit(op.local_set(A));
       emit(op.i32_const(1)); emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(B)); emit(ins.delta < 0 ? op.i32_sub : op.i32_add);
@@ -1921,6 +1995,15 @@
 
     const unaryGx = (ins) => {
       const size = ins.size;
+      if (shared && ins.lock && ins.dst.k === 'm') {
+        if (ins.kind === 'not') { atomicRmwEmit(ins, ins.dst, size, 'xor', () => emit(op.i32_const(maskOf(size))), () => {}); return; }
+        atomicCasEmit(ins, ins.dst, size, () => {   // neg：R = -A
+          emit(op.i32_const(0)); emit(op.local_get(A)); emit(op.i32_sub);
+          if (size < 32) { emit(op.i32_const(maskOf(size))); emit(op.i32_and); }
+          emit(op.local_set(R));
+        }, () => { emit(op.local_get(A)); emit(op.local_set(B)); emit(op.i32_const(0)); emit(op.local_set(A)); setFlags('sub', size, false, false); });
+        return;
+      }
       if (ins.kind === 'not') {
         storeOp(ins.dst, size, () => {
           loadOp(ins.dst, size); emit(op.i32_const(-1)); emit(op.i32_xor);
@@ -2176,6 +2259,9 @@
       }
     };
     const alu16Gx = (ins, need = FALL) => {
+      if (shared && ins.lock && ins.write && ins.dst.k === 'm') {
+        loadOp16(ins.src); emit(op.local_set(B)); atomicAluEmit(ins, 16, need); return;
+      }
       // 前提：A＝目的地（16 位元）、B＝來源（16 位元）、R＝結果（16 位元）
       loadOp16(ins.dst); emit(op.local_set(A));
       loadOp16(ins.src); emit(op.local_set(B));
@@ -2340,6 +2426,14 @@
     // 16 位元 not／neg（WinQuake +0x5d410 每場約 43k escapes）：not 不動旗標；
     // neg＝0-x，旗標同 16 位元 sub（A=0、B=x、R 遮 16 位元後 setFlags）。
     const unary16Gx = (ins) => {
+      if (shared && ins.lock && ins.dst.k === 'm') {
+        if (ins.kind === 'not') { atomicRmwEmit(ins, ins.dst, 16, 'xor', () => emit(op.i32_const(0xffff)), () => {}); return; }
+        atomicCasEmit(ins, ins.dst, 16, () => {
+          emit(op.i32_const(0)); emit(op.local_get(A)); emit(op.i32_sub);
+          emit(op.i32_const(0xffff)); emit(op.i32_and); emit(op.local_set(R));
+        }, () => { emit(op.local_get(A)); emit(op.local_set(B)); emit(op.i32_const(0)); emit(op.local_set(A)); setFlags('sub', 16, false, false); });
+        return;
+      }
       if (ins.kind === 'not') {
         storeOp16(ins.dst, () => { loadOp16(ins.dst); emit(op.i32_const(0xffff)); emit(op.i32_xor); });
         return;
@@ -2353,6 +2447,12 @@
     };
 
     const incdec16Gx = (ins, need = FALL) => {
+      if (shared && ins.lock && ins.dst.k === 'm') {
+        emit(op.i32_const(1)); emit(op.local_set(B));
+        atomicRmwEmit(ins, ins.dst, 16, ins.delta < 0 ? 'sub' : 'add', () => emit(op.local_get(B)),
+          atomicResultAfter(ins.delta < 0 ? 'sub' : 'add', 16, need, false, true));
+        return;
+      }
       loadOp16(ins.dst); emit(op.local_set(A));
       emit(op.i32_const(1)); emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(B)); emit(ins.delta < 0 ? op.i32_sub : op.i32_add);
@@ -2481,29 +2581,72 @@
       emit(op.end);
     };
 
-    // xadd r/m32, r32：A＝目的、B＝來源；R＝和；寫來源（舊的目的值），再寫目的（和）；旗標同 add。
+    // xadd r/m, r（8/16/32）：A＝舊目的、B＝來源；R＝和；來源寫回舊值；旗標同 add。
+    // EA 只算一次（來源同時是 base/index 時寫回不得改變目的位址，與直譯器同步修正）。
     const xaddGx = (ins) => {
-      if (ins.size !== 32) throw new Error('translate: xadd size ' + ins.size + ' not translated');
-      loadOp(ins.dst, 32); emit(op.local_set(A));
-      loadOp(ins.src, 32); emit(op.local_set(B));
-      emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_add); emit(op.local_set(R));
-      setFlags('add', 32, false, false);
-      storeOp(ins.src, 32, () => emit(op.local_get(A)));
-      storeOp(ins.dst, 32, () => emit(op.local_get(R)));
+      const size = ins.size;
+      loadOperand(ins.src, size); emit(op.local_set(B));
+      if (ins.dst.k === 'm' && shared) {
+        atomicRmwEmit(ins, ins.dst, size, 'add', () => emit(op.local_get(B)), () => {
+          atomicResultAfter('add', size, FALL)();
+          storeOperand(ins.src, size, () => emit(op.local_get(A)));
+        });
+        return;
+      }
+      if (ins.dst.k === 'm') {
+        addrEmit(ins.dst); nullGuard(size >> 3, 1); emit(op.local_set(EA)); eaCacheKey = null;
+        emit(op.local_get(EA)); emit(size === 8 ? op.i32_load8_u(0) : size === 16 ? op.i32_load16_u(0) : op.i32_load(0));
+        emit(op.local_set(A));
+        atomicResultAfter('add', size, FALL)();
+        storeOperand(ins.src, size, () => emit(op.local_get(A)));
+        emit(op.local_get(EA)); nullGuard(size >> 3, 2); memWrite = true; emit(op.local_get(R));
+        emit(size === 8 ? op.i32_store8(0) : size === 16 ? op.i32_store16(0) : op.i32_store(0));
+        return;
+      }
+      loadOperand(ins.dst, size); emit(op.local_set(A));
+      atomicResultAfter('add', size, FALL)();
+      storeOperand(ins.src, size, () => emit(op.local_get(A)));
+      storeOperand(ins.dst, size, () => emit(op.local_get(R)));
     };
-    // cmpxchg r/m32, r32：比較 EAX 與目的；相等（ZF）→ 目的＝來源；不等 → EAX＝目的。目的總是被寫（與直譯器相同）。
+    // cmpxchg r/m, r（8/16/32）：比較累加器（AL/AX/EAX）與目的；相等（ZF）→ 目的＝來源；
+    // 不等 → 累加器＝舊目的，且不寫目的（舊版寫回同值，共享時會蓋掉另一緒的值，與直譯器同步修正）。
     const cmpxchgGx = (ins) => {
-      if (ins.size !== 32) throw new Error('translate: cmpxchg size ' + ins.size + ' not translated');
-      emit(op.local_get(0)); emit(op.local_set(A));
-      loadOp(ins.dst, 32); emit(op.local_set(B));
-      emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub); emit(op.local_set(R));
-      setFlags('cmp', 32, false, false);
-      emit(op.local_get(ZF)); emit(op.if_void);
-      storeOp(ins.dst, 32, () => loadOp(ins.src, 32));
-      emit(op.else);
-      storeOp(ins.dst, 32, () => emit(op.local_get(B)));
-      emit(op.local_get(B)); emit(op.local_set(0));
-      emit(op.end);
+      const size = ins.size;
+      emit(op.local_get(0)); if (size < 32) { emit(op.i32_const(maskOf(size))); emit(op.i32_and); } emit(op.local_set(T2));   // T2＝累加器
+      loadOperand(ins.src, size); emit(op.local_set(B));   // B＝來源
+      const finish = () => {   // A＝舊目的；算旗標（A/B/R 約定：A=累加器、B=舊目的），不等時累加器寫回舊值
+        emit(op.local_get(A)); emit(op.local_set(T1));
+        emit(op.local_get(T2)); emit(op.local_set(A));
+        emit(op.local_get(T1)); emit(op.local_set(B));
+        emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_sub);
+        if (size < 32) { emit(op.i32_const(maskOf(size))); emit(op.i32_and); }
+        emit(op.local_set(R)); setFlags('cmp', size, false, false);
+        emit(op.local_get(ZF)); emit(op.if_void); emit(op.else);
+        storeOperand({ k: size === 8 ? 'r8' : 'r', r: 0 }, size, () => emit(op.local_get(T1)));
+        emit(op.end);
+      };
+      if (ins.dst.k === 'm' && shared) {
+        atomicRmwEmit(ins, ins.dst, size, 'cmpxchg',
+          () => { emit(op.local_get(T2)); emit(op.local_get(B)); }, finish);
+        return;
+      }
+      if (ins.dst.k === 'm') {   // EA 只算一次；guard need=3 與直譯器 checkSpan(RW) 一致
+        addrEmit(ins.dst); nullGuard(size >> 3, 3); emit(op.local_set(EA)); eaCacheKey = null;
+        emit(op.local_get(EA));
+        emit(size === 8 ? op.i32_load8_u(0) : size === 16 ? op.i32_load16_u(0) : op.i32_load(0));
+        emit(op.local_set(A));   // A＝舊目的
+        emit(op.local_get(A)); emit(op.local_get(T2)); emit(op.i32_eq); emit(op.if_void);
+        memWrite = true;
+        emit(op.local_get(EA)); emit(op.local_get(B));
+        emit(size === 8 ? op.i32_store8(0) : size === 16 ? op.i32_store16(0) : op.i32_store(0));
+        emit(op.end);
+      } else {
+        loadOperand(ins.dst, size); emit(op.local_set(A));
+        emit(op.local_get(A)); emit(op.local_get(T2)); emit(op.i32_eq); emit(op.if_void);
+        storeOperand(ins.dst, size, () => emit(op.local_get(B)));
+        emit(op.end);
+      }
+      finish();
     };
     // bt／bts／btr／btc：CF＝被測位元，修改形式再寫回（只寫 CF，其餘旗標不動，與直譯器相同）。
     // 暫存器目的：位元號＝立即數或來源暫存器的低 5 位元。
@@ -2526,6 +2669,14 @@
           emit(op.i32_const(2)); emit(op.i32_shl); emit(op.i32_add);
           nullGuard(4, need); emit(op.local_set(EA));
           emit(op.local_get(A)); emit(op.i32_const(31)); emit(op.i32_and); emit(op.local_set(B));
+        }
+        if (shared && ins.lock && ins.kind !== 'bt') {   // LOCK bts/btr/btc [mem]：EA 已含位元字串位移
+          emit(op.i32_const(1)); emit(op.local_get(B)); emit(op.i32_shl); emit(op.local_set(T1));   // 位元遮罩
+          const kind = ins.kind === 'bts' ? 'or' : ins.kind === 'btr' ? 'and' : 'xor';
+          atomicRmwAtEa(ins, 32, kind,
+            () => { emit(op.local_get(T1)); if (ins.kind === 'btr') { emit(op.i32_const(-1)); emit(op.i32_xor); } },
+            () => { emit(op.local_get(A)); emit(op.local_get(B)); emit(op.i32_shr_u); emit(op.i32_const(1)); emit(op.i32_and); emit(op.local_set(CF)); });
+          return;
         }
         emit(op.local_get(EA)); emit(op.i32_load(0)); emit(op.local_set(R));   // 被測的 32 位元字
         emit(op.local_get(R)); emit(op.local_get(B)); emit(op.i32_shr_u);
@@ -2559,6 +2710,29 @@
     // cmpxchg8b m64：比較 EDX:EAX 與記憶體的 64 位元；相等 → 記憶體＝ECX:EBX、ZF＝1；不等 → EDX:EAX＝記憶體、ZF＝0（旗標為直譯器的常數結果）。
     const cmpxchg8bGx = (ins) => {
       addrEmit(ins.dst); nullGuard(8, 3); emit(op.local_set(T2));
+      if (shared) {   // 8 對齊：單一 i64 atomic cmpxchg；未對齊 escape 直譯器（plain，限制見 x86_subset）
+        memWrite = true; eaCacheKey = null;
+        emit(op.local_get(T2)); emit(op.i32_const(7)); emit(op.i32_and); emit(op.if_void);
+        escapeEmit(ins, 'atomic: unaligned cmpxchg8b 交給直譯器');
+        emit(op.else);
+        const push64 = (hi, lo) => {
+          emit(op.local_get(hi)); emit(op.i64_extend_i32_u); emit(op.i64_const(32)); emit(op.i64_shl);
+          emit(op.local_get(lo)); emit(op.i64_extend_i32_u); emit(op.i64_or);
+        };
+        emit(op.local_get(T2)); push64(2, 0); push64(1, 3);   // expected=EDX:EAX，replacement=ECX:EBX
+        emit(op.i64_atomic_rmw_cmpxchg(0)); emit(op.local_set(NLOCALS));   // 舊值（i64 local 51）
+        emit(op.local_get(NLOCALS)); push64(2, 0); emit(op.i64_eq); emit(op.local_set(R));   // R＝成功？
+        emit(op.local_get(R)); emit(op.if_void);
+        emit(op.i32_const(0)); emit(op.local_set(A)); emit(op.i32_const(0)); emit(op.local_set(B)); emit(op.i32_const(0)); emit(op.local_set(R));
+        setFlags('cmp', 32, false, false);
+        emit(op.else);
+        emit(op.local_get(NLOCALS)); emit(op.i32_wrap_i64); emit(op.local_set(0));
+        emit(op.local_get(NLOCALS)); emit(op.i64_const(32)); emit(op.i64_shr_u); emit(op.i32_wrap_i64); emit(op.local_set(2));
+        emit(op.i32_const(1)); emit(op.local_set(A)); emit(op.i32_const(0)); emit(op.local_set(B)); emit(op.i32_const(1)); emit(op.local_set(R));
+        setFlags('cmp', 32, false, false);
+        emit(op.end); emit(op.end);
+        return;
+      }
       emit(op.local_get(T2)); emit(op.i32_load(0)); emit(op.local_set(A));
       emit(op.local_get(T2)); emit(op.i32_load(4)); emit(op.local_set(B));
       emit(op.local_get(A)); emit(op.local_get(0)); emit(op.i32_eq);
@@ -2761,6 +2935,13 @@
       if (ins.size === 16 && ins.k === 'incdec') { incdec16Gx(ins, need); return; }
       if (ins.size === 16 && ins.k === 'unary') { unary16Gx(ins); return; }
       if (ins.size === 16 && ins.k === 'xchg') {
+        if (shared && (ins.a.k === 'm' || ins.b.k === 'm')) {   // xchg 記憶體形式隱含 LOCK
+          const m = ins.a.k === 'm' ? ins.a : ins.b, r = ins.a.k === 'm' ? ins.b : ins.a;
+          loadOp16(r); emit(op.local_set(B));
+          atomicRmwEmit(ins, m, 16, 'xchg', () => emit(op.local_get(B)),
+            () => storeOp16(r, () => emit(op.local_get(A))));
+          return;
+        }
         loadOp16(ins.a); emit(op.local_set(A));
         loadOp16(ins.b); emit(op.local_set(B));
         if (ins.a.k === 'm') {
@@ -2779,6 +2960,13 @@
         case 'mov': storeOp(ins.dst, ins.size, () => loadOp(ins.src, ins.size)); return;
         case 'lea': addrEmit(ins.mem); emit(op.local_set(ins.d)); return;
         case 'xchg':
+          if (shared && (ins.a.k === 'm' || ins.b.k === 'm')) {   // xchg 記憶體形式隱含 LOCK
+            const m = ins.a.k === 'm' ? ins.a : ins.b, r = ins.a.k === 'm' ? ins.b : ins.a;
+            loadOp(r, ins.size); emit(op.local_set(B));
+            atomicRmwEmit(ins, m, ins.size, 'xchg', () => emit(op.local_get(B)),
+              () => storeOp(r, ins.size, () => emit(op.local_get(A))));
+            return;
+          }
           loadOp(ins.a, ins.size); emit(op.local_set(A));
           loadOp(ins.b, ins.size); emit(op.local_set(B));
           // 先寫記憶體運算元（位址用寫入前的暫存器值），再寫暫存器

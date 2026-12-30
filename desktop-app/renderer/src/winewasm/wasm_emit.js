@@ -55,9 +55,34 @@
     i32_and: [0x71], i32_or: [0x72], i32_xor: [0x73], i32_shl: [0x74],
     select: [0x1b],
     loop: [0x03, 0x40],           // loop（無回傳型別）
-    // 原子操作（只用在共享記憶體的燃料／停止旗標上）：i32.atomic.load、i32.atomic.rmw.sub
+    // 原子操作（共享記憶體：燃料／停止旗標＋guest LOCK/cmpxchg/xadd/xchg）。memarg align＝log2（寬度）。
+    // opcode 群組（每組 i32/i64/8u/16u/…）：add 0x1e、sub 0x25、and 0x2c、or 0x33、xor 0x3a、xchg 0x41、cmpxchg 0x48。
+    // 注意：舊版 i32_atomic_rmw_sub 誤用 0x1e（其實是 rmw.add，燃料在共享模式只增不減）；sub 正確值 0x25。
     i32_atomic_load: (offset) => [0xfe, 0x10].concat(uleb(2), uleb(offset >>> 0)),
-    i32_atomic_rmw_sub: (offset) => [0xfe, 0x1e].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_load8_u: (offset) => [0xfe, 0x12].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_load16_u: (offset) => [0xfe, 0x13].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw_add: (offset) => [0xfe, 0x1e].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_sub: (offset) => [0xfe, 0x25].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_and: (offset) => [0xfe, 0x2c].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_or: (offset) => [0xfe, 0x33].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_xor: (offset) => [0xfe, 0x3a].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_xchg: (offset) => [0xfe, 0x41].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw_cmpxchg: (offset) => [0xfe, 0x48].concat(uleb(2), uleb(offset >>> 0)),
+    i32_atomic_rmw8_add_u: (offset) => [0xfe, 0x20].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw8_sub_u: (offset) => [0xfe, 0x27].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw8_and_u: (offset) => [0xfe, 0x2e].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw8_or_u: (offset) => [0xfe, 0x35].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw8_xor_u: (offset) => [0xfe, 0x3c].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw8_xchg_u: (offset) => [0xfe, 0x43].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw8_cmpxchg_u: (offset) => [0xfe, 0x4a].concat(uleb(0), uleb(offset >>> 0)),
+    i32_atomic_rmw16_add_u: (offset) => [0xfe, 0x21].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw16_sub_u: (offset) => [0xfe, 0x28].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw16_and_u: (offset) => [0xfe, 0x2f].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw16_or_u: (offset) => [0xfe, 0x36].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw16_xor_u: (offset) => [0xfe, 0x3d].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw16_xchg_u: (offset) => [0xfe, 0x44].concat(uleb(1), uleb(offset >>> 0)),
+    i32_atomic_rmw16_cmpxchg_u: (offset) => [0xfe, 0x4b].concat(uleb(1), uleb(offset >>> 0)),
+    i64_atomic_rmw_cmpxchg: (offset) => [0xfe, 0x49].concat(uleb(3), uleb(offset >>> 0)),
     block: [0x02, 0x40],          // block（無回傳型別）
     if_void: [0x04, 0x40],        // if（無回傳型別）
     end: [0x0b],

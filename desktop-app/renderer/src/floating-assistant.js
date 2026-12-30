@@ -164984,7 +164984,7 @@ ${sourceTool.handlerScript}
         }
         const url = URL.createObjectURL(new Blob([FA_WINE_CONSOLE_SRC], { type: 'text/javascript' }));
         const outDec = new TextDecoder('utf-8'), errDec = new TextDecoder('utf-8');
-        let worker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null, fpsTimer = null, busyTimer = null, busySample = null, inputRing = null, guiOverTimer = null;
+        let worker = null, auxWorker = null, timer = null, unreg = null, lastPct = -1, guiInputTimer = null, fpsTimer = null, busyTimer = null, busySample = null, inputRing = null, guiOverTimer = null;
         const guiRun = this._wineRunSeq = (this._wineRunSeq || 0) + 1;   // 每次執行的視窗代號不重複（hwnd 每次都一樣）
         // GUI 程式：視窗表面的更新（髒矩形）畫進 @gui 畫布（每個 Windows 視窗一個 @gui 視窗；離屏畫布累積內容，每次更新送一張 ImageBitmap 去顯示）
         const guiWins = new Map();
@@ -165428,6 +165428,25 @@ ${sourceTool.handlerScript}
                         // terminal 指令就永遠執行中、輸入佇列不釋放。6 秒後還沒結束就強制結束（只回收 worker）。
                         if (isGui && !guiOverTimer) guiOverTimer = setTimeout(() => { if (worker && stopRun) { w('[wine] 程式視窗已關閉但執行器未結束，強制結束以釋放 terminal。\n', true); stopRun(); } }, 6000); }
                     else if (m.type === 'con_end') { const hw = m.hwnd; guiChain = guiChain.then(() => { const g = guiWins.get(hw); if (g) g.ended = true; }); }   // 程式結束：主控台視窗留著給人看
+                    else if (m.type === 'aux_spawn') {   // guest 音訊緒切換：主 worker 請頁面用同一份 FA_WINE_CONSOLE_SRC 開 aux worker（WINE_AUDIO_WORKER=1 才會來）
+                        try {
+                            if (auxWorker) { try { auxWorker.terminate(); } catch (_) { /* 舊 aux 已結束 */ } auxWorker = null; }
+                            auxWorker = new Worker(url);
+                            let auxStarted = false;
+                            auxWorker.onmessage = (e2) => { const a = e2.data; if (!a) return;
+                                if (a.type === 'aux_started') auxStarted = true;
+                                else if (a.type === 'aux_end') { w('[wine] aux worker 結束 ' + (a.reason || '') + (a.error ? '：' + a.error : '') + '\n', !!a.error); if (auxWorker) { try { auxWorker.terminate(); } catch (_) { /* 已結束 */ } auxWorker = null; } } };
+                            auxWorker.onerror = (e2) => { const msg = String((e2 && e2.message) || e2 || 'aux worker 錯誤');
+                                w('[wine] aux worker 失敗' + (auxStarted ? '' : '，音訊緒退回 coop') + '：' + msg + '\n', true);
+                                if (worker) worker.postMessage({ type: auxStarted ? 'aux_died' : 'aux_spawn_failed', tid: m.thread && m.thread.tid, error: msg });
+                                auxWorker = null; };
+                            auxWorker.postMessage({ type: 'aux_run', memory: m.memory, mailboxSab: m.mailboxSab, memBytes: m.memBytes, topOffset: m.topOffset, cacheEntries: m.cacheEntries, thread: m.thread, jit: m.jit, jitEnable: m.jitEnable });
+                            w('[wine] guest 音訊緒已切到 aux worker（tid=' + (m.thread && m.thread.tid) + '）\n');
+                        } catch (err) { const msg = String((err && err.message) || err);
+                            w('[wine] aux worker 開不起來，音訊緒退回 coop：' + msg + '\n', true);
+                            if (worker) worker.postMessage({ type: 'aux_spawn_failed', tid: m.thread && m.thread.tid, error: msg }); }
+                    }
+                    else if (m.type === 'aux_stop') { if (auxWorker) { try { auxWorker.terminate(); } catch (_) { /* 已結束 */ } auxWorker = null; } }
                     else if (m.type === 'end') resolve({ exitCode: m.exitCode, error: m.error || null });
                 };
                 const run = { type: 'run', base, exe: bytes, exeName, args: p.args, files, extraDlls, cwd: (opts && opts.cwd) || session.cwd, exeDir: opts && opts.exeDir, screen: isGui ? [1024, 768] : undefined, live };
@@ -165441,7 +165460,8 @@ ${sourceTool.handlerScript}
                   const prof = String(term.wineJitProfile || 'compat');
                   run.jitEnable = envJit || profs[prof] || profs.compat; }
                 // 終端機 export 的執行器設定：協作執行緒開關（預設開，=0 關）、自訂 Indeo 解碼器網址
-                for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS', 'WINE_COOP_SLICE_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_COOP_HOOK_MS', 'WINE_COOP_DEBUG', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_AUDIO_STATS', 'WINE_SELECT_COOP_MIN_MS', 'WINE_SELECT_TRACE']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
+                for (const k of ['FDBG', 'WINEDEBUG', 'WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD', 'WINE_INDEO_URL', 'WINE_MOUNT_STATS', 'WINE_LANG', 'WINE_STALL_LOG', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_BATCH_COMPILE', 'WINE_MOD_WARM', 'WINE_COMPILE_BUDGET_MS', 'WINE_COMPILE_BUDGET_WINDOW_MS', 'WINE_COOP_SLICE_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_COOP_HOOK_MS', 'WINE_COOP_DEBUG', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_AUDIO_STATS', 'WINE_AUDIO_WORKER', 'WINE_AUDIO_PULL', 'WINE_SELECT_COOP_MIN_MS', 'WINE_SELECT_TRACE']) { const v = session.userExportedEnv && session.userExportedEnv.get(k); if (v !== undefined && v !== null && v !== '') (run.env = run.env || {})[k] = String(v); }
+                if (run.env && run.env.WINE_AUDIO_WORKER === '1' && typeof Worker !== 'undefined') run.auxSpawn = true;   // 宿主頁面可居中 spawn aux worker；預設不開，export WINE_AUDIO_WORKER=1 才切音訊緒
                 if (!(run.env && run.env.WINE_COOP_SLICE_MS) && term.wineCoopSliceMs !== undefined && term.wineCoopSliceMs !== '') (run.env = run.env || {}).WINE_COOP_SLICE_MS = String(term.wineCoopSliceMs); // winecfg coop; env overrides
                 // Direct3D 由顯示卡畫並直接呈現（設定 terminal.wineRasterGl；終端機 WINE_RASTER_GL=0／lazy 單次覆蓋）；工作執行緒沒有 WebGL2 時自動用軟體
                 if (isGui) {
@@ -165474,7 +165494,7 @@ ${sourceTool.handlerScript}
             // 失敗又沒有任何輸出，而且是 Windows 的「找不到 dll／模組」（0xc0000135）：多半是本機快取的資產過期，清掉快取重新下載後再試一次
             if (r.error && !sawOut && /-1073741515|0xc0000135/i.test(r.error)) {
                 w('[wine] 啟動失敗（找不到系統 dll），本機資產可能過期；清除快取、重新下載後再試一次…\n', true);
-                try { if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); worker = null; } catch (_) { /* 舊 Worker 已結束 */ }
+                try { if (timer) clearTimeout(timer); if (unreg) unreg(); if (worker) worker.terminate(); worker = null; if (auxWorker) { try { auxWorker.terminate(); } catch (_) { /* 舊 aux 已結束 */ } auxWorker = null; } } catch (_) { /* 舊 Worker 已結束 */ }
                 try { if (typeof caches !== 'undefined') await caches.delete('fa-wine-assets-v1'); } catch (_) { /* 沒有 Cache Storage */ }
                 lastPct = -1; if (!transferred || await loadInput()) r = await runOnce();   // 遊戲檔已 transfer 出去：重新讀
             }
@@ -165487,7 +165507,7 @@ ${sourceTool.handlerScript}
             // （關遊戲後仍占 2.2 GB）。現在每個 await 都有逾時；錄製存好（或逾時）就先 terminate，不等聲音與關窗；
             // 15 秒保底計時器保證即使前面的 await 全卡住也會 terminate；內層 finally 保證計數與各 Map 一定清掉。
             const withTimeout = (p, ms) => Promise.race([Promise.resolve(p).catch(() => { /* 已回報 */ }), new Promise((r) => setTimeout(r, ms))]);
-            const killWorker = () => { try { if (worker) worker.terminate(); } catch (_) { /* 已結束 */ } worker = null; };
+            const killWorker = () => { try { if (worker) worker.terminate(); } catch (_) { /* 已結束 */ } worker = null; if (auxWorker) { try { auxWorker.terminate(); } catch (_) { /* aux 已結束 */ } auxWorker = null; } };
             const hardKill = setTimeout(killWorker, 15000);
             try {
                 guiGate.flush(); await withTimeout(guiChain, 3000);

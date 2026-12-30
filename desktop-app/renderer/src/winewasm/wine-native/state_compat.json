@@ -1,12 +1,14 @@
 {
  "version": 8,
  "abi": 1,
- "late": [],
+ "late": [
+  "run.aux"
+ ],
  "formats": {
   "wine-native/savestate.js　const WSRV = [": "0185dbed85738d90",
   "wine-native/savestate.js　const UNIX = [": "0fbdd217c6cd0148",
   "wine-native/savestate.js　  const root = {": "b4f476f6fa0ce2cc",
-  "wine-native/m0_run.js　cpu.runState = {": "8a71b0fff7654acc",
+  "wine-native/m0_run.js　cpu.runState = {": "4964ecd25c2af68d",
   "wine-native/m0_run.js　coopState = { get:": "f792138aecc53a35",
   "wine-native/unix_host.js　self.guiState = { get:": "b36c04246973c9db",
   "wine-native/unix_host.js　this.winClass.set(": "08292d5aebbcf5b0",
@@ -21,7 +23,7 @@
   "gfx-idiom/glide_forward.js　function saveState(": "cd97ddbc33cea28a",
   "gfx-idiom/glide_forward.js　function loadState(": "02047341631e8644",
   "wine-native/raster_webgl.js　function saveState(": "22122d16898618bd",
-  "wine-native/raster_webgl.js　function loadState(": "4d859cc82797593e",
+  "wine-native/raster_webgl.js　function loadState(": "9f1a0d640982b8c8",
   "wine-native/pcm_streams.js　saveState: ()": "f6a0726779f69381",
   "wine-native/pcm_streams.js　loadState(": "7a84a22c01334df7",
   "wine-native/indeo_host.js　const saveState =": "d47eb4916eef696a",
@@ -33,7 +35,7 @@
   "d3d8.dll": "ca9bff4060b1ad38",
   "d3d9.dll": "1193f3d36e839b11",
   "d3dxof.dll": "176899843c1dc434",
-  "ddraw.dll": "be8243fb2b065537",
+  "ddraw.dll": "9bb18aeb9cbcea76",
   "dinput.dll": "0f20ab98931ab67d",
   "dinput8.dll": "dbcbe3744fc10381",
   "dmusic.dll": "49c9becaf716f77e",
@@ -41,7 +43,7 @@
   "dpnet.dll": "46ffe386befab7a7",
   "dsetup.dll": "e35542aca6c8c35b",
   "dsetup32.dll": "f9847f065febe52c",
-  "dsound.dll": "f1c3eb4c2097bcef",
+  "dsound.dll": "2bc2d8df65d86c3b",
   "dxgi.dll": "145e7899a57020bf",
   "glide3x.dll": "846c52f6833af7ec",
   "opengl32.dll": "9374fbea79c50fc7",

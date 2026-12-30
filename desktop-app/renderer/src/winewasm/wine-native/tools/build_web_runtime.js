@@ -73,6 +73,14 @@ self.onmessage = async (e) => {
   if (m && m.type === 'flow_ack') { entry.pushFlowAck(m); return; }   // 沒有共享記憶體時頁面回覆已處理的畫面與聲音
   if (m && m.type === 'record') { entry.pushRecord(m); return; }   // 執行紀錄（run_log.js）
   if (m && m.type === 'state') { entry.pushState(m); return; }   // 狀態存檔與讀檔（state_slots.js）
+  if (m && m.type === 'aux_run') {   // aux worker 本體（guest 音訊緒；宿主頁面用同一份腳本開的第二個 Worker）
+    self.postMessage({ type: 'aux_started' });   // 頁面靠它分 spawn 失敗（可降回 coop）與跑起來後死亡
+    try { entry.runAux(m, (x, t) => self.postMessage(x, t)); }
+    catch (err) { self.postMessage({ type: 'aux_end', reason: 'error', error: String(err && err.stack || err) }); }
+    return;
+  }
+  if (m && m.type === 'aux_spawn_failed') { entry.pushAuxSpawnFailed(m); return; }   // 宿主 spawn 失敗：緒降回 coop
+  if (m && m.type === 'aux_died') { entry.pushAuxDied(m); return; }   // aux 跑起來後死亡
   if (!m || m.type !== 'run') return;
   Object.assign(process.env, m.env || {});
   process.onStderr = (b) => self.postMessage({ type: 'stderr', bytes: Uint8Array.from(b) });

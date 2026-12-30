@@ -61,7 +61,7 @@ const put = (o, names, s) => { for (const k of names) { if (k in s) o[k] = s[k];
  *   新增要存的欄位 → 在 LATE 登記讀舊存檔時的預設值，例如 'run.tick2': () => 0。不能用「現在的值」：同一視窗讀檔時那是玩了一陣子的值。
  *   改名、改意義，或給不出安全的預設值 → VERSION 加一，舊存檔就不能讀。
  *   轉接 DLL（host_shims.js）與宿主之間的指令協定改了 → SHIM_ABI 加一：讀檔後遊戲裡還是舊 DLL，只有 DLL 自己改、協定沒變才可以不加。 */
-const SHIM_ABI = 1, LATE = {};
+const SHIM_ABI = 1, LATE = { 'run.aux': () => null };   // aux worker 快照（aux_worker.js）；舊存檔沒有＝沒有 aux 緒
 /** 存檔缺的欄位補上登記的預設值；沒登記就丟例外。opts.dev（開發工具）改用現在的值並記進 opts.notes。要在改動任何東西之前呼叫 */
 function fillMissing(groups, late = LATE, opts = {}) {
   for (const [name, saved, known, names, cur] of groups) for (const k of names) {

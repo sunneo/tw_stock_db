@@ -25,6 +25,7 @@ const { RegJournal } = require('../reg_journal.js');
 const { createPageFlow } = require('../page_flow.js');
 const { addGameDefaults } = require('../game_defaults.js');
 const { createPcmStreams } = require('../pcm_streams.js');
+const { createAudioPullLive } = require('../audio_pull.js');   // host pull 混音：pcm_streams 後、頁面 cdAudio 前
 const { createModWarm } = require('../mod_warm.js');
 const { CODEPAGE, exeLocale, patchCodepages, patchBig5Space } = require('../exe_locale.js');
 const { createStateSlots, createFileRules, opfsStore, fingerprint } = require('../state_slots.js');
@@ -123,7 +124,28 @@ function linkCjkFont(reg) {
   return reg.slice(0, bodyAt) + body + (end < 0 ? '' : reg.slice(end));
 }
 let pageFlow = null;   // 頁面跟不上時的未處理量上限（page_flow.js）；頁面沒給 msg.flow 就不啟用
-function pushFlowAck(m) { if (pageFlow) { pageFlow.ack(m.kb | 0, m.n | 0, m.pcm | 0); pageFlow.pump(); } }
+function pushFlowAck(m) { if (pageFlow) { pageFlow.ack(m.kb | 0, m.n | 0, m.pcm | 0); pageFlow.pump(); } if (globalThis.__faAudioPull) globalThis.__faAudioPull.ack(m.pcm | 0); }   // pull 背壓的 ack（無 SAB 時）
+/* aux worker（guest 音訊緒切換）：宿主頁面用同一份 FA_WINE_CONSOLE_SRC 開第二個
+ * Worker 後送 {type:'aux_run', memory, mailboxSab, memBytes, topOffset, cacheEntries,
+ * thread, jit, jitEnable}（build_web_runtime 路由到這裡）。runAuxCpu 阻塞跑到
+ * halt/stop 為止，syscall 經 mailbox 代理回主 worker（aux_worker.js）。
+ * aux JIT 與主緒同開關/同 jitEnable（自己的 factory 與頂端 cache 區）。 */
+function runAux(msg, post) {
+  const { runAuxCpu, createMailbox } = require('../aux_worker.js');
+  const r = runAuxCpu({
+    X: require('../../x86_subset.js'), memory: msg.memory, memBytes: msg.memBytes,
+    mailbox: createMailbox(msg.mailboxSab), thread: msg.thread,
+    topOffset: msg.topOffset, cacheEntries: msg.cacheEntries,
+    jit: !!msg.jit, jitFactory: msg.jit ? require('../../x86_jit.js').makeFactory() : null,
+    jitEnable: msg.jitEnable || '',
+  });
+  if (post) post(Object.assign({ type: 'aux_end' }, r));
+  return r;
+}
+/* 宿主頁面 spawn 失敗/aux 死亡的回報（{type:'aux_spawn_failed'|'aux_died', tid, error}）：
+ * 開始跑之前失敗降回 coop，已開始跑才死標 error（aux_worker.js failHandoff/auxDied）。 */
+function pushAuxSpawnFailed(m) { const mgr = globalThis.__wineAuxManager; if (mgr && mgr.failHandoff) mgr.failHandoff(m && m.tid, m && m.error); }
+function pushAuxDied(m) { const mgr = globalThis.__wineAuxManager; if (mgr && mgr.auxDied) mgr.auxDied(m && m.tid, m && m.error); }
 let topWindow = () => 0;   // 目前任一個視窗（下面叫醒用）
 function makeLive(sab) {
   const ctl = sab ? new Int32Array(sab) : null; let tail = 0;
@@ -180,6 +202,7 @@ async function runConsole(msg, post) {
   // 協作執行緒：預設開（沒有它 CreateThread 一律失敗，遊戲的音樂執行緒建不起來）；export WINE_COOP_PTHREAD=0／WINE_COOP_SLEEP_YIELD=0 可關
   for (const k of ['WINE_COOP_PTHREAD', 'WINE_COOP_SLEEP_YIELD']) { if (msg.env && String(msg.env[k]).trim() === '0') delete process.env[k]; else process.env[k] = '1'; }
   if (msg.env && msg.env.WINE_YIELD_MC) process.env.WINE_YIELD_MC = String(msg.env.WINE_YIELD_MC); else delete process.env.WINE_YIELD_MC;   // 讓出事件迴圈的方式（預設 MessageChannel，0＝setTimeout）
+  if (msg.env && String(msg.env.WINE_AUDIO_WORKER) === '1') process.env.WINE_AUDIO_WORKER = '1'; else delete process.env.WINE_AUDIO_WORKER;   // aux worker：shared guest RAM＋宿主頁面居中 spawn（msg.auxSpawn，見 runEmulator 的 auxSpawn 注入）；沒注入緒維持 coop
   if (msg.env && msg.env.WINE_COOP_DEBUG) process.env.WINE_COOP_DEBUG = '1';   // §2.251 coop debug log 預設關（熱路徑 COOPALL/COOPREQ 每 request log）
   if (msg.env && msg.env.WINE_STALL_TRACE) process.env.WINE_STALL_TRACE = '1';   // §2.200/§2.201 stall/pacing 儀器化（預設關）
   if (msg.env && msg.env.WINE_PACE_TRACE) process.env.WINE_PACE_TRACE = '1';
@@ -327,6 +350,7 @@ async function runConsole(msg, post) {
   delete globalThis.__faVirtualCdrom;
   delete globalThis.__faCdAudioSink;
   delete globalThis.__faPcmSink;
+  if (globalThis.__faAudioPull) { try { globalThis.__faAudioPull.terminate(); } catch (_) { /* 上一輪已結束 */ } delete globalThis.__faAudioPull; }   // 同一 Worker 重跑：先停上一輪的定頻 tick
   // Glide 3（3dfx）轉 WebGL2（建在下面，換頁走同一條直接顯示）：有 OffscreenCanvas 才掛；WebGL2 內容到客體開 Glide 視窗時才建。WINE_GLIDE=0 關閉。
   delete globalThis.__faGlide;
   // OpenGL（opengl32 轉接層）的三角形轉 WebGL2：同樣用到才建內容。WINE_GL_GPU=0 關閉（走軟體繪圖）。
@@ -348,8 +372,27 @@ async function runConsole(msg, post) {
   const indeo = createIndeoHost(indeoSource, (t) => post({ type: 'stderr', text: '[wine] ' + t + '\n' })), glide = globalThis.__faGlide;
   globalThis.__faIndeoStats = indeo.stats;
   globalThis.__faGlide = { __proto__: glide || null, attach(cpu) { if (glide) glide.attach(cpu); if (glHost) glHost.attach(cpu); indeo.attach(cpu);
-    cpu.saveParts.push({ name: 'pcm', save: () => (globalThis.__faPcmStreams ? globalThis.__faPcmStreams.saveState() : null), load(d) { if (globalThis.__faPcmStreams) globalThis.__faPcmStreams.loadState(d); } }); } };
+    // 存檔 pipe 才同步音訊：pcm_streams 進度＋pull 混音器佇列一起存；舊存檔只有 pcm_streams 形狀（streams 是陣列）也讀得回來
+    cpu.saveParts.push({ name: 'pcm',
+      save: () => { const s = globalThis.__faPcmStreams ? globalThis.__faPcmStreams.saveState() : null, p = globalThis.__faAudioPull ? globalThis.__faAudioPull.saveState() : null; return (s || p) ? { streams: s, pull: p } : null; },
+      load(d) { const isNew = !!(d && d.streams && !Array.isArray(d.streams));
+        if (globalThis.__faPcmStreams) globalThis.__faPcmStreams.loadState(isNew ? d.streams : d);
+        if (globalThis.__faAudioPull) globalThis.__faAudioPull.loadState(isNew ? d.pull : null); } }); } };
   const audioStats = !!(msg.env && msg.env.WINE_AUDIO_STATS && String(msg.env.WINE_AUDIO_STATS) !== '0');   // 聲音統計行：預設關，每段聲音都掃一次樣本又寫一行終端機，遊戲中會讓頁面一直重畫
+  // host pull 混音（audio_pull.js）：pcm_streams 與 CD audio 的 cd_audio 訊息先進混音器，
+  // 定頻 20ms fill-buffer 混成單一 'wine-pull' 串流送頁面 cdAudio；fx 串流鏈（msg.audioFx，
+  // 取樣器/本機直呼才傳得進函式）與 save sink（計輸出量，統計開時結束印 AUDIO_PULL）在此串接。
+  // WINE_AUDIO_PULL=0 回舊 push 路（pcm_streams 直送頁面＋page_flow PCM hold）供 A/B。
+  let audioPullSavedBytes = 0;
+  const audioPull = (msg.env && String(msg.env.WINE_AUDIO_PULL) === '0') ? null : createAudioPullLive({
+    post, tickMs: 20,
+    fx: Array.isArray(msg.audioFx) ? msg.audioFx.filter((f) => typeof f === 'function') : [],
+    saveSink: { push: (b) => { audioPullSavedBytes += b.byteLength; } },
+    worker: msg.audioWorker || null,
+    expectAck: !!msg.flow, ackCtl: msg.flow && msg.flow.sab ? new Int32Array(msg.flow.sab) : null,
+  });
+  globalThis.__faAudioPull = audioPull;
+  const audioPost = (m, opts) => { if (audioPull && audioPull.handle(m, opts)) return; post(m); };   // cd_audio 進混音器；stderr 等原樣送頁面
   if (msg.cdromIso || msg.cdromFiles || msg.cdromMount) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
@@ -378,7 +421,7 @@ async function runConsole(msg, post) {
     globalThis.__faCdAudioSink = (ev) => {
       if (ev.action === 'play' && ev.pcm) {
         const pcm = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);
-        post({ type: 'cd_audio', action: 'open', id: 'wine-cdaudio', rate: 44100, channels: 2 });
+        audioPost({ type: 'cd_audio', action: 'open', id: 'wine-cdaudio', rate: 44100, channels: 2 }, { replace: true });   // CD play 從頭播：取代舊佇列
         const CHUNK = 196608;   // frame 對齊（4 的倍數）
         let chunks = 0, sumSq = 0, peak = 0, nonzero = 0;
         const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
@@ -387,7 +430,7 @@ async function runConsole(msg, post) {
           const a = Math.abs(v); if (a > peak) peak = a; if (v) nonzero++;
         }
         for (let off = 0; off < pcm.byteLength; off += CHUNK) {
-          post({ type: 'cd_audio', action: 'queue', id: 'wine-cdaudio',
+          audioPost({ type: 'cd_audio', action: 'queue', id: 'wine-cdaudio',
             data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
           chunks++;
         }
@@ -397,7 +440,7 @@ async function runConsole(msg, post) {
           ' rms=' + (samples ? Math.round(Math.sqrt(sumSq / samples) * 10) / 10 : 0) +
           ' nonzero=' + nonzero + '\n' });
       } else {
-        post({ type: 'cd_audio', action: ev.action, id: 'wine-cdaudio' });
+        audioPost({ type: 'cd_audio', action: ev.action, id: 'wine-cdaudio' });   // pause/resume/stop 進混音器（停取量／清佇列），不直送頁面
         if (audioStats) post({ type: 'stderr', text: 'CD_AUDIO ' + ev.action + '\n' });
       }
     };
@@ -412,8 +455,9 @@ async function runConsole(msg, post) {
   // 頁面 audio_host 收到的都是增益後樣本；削波由 applyAudioGainS16
   // clamp 保護並計數。CD audio 出口不套（本輪範圍 dsound PCM）。
   const audioGain = normalizeAudioGain(msg.audioGain);
-  // 每個音效緩衝一條串流；開、關、上限都在 pcm_streams.js
-  globalThis.__faPcmStreams = createPcmStreams({ post, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => pageFlow });
+  // 每個音效緩衝一條串流；開、關、上限都在 pcm_streams.js。輸出進 pull 混音器（audioPost），
+  // 不再經 page_flow PCM hold 雙緩衝；只有 WINE_AUDIO_PULL=0 的舊路才用 page_flow hold。
+  globalThis.__faPcmStreams = createPcmStreams({ post: audioPost, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => (audioPull ? null : pageFlow) });
   globalThis.__faPcmSink = globalThis.__faPcmStreams.push;
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
@@ -654,7 +698,10 @@ async function runConsole(msg, post) {
   try {
   r = await runEmulator(null, Buffer.from(msg.exe), ntdll, {
     init: true, real: true, overlays, exeName, exeDir: installedDir || '/.wine-exe', cwd: cwd0, args: msg.args || [], trace: null,
-    jit: msg.jit, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, batchCompile: msg.batchCompile !== undefined ? msg.batchCompile : !!(msg.env && String(msg.env.WINE_BATCH_COMPILE).trim() === '1'), jitCompileBudgetMs: (msg.env && msg.env.WINE_COMPILE_BUDGET_MS !== undefined && isFinite(+msg.env.WINE_COMPILE_BUDGET_MS)) ? +msg.env.WINE_COMPILE_BUDGET_MS : undefined, jitCompileBudgetWindowMs: (msg.env && msg.env.WINE_COMPILE_BUDGET_WINDOW_MS !== undefined && isFinite(+msg.env.WINE_COMPILE_BUDGET_WINDOW_MS)) ? +msg.env.WINE_COMPILE_BUDGET_WINDOW_MS : undefined,   // v880 export WINE_COMPILE_BUDGET_MS=2/0 調同步編譯預算（預設 6ms/33ms 不變，A/B） translationCache: tcache || undefined,   // v879 batchCompile: export WINE_BATCH_COMPILE=1 湊批合併 Module（預設關，A/B）   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
+    jit: msg.jit, auxSpawn: (process.env.WINE_AUDIO_WORKER === '1' && msg.auxSpawn) ? (req) => {   // 主 worker post 給宿主頁面開 aux worker（同一份 FA_WINE_CONSOLE_SRC）；terminate 通知頁面回收
+      post({ type: 'aux_spawn', memory: req.memory, mailboxSab: req.mailboxSab, memBytes: req.memBytes, topOffset: req.topOffset, cacheEntries: req.cacheEntries, thread: req.thread, jit: !!msg.jit, jitEnable: msg.jitEnable || '' });
+      return { terminate: () => { try { post({ type: 'aux_stop' }); } catch (_) { /* 頁面已離開 */ } } };
+    } : undefined, jitThreshold: msg.jitThreshold, jitDeferInstr: msg.jitDeferInstr, jitDeferThreshold: msg.jitDeferThreshold, jitEnable: msg.jitEnable, accel: msg.accel, modWarm, batchCompile: msg.batchCompile !== undefined ? msg.batchCompile : !!(msg.env && String(msg.env.WINE_BATCH_COMPILE).trim() === '1'), jitCompileBudgetMs: (msg.env && msg.env.WINE_COMPILE_BUDGET_MS !== undefined && isFinite(+msg.env.WINE_COMPILE_BUDGET_MS)) ? +msg.env.WINE_COMPILE_BUDGET_MS : undefined, jitCompileBudgetWindowMs: (msg.env && msg.env.WINE_COMPILE_BUDGET_WINDOW_MS !== undefined && isFinite(+msg.env.WINE_COMPILE_BUDGET_WINDOW_MS)) ? +msg.env.WINE_COMPILE_BUDGET_WINDOW_MS : undefined,   // v880 export WINE_COMPILE_BUDGET_MS=2/0 調同步編譯預算（預設 6ms/33ms 不變，A/B） translationCache: tcache || undefined,   // v879 batchCompile: export WINE_BATCH_COMPILE=1 湊批合併 Module（預設關，A/B）   // §2.216   // 翻譯器：預設關閉（msg.jit＝true 才開）；門檻 msg.jitThreshold（預設 50）
     input: msg.input, inputDebug: msg.inputDebug,   // 輸入注入腳本（事件陣列，見 wsrv_host.js setInput）；沒有就不注入
     console: con, live: msg.live ? withConsole(withTick(makeLive(msg.inputSab), syncers, tickAll), con && conOf) : undefined,   // 即時輸入（msg.live＝true 才啟用；pushLiveInput）
     onStdout: (b) => post({ type: 'stdout', bytes: b }), onStderr: (b) => post({ type: 'stderr', bytes: b }),
@@ -744,6 +791,10 @@ async function runConsole(msg, post) {
     r = { exitCode: +m[1] };
   }
   if (busyTimer) clearInterval(busyTimer);
+  if (audioPull) {   // 關閉：停定頻 tick、close(drain) 尾音、terminate 底層 worker（若有）
+    if (audioStats) { const s = audioPull.stats(); post({ type: 'stderr', text: 'AUDIO_PULL ticks=' + s.ticks + ' underrunFrames=' + s.underrunFrames + ' clipped=' + s.clipped + ' savedBytes=' + audioPullSavedBytes + '\n' }); }
+    audioPull.terminate();
+  }
   stateSlots = null;
   { const c = con && conOf(); if (c && c.finish(r.exitCode)) post({ type: 'con_end', hwnd: c.hwnd }); }   // 主控台視窗留著，頁面等按鍵才關
   post({ type: 'gui_over' });   // 程式已結束：頁面先收視窗，後面的落盤與寫回不讓使用者等
@@ -809,4 +860,4 @@ function reportMounts(mounts, syncers, post, msg) {
 // 變更偵測用的簡單雜湊（FNV-1a 32 位元；只用來判斷檔案有沒有被改，不涉及完整性或安全）
 function hashOf(b) { let h = 0x811c9dc5; for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
 
-module.exports = { runConsole, MemProvider, pushLiveInput, pushRecord, pushState, pushGuiFrameReturn, pushFlowAck };
+module.exports = { runConsole, runAux, MemProvider, pushLiveInput, pushRecord, pushState, pushGuiFrameReturn, pushFlowAck, pushAuxSpawnFailed, pushAuxDied };

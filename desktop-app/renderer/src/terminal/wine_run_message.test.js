@@ -45,6 +45,11 @@ const run = async (subsystem, env, adv) => {
         assert.strictEqual((await run(sub, { WINE_MOD_WARM: '1' })).env.WINE_MOD_WARM, '1', name + '：WINE_MOD_WARM 放行');
         assert.strictEqual((await run(sub, { WINE_COMPILE_BUDGET_MS: '2' })).env.WINE_COMPILE_BUDGET_MS, '2', name + '：WINE_COMPILE_BUDGET_MS 放行');
         assert.strictEqual((await run(sub, { WINE_COMPILE_BUDGET_WINDOW_MS: '16' })).env.WINE_COMPILE_BUDGET_WINDOW_MS, '16', name + '：WINE_COMPILE_BUDGET_WINDOW_MS 放行');
+        assert.strictEqual((await run(sub, { WINE_AUDIO_PULL: '0' })).env.WINE_AUDIO_PULL, '0', name + '：WINE_AUDIO_PULL 放行（A/B 關 pull）');
+        const aw = await run(sub, { WINE_AUDIO_WORKER: '1' });
+        assert.strictEqual(aw.env.WINE_AUDIO_WORKER, '1', name + '：WINE_AUDIO_WORKER 放行');
+        assert.strictEqual(aw.auxSpawn, true, name + '：WINE_AUDIO_WORKER=1 時宿主頁面可居中 spawn aux worker');
+        assert.strictEqual((await run(sub, {})).auxSpawn, undefined, name + '：預設不開 aux（auxSpawn 不送）');
         console.log('ok ' + name + '程式的 run 訊息帶 jit（預設開、WINE_JIT=0 關）');
     }
     process.exit(0);

@@ -19,6 +19,41 @@ const UNIX_WASM = path.join(os.tmpdir(), 'unix_min.wasm');
 const SOCKET_NAME = 'socket';          // server.c 的 SOCKETNAME
 const LIBC_TRACE = new Set((process.env.LIBC_TRACE || '').split(',').filter(Boolean));   // 差分除錯器：匯入呼叫追蹤（見 loadUnix）
 
+// shared guest RAM（WINE_AUDIO_WORKER=1）：現行 unix_min.wasm 的 env.memory import 宣告非 shared
+// （flags=0、initial=17、無 maximum），餵 SharedArrayBuffer-backed memory 會 LinkError
+// （mismatch in shared state of memory, declared=0, imported=1）。正式重建路徑見 unix_link.js
+// UNIX_SHARED_MEMORY=1（--shared-memory，物件需 -matomics -mbulk-memory）；但 shared 版只接受
+// shared memory、非 shared 版只接受非 shared，雙資產前先比照 m0_run 的 free_ranges runtime patch：
+// 只有實際拿到 SAB 時才把 import 的 limits 改成 has_max+shared 並補 maximum，其餘位元組不動。
+function patchSharedMemoryImport(bytes, maxPages) {
+  const leb = (b, i) => { let r = 0, s = 0; for (;;) { const x = b[i++]; r |= (x & 0x7f) << s; if (!(x & 0x80)) return [r, i]; s += 7; } };
+  const enc = (v) => { const o = []; do { let x = v & 0x7f; v >>>= 7; if (v) x |= 0x80; o.push(x); } while (v); return Buffer.from(o); };
+  let i = 8;
+  while (i < bytes.length) {
+    const hdr = i, sec = bytes[i]; let size; [size, i] = leb(bytes, i + 1);
+    const start = i, end = i + size;
+    if (sec === 2) {
+      let cnt, j; [cnt, j] = leb(bytes, i);
+      for (let k = 0; k < cnt; k++) {
+        let n; [n, j] = leb(bytes, j); j += n; [n, j] = leb(bytes, j); j += n;
+        const kind = bytes[j++];
+        if (kind === 0) { [, j] = leb(bytes, j); }
+        else if (kind === 1) { j++; let f; [f, j] = leb(bytes, j); [, j] = leb(bytes, j); if (f & 1) [, j] = leb(bytes, j); }
+        else if (kind === 3) { j += 2; }
+        else if (kind === 2) {
+          const flagsAt = j; let flags, init; [flags, j] = leb(bytes, j); [init, j] = leb(bytes, j);
+          if (flags & 2) return bytes;   // 已是 shared 版資產，不動
+          if (flags & 1) [, j] = leb(bytes, j);   // 舊 maximum 以 maxPages 取代
+          const body = Buffer.concat([bytes.subarray(start, flagsAt), enc(flags | 3), enc(init), enc(maxPages), bytes.subarray(j, end)]);
+          return Buffer.concat([bytes.subarray(0, hdr), Buffer.from([2]), enc(body.length), body, bytes.subarray(end)]);
+        }
+      }
+    }
+    i = end;
+  }
+  return bytes;
+}
+
 class UnixHost {
   // arena：Unix 側匿名／檔案映射的配置區，預設 0x20000000..0x40000000（512 MiB）。
   // 舊預設 0x01400000..0x01FD0000 只有約 11.8 MiB，字型檔（微軟正黑體 21 MB、新細明體 27 MB）以映射讀入會配置失敗（FreeType 靜默放棄該 face）。
@@ -570,7 +605,11 @@ class UnixHost {
   }
 
   async loadUnix() {
-    const mod = new WebAssembly.Module(fs.readFileSync(UNIX_WASM));
+    let wasmBytes = fs.readFileSync(UNIX_WASM);
+    if (typeof SharedArrayBuffer !== 'undefined' && this.memory.buffer instanceof SharedArrayBuffer) {
+      wasmBytes = patchSharedMemoryImport(wasmBytes, this.memory.buffer.byteLength / 65536);
+    }
+    const mod = new WebAssembly.Module(wasmBytes);
     if (globalThis.__winePhase) globalThis.__winePhase('unixModuleCompiled');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     const L = this.importTable();
     const env = { memory: this.memory };
@@ -716,4 +755,4 @@ UnixHost.prototype.wakeMainIfThreadExited = function () {
 
 function fail(c, errno) { c.wr32(c.errnoPtr, errno); return -1; }
 
-module.exports = { UnixHost, UNIX_WASM };
+module.exports = { UnixHost, UNIX_WASM, patchSharedMemoryImport };

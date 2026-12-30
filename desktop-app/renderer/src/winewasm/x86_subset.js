@@ -89,7 +89,7 @@
       throw new GuestSignal(SIG_ILL, 1, eip, msg + ' at eip ' + hex(eip) + ' (bytes ' + bytes.join(' ') + ')');
     };
     const unsupported = (b) => fail('unsupported opcode ' + hex(b));
-    let gsSeg = false, fsSeg = false;   // 本指令有 65（GS）前綴：記憶體運算元的位址要加上 GS 基底（狀態區 slot 15）
+    let gsSeg = false, fsSeg = false, lockPfx = false;   // F0 LOCK：ins.lock（共享記憶體時 RMW 原子化，見 stepGx）   // 本指令有 65（GS）前綴：記憶體運算元的位址要加上 GS 基底（狀態區 slot 15）
     // ModRM（＋SIB、位移）。size：8 或 32，決定 r/m 與 reg 欄是 r8 還是 r32。
     const modrm = (size) => {
       const m = u8(); const mod = m >> 6, reg = (m >> 3) & 7, rmRaw = m & 7;
@@ -122,7 +122,7 @@
         if (b === 0x65) { gsSeg = true; b = u8(); continue; }                // GS 段覆寫
         if (b === 0x64) { fsSeg = true; b = u8(); continue; }                // FS 段覆寫（G4：Wine 的 TEB）
         if (b === 0x9b) { const nx = dv.getUint8(p); if (nx >= 0xd8 && nx <= 0xdf) { b = u8(); continue; } return { op: 'nop' }; }   // fwait（9B）：沒有待處理的 x87 例外，忽略；接 x87 時只跳過 9B
-        if (b === 0xf0) { b = u8(); continue; }                              // lock：只有一個執行緒，忽略
+        if (b === 0xf0) { lockPfx = true; b = u8(); continue; }             // lock：記錄前綴；單執行緒時語意不變，共享時原子化
         if (b === 0x26 || b === 0x36 || b === 0x3e) { b = u8(); continue; }  // ES、SS、DS（扁平，忽略；3E 也當 notrack）
         if (b === 0xf3 || b === 0xf2) { rep = b === 0xf3 ? 'rep' : 'repne'; b = u8(); continue; }
         break;
@@ -361,8 +361,8 @@
           return { op: 'gx', k: 'bitscan', rev: b2 === 0xbd, cnt: rep === 'rep', d: mo.reg, src: mo.rm };
         }
         if (b2 >= 0xc8 && b2 <= 0xcf) return { op: 'gx', k: 'bswap', d: b2 - 0xc8 };
-        if (b2 === 0xc0 || b2 === 0xc1) {   // xadd r/m, r
-          const size = b2 === 0xc0 ? 8 : 32;
+        if (b2 === 0xc0 || b2 === 0xc1) {   // xadd r/m, r（66 前綴＝16 位元）
+          const size = b2 === 0xc0 ? 8 : (o16 ? 16 : 32);
           const mo = modrm(size);
           return { op: 'gx', k: 'xadd', size, dst: mo.rm, src: mo.regop };
         }
@@ -371,8 +371,8 @@
           if (mo.reg !== 1 || mo.rm.k !== "m") throw new Error("unsupported 0F C7 /" + mo.reg);
           return { op: "gx", k: "cmpxchg8b", dst: mo.rm };
         }
-        if (b2 === 0xb0 || b2 === 0xb1) {   // cmpxchg r/m, r
-          const size = b2 === 0xb0 ? 8 : 32;
+        if (b2 === 0xb0 || b2 === 0xb1) {   // cmpxchg r/m, r（66 前綴＝16 位元）
+          const size = b2 === 0xb0 ? 8 : (o16 ? 16 : 32);
           const mo = modrm(size);
           return { op: 'gx', k: 'cmpxchg', size, dst: mo.rm, src: mo.regop };
         }
@@ -409,6 +409,7 @@
       return null;
     };
     const ins = body();
+    if (lockPfx) ins.lock = true;
     ins.len = p - eip;
     return ins;
   }
@@ -574,6 +575,11 @@
       this.maxCompiled = opts.maxCompiled || 8192;
       this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
+      // 宿主傳入已共享的 memory 卻沒給 shared 旗標時（m0_run 音訊 worker 地基即如此），以實際 buffer 為準：
+      // 否則 JIT 燃料走非原子路徑、guest LOCK/cmpxchg/xadd 也不原子化，aux 緒一進來就競態。
+      if (!this.shared && typeof SharedArrayBuffer !== 'undefined' && this.buf instanceof SharedArrayBuffer) this.shared = true;
+      this._atomicI32 = null;   // 原子 RMW 的 Int32Array view（lazy，見 atomicRmwMem）
+      this._atomicI64 = null;
       this.dv = new DataView(this.buf);
       this.mem8 = new Uint8Array(this.buf);   // SMC 驗證用（decodeAt）
       // 頁權限表：每 4 KiB 一個位元組（bit0 讀、bit1 寫、bit2 執行；0＝未映射）。放在記憶體最頂端（長度 memBytes/4096）。
@@ -585,6 +591,9 @@
       const ceRaw = opts.chainEntries !== undefined ? opts.chainEntries
         : (typeof process !== 'undefined' && process.env && process.env.SAMPLER_CHAIN_ENTRIES ? +process.env.SAMPLER_CHAIN_ENTRIES : CACHE_ENTRIES);
       this.cacheEntries = (Number.isInteger(ceRaw) && ceRaw >= 64 && ceRaw <= 16384 && (ceRaw & (ceRaw - 1)) === 0) ? ceRaw : CACHE_ENTRIES;
+      // aux CPU 頂端區必須整段在主 CPU cache 之下，否則雙 CPU state/cache 互踩（aux_worker.js auxTopOffset）
+      if (topOffset && topOffset < STATE_BYTES + this.cacheEntries * 8)
+        throw new Error('topOffset 太小：' + topOffset + ' < STATE_BYTES+cacheEntries*8=' + (STATE_BYTES + this.cacheEntries * 8));
       this.cacheBase = this.stateBase - this.cacheEntries * 8;   // 客體位址不得進入 [cacheBase, memBytes)；擴槽使 cacheBase 下移、客體上限略縮
       this.prot = new Uint8Array(this.buf, this.protBase, memBytes / PROT_PAGE);
       // 堆疊下限（僅供記錄與初始化）：不再用來判斷溢位。溢位＝存取落在未映射／保護頁（SIGSEGV，頁權限表）。
@@ -860,20 +869,61 @@
       }
     }
 
+    // ---- guest 原子語意（LOCK 前綴、cmpxchg／xadd／xchg 記憶體形式、cmpxchg8b）----
+    // 共享記憶體（aux 音訊緒與主緒共用 guest RAM）時，RMW 必須是單一原子步驟，否則兩緒交錯會遺失更新
+    // （spinlock／Interlocked* 全靠這個）。非共享時 JS／wasm 單執行緒同步執行本來就不可分割，走原 plain 路徑。
+    readMemAt(a, size) {
+      return size === 8 ? this.dv.getUint8(a) : size === 16 ? this.dv.getUint16(a, true) : (this.dv.getInt32(a, true) >>> 0);
+    }
+    writeMemAt(a, size, v) {
+      if (size === 8) this.dv.setUint8(a, v & 0xff);
+      else if (size === 16) this.dv.setUint16(a, v & 0xffff, true);
+      else this.dv.setInt32(a, v | 0, true);
+    }
+    // 原子 RMW：fn(舊值) → 新值，回傳舊值（皆為 size 遮罩後的無號值）。fn 必須是純函數（CAS 重試會重呼叫；
+    // 呼叫端用 closure 捕捉旗標時，最後一次呼叫對應成功的那個舊值）。
+    // 作法：對包含運算元的對齊 32 位元容器做 Atomics.compareExchange 迴圈——8／16 位元與未對齊但不跨
+    // 32 位元邊界的運算元都涵蓋（x86 允許未對齊 LOCK，硬體走 split-lock；這裡容器 CAS 等價）。
+    // 跨 32 位元邊界（dword 未對齊、word 在 offset 3）沒有單一容器，退回 plain RMW：與對齊原子操作
+    // 重疊並發時不保證原子（已知限制；Interlocked* 與編譯器產生的原子操作都是自然對齊，不受影響）。
+    atomicRmwMem(addr, size, fn) {
+      const a = this.checkSpan(addr, size >> 3, NEED_R | NEED_W);
+      const mask = size === 8 ? 0xff : size === 16 ? 0xffff : 0xffffffff;
+      if ((a & 3) + (size >> 3) > 4) { const old = this.readMemAt(a, size); this.writeMemAt(a, size, fn(old) & mask); return old; }
+      const i32 = this._atomicI32 || (this._atomicI32 = new Int32Array(this.buf));
+      const idx = a >> 2, shift = (a & 3) * 8;
+      for (;;) {
+        const cur = Atomics.load(i32, idx);
+        const old = size === 32 ? (cur >>> 0) : ((cur >>> shift) & mask);   // 無號正規化（& 0xffffffff 會變有號）
+        const next = (cur & ~(mask << shift)) | ((fn(old) & mask) << shift);
+        if (Atomics.compareExchange(i32, idx, cur, next | 0) === cur) return old;
+      }
+    }
+
     // 通用指令（kind='gx'）的直譯。回傳下一個 eip。
     stepGx(ins, eip, next) {
       const S = this.S;
       switch (ins.k) {
         case 'alu': {
+          const cin = (ins.alu === 'adc' || ins.alu === 'sbb') ? S[10] : 0;
+          if (ins.lock && ins.write && ins.dst.k === 'm' && this.shared) {   // LOCK add/or/adc/sbb/and/sub/xor [mem],r/imm
+            const addr = this.eaOf(ins.dst), b = this.readOp(ins.src, ins.size);
+            let f; this.atomicRmwMem(addr, ins.size, (old) => { f = aluJS(ins.alu, ins.size, old, b, cin); return f.r; });
+            setAllFlags(S, f); return next;
+          }
           const a = this.readOp(ins.dst, ins.size);
           const b = this.readOp(ins.src, ins.size);
-          const cin = (ins.alu === 'adc' || ins.alu === 'sbb') ? S[10] : 0;
           const f = aluJS(ins.alu, ins.size, a, b, cin);
           setAllFlags(S, f);
           if (ins.write) this.writeOp(ins.dst, ins.size, f.r);
           return next;
         }
         case 'incdec': {
+          if (ins.lock && ins.dst.k === 'm' && this.shared) {   // LOCK inc/dec [mem]（InterlockedIncrement 形狀）
+            const cf = S[10]; let f;
+            this.atomicRmwMem(this.eaOf(ins.dst), ins.size, (old) => { f = aluJS(ins.delta < 0 ? 'sub' : 'add', ins.size, old, 1, 0); return f.r; });
+            setAllFlags(S, f); S[10] = cf; return next;
+          }
           const a = this.readOp(ins.dst, ins.size);
           const cf = S[10];
           const f = aluJS(ins.delta < 0 ? 'sub' : 'add', ins.size, a, 1, 0);
@@ -885,6 +935,12 @@
         case 'mov': this.writeOp(ins.dst, ins.size, this.readOp(ins.src, ins.size)); return next;
         case 'lea': S[ins.d] = this.eaOf(ins.mem) | 0; return next;
         case 'xchg': {
+          if (this.shared && (ins.a.k === 'm' || ins.b.k === 'm')) {   // xchg 記憶體形式隱含 LOCK
+            const m = ins.a.k === 'm' ? ins.a : ins.b, r = ins.a.k === 'm' ? ins.b : ins.a;
+            const addr = this.eaOf(m), v = this.readOp(r, ins.size);
+            const old = this.atomicRmwMem(addr, ins.size, () => v);
+            this.writeOp(r, ins.size, old); return next;
+          }
           const a = this.readOp(ins.a, ins.size), b = this.readOp(ins.b, ins.size);
           // 先寫記憶體運算元（它的位址要用寫入前的暫存器值），再寫暫存器
           if (ins.a.k === 'm') { this.writeOp(ins.a, ins.size, b); this.writeOp(ins.b, ins.size, a); }
@@ -977,6 +1033,11 @@
           return next;
         }
         case 'unary': {
+          if (ins.lock && ins.dst.k === 'm' && this.shared) {   // LOCK not/neg [mem]
+            if (ins.kind === 'not') { this.atomicRmwMem(this.eaOf(ins.dst), ins.size, (old) => ~old); return next; }
+            let f; this.atomicRmwMem(this.eaOf(ins.dst), ins.size, (old) => { f = aluJS('sub', ins.size, 0, old, 0); return f.r; });
+            setAllFlags(S, f); return next;
+          }
           const a = this.readOp(ins.dst, ins.size);
           if (ins.kind === 'not') { this.writeOp(ins.dst, ins.size, ins.size === 8 ? (~a & 0xff) : ~a); return next; }
           const f = aluJS('sub', ins.size, 0, a, 0);   // neg：0 - x
@@ -1464,7 +1525,7 @@
           return next;
         }
         case 'bt': {
-          let bit, addr = -1, val;
+          let bit, addr = null, val;   // addr=null 表示尚未算（位元字串位移後可為負，須照樣 fault，不可當未算）
           const bneed = ins.kind === 'bt' ? NEED_R : (NEED_R | NEED_W);   // bts／btr／btc 會寫回
           if (ins.imm !== null) {
             bit = ins.imm;
@@ -1477,11 +1538,15 @@
               bit = off & 31;
             }
           }
-          if (addr < 0 && ins.dst.k === 'r') val = S[ins.dst.r];
+          if (addr === null && ins.dst.k === 'r') val = S[ins.dst.r];
           else {
-            if (addr < 0) addr = this.checkAddr(this.eaOf(ins.dst), bneed);
+            if (addr === null) addr = this.checkAddr(this.eaOf(ins.dst), bneed);
             this.checkAddr(addr, bneed); this.checkAddr(addr + 3, bneed);
             val = this.dv.getInt32(addr, true);
+          }
+          if (ins.lock && ins.kind !== 'bt' && addr !== null && this.shared) {   // LOCK bts/btr/btc [mem]（addr 已含位元字串位移）
+            const old = this.atomicRmwMem(addr, 32, (o) => ins.kind === 'bts' ? (o | (1 << bit)) : ins.kind === 'btr' ? (o & ~(1 << bit)) : (o ^ (1 << bit)));
+            S[10] = (old >>> bit) & 1; return next;
           }
           const cf = (val >>> bit) & 1;
           S[10] = cf;
@@ -1490,7 +1555,7 @@
           else if (ins.kind === 'btr') nv = val & ~(1 << bit);
           else if (ins.kind === 'btc') nv = val ^ (1 << bit);
           if (ins.kind !== 'bt') {
-            if (addr < 0 && ins.dst.k === 'r') S[ins.dst.r] = nv;
+            if (addr === null && ins.dst.k === 'r') S[ins.dst.r] = nv;
             else this.dv.setInt32(addr, nv, true);
           }
           return next;
@@ -1517,9 +1582,24 @@
           return next;
         }
         case 'xadd': {
+          // EA 只算一次（x86 語意）：來源暫存器同時是 base/index 時，寫回來源不得改變目的位址
+          // （舊版 writeOp 重算 EA，xadd [esi+16],esi 會把和寫到新 esi+16；JIT 同步修正）。
+          if (ins.dst.k === 'm') {
+            const addr = this.eaOf(ins.dst), b = this.readOp(ins.src, ins.size);
+            let f, old;
+            if (this.shared) old = this.atomicRmwMem(addr, ins.size, (o) => { f = aluJS('add', ins.size, o, b, 0); return f.r; });
+            else {
+              const a = this.checkSpan(addr, ins.size >> 3, NEED_R);
+              old = this.readMemAt(a, ins.size); f = aluJS('add', ins.size, old, b, 0);
+              this.writeOp(ins.src, ins.size, old);   // 先寫來源（舊的目的值），再寫目的（和）；fault 順序同舊版
+              this.checkSpan(a, ins.size >> 3, NEED_W);
+              this.writeMemAt(a, ins.size, f.r); setAllFlags(S, f); return next;
+            }
+            this.writeOp(ins.src, ins.size, old); setAllFlags(S, f); return next;
+          }
           const a = this.readOp(ins.dst, ins.size), b = this.readOp(ins.src, ins.size);
           const f = aluJS('add', ins.size, a, b, 0);
-          this.writeOp(ins.src, ins.size, a);   // 先寫來源（舊的目的值），再寫目的（和）
+          this.writeOp(ins.src, ins.size, a);
           this.writeOp(ins.dst, ins.size, f.r);
           setAllFlags(S, f);
           return next;
@@ -1527,6 +1607,19 @@
         case 'cmpxchg8b': {
           const a = this.checkAddr(this.eaOf(ins.dst), NEED_R | NEED_W);
           this.checkAddr(a + 7, NEED_R | NEED_W);
+          if (this.shared && (a & 7) === 0 && typeof BigInt64Array !== 'undefined') {   // 8 對齊：單一 i64 CAS
+            const i64 = this._atomicI64 || (this._atomicI64 = new BigInt64Array(this.buf));
+            const expected = (BigInt(S[2] >>> 0) << 32n) | BigInt(S[0] >>> 0);
+            const repl = (BigInt(S[1] >>> 0) << 32n) | BigInt(S[3] >>> 0);
+            const old = Atomics.compareExchange(i64, a >> 3, expected, repl);
+            if (old === expected) setAllFlags(S, aluJS('cmp', 32, 0, 0, 0));
+            else {
+              S[0] = Number(old & 0xffffffffn) | 0; S[2] = Number((old >> 32n) & 0xffffffffn) | 0;
+              setAllFlags(S, aluJS('cmp', 32, 1, 0, 0));
+            }
+            return next;
+          }
+          // 非共享或未 8 對齊：plain（未對齊跨容器，共享時不保證原子，見 atomicRmwMem 限制說明）
           const lo = this.dv.getUint32(a, true), hi = this.dv.getUint32(a + 4, true);
           if (lo === (S[0] >>> 0) && hi === (S[2] >>> 0)) {
             this.dv.setUint32(a, S[3] >>> 0, true); this.dv.setUint32(a + 4, S[1] >>> 0, true);
@@ -1538,14 +1631,29 @@
           return next;
         }
         case 'cmpxchg': {
-          const acc = ins.size === 8 ? regByte(S, 0) : S[0];
-          const d = this.readOp(ins.dst, ins.size);
-          const f = aluJS('cmp', ins.size, acc, d, 0);
+          const mask = ins.size === 8 ? 0xff : ins.size === 16 ? 0xffff : 0xffffffff;
+          // acc／old 都正規化為無號再比（32 位元時 & mask 會變回有號，負值永遠比不相等）
+          const acc = ins.size === 32 ? (S[0] >>> 0) : ((ins.size === 8 ? regByte(S, 0) : S[0]) & mask);
+          let old;
+          if (ins.dst.k === 'm') {
+            const addr = this.eaOf(ins.dst), src = ins.size === 32 ? (this.readOp(ins.src, ins.size) >>> 0) : (this.readOp(ins.src, ins.size) & mask);
+            if (this.shared) old = this.atomicRmwMem(addr, ins.size, (o) => (o === acc ? src : o));
+            else {
+              const a = this.checkSpan(addr, ins.size >> 3, NEED_R | NEED_W);
+              old = this.readMemAt(a, ins.size);
+              if (old === acc) this.writeMemAt(a, ins.size, src);
+              // 不等時不寫目的：舊版寫回同值，單執行緒等價，但共享時會蓋掉另一緒剛寫入的值
+            }
+          } else {
+            old = ins.size === 32 ? (this.readOp(ins.dst, ins.size) >>> 0) : (this.readOp(ins.dst, ins.size) & mask);
+            if (old === acc) this.writeOp(ins.dst, ins.size, this.readOp(ins.src, ins.size));
+          }
+          const f = aluJS('cmp', ins.size, acc, old, 0);
           setAllFlags(S, f);
-          if (f.zf) this.writeOp(ins.dst, ins.size, this.readOp(ins.src, ins.size));
-          else {
-            this.writeOp(ins.dst, ins.size, d);   // x86 總是寫目的
-            if (ins.size === 8) setRegByte(S, 0, d); else S[0] = d | 0;
+          if (!f.zf) {
+            if (ins.size === 8) setRegByte(S, 0, old);
+            else if (ins.size === 16) S[0] = (S[0] & ~0xffff) | old;
+            else S[0] = old | 0;
           }
           return next;
         }

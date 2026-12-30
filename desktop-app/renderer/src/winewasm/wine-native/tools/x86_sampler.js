@@ -814,6 +814,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
   // §2.158：cd_audio 出口統計（queue 的 base64 PCM 解回 s16le 算 RMS/peak/nonzero）
   const cdAudio = { events: [], chunks: 0, bytes: 0, samples: 0, sumSq: 0, peak: 0, nonzero: 0, firstT: null, lastT: null };
   const noteAudioLog = (text) => { for (const line of String(text).split(/\r?\n/)) if (/CD_AUDIO|PCM_AUDIO|waveOut|DirectSound|dsound|MCI/i.test(line) && line.trim()) audioLog.push({ t: +at().toFixed(2), line: line.trim().slice(0, 300) }); };
+  let auxWorker = null;   // WINE_AUDIO_WORKER=1：宿主居中 spawn 的 aux worker（worker_threads，同一份 bundle）
   const self_ = {
     postMessage: (m) => {
       if (m.type === 'gui_window') { timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone }); if (m.gone) surfaces.delete(m.hwnd); /* destroyed window: drop stale surface so shots/dump/hash do not retain it */ }
@@ -858,6 +859,20 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
         }
         cdAudio.events.push({ t: +t.toFixed(2), action: m.action, id: m.id || '', bytes });
       }
+      else if (m.type === 'aux_spawn') {   // guest 音訊緒切換：用同一份 worker bundle 開 aux worker（產品頁面同形狀）
+        try {
+          const { Worker } = require('worker_threads');
+          if (auxWorker) auxWorker.terminate();
+          const prelude = "const { parentPort } = require('worker_threads'); globalThis.self = globalThis; self.postMessage = (x) => parentPort.postMessage(x); parentPort.on('message', (data) => { if (self.onmessage) self.onmessage({ data }); });\n";
+          auxWorker = new Worker(prelude + fs.readFileSync(workerJs, 'utf8'), { eval: true });
+          let started = false;
+          auxWorker.on('message', (a) => { if (a && a.type === 'aux_started') started = true; else if (a && a.type === 'aux_end') console.log('AUX_END', JSON.stringify(a)); });
+          auxWorker.on('error', (e) => { console.log('AUX_ERROR', e.message); self_.onmessage({ data: { type: started ? 'aux_died' : 'aux_spawn_failed', tid: m.thread && m.thread.tid, error: e.message } }); });
+          auxWorker.postMessage({ type: 'aux_run', memory: m.memory, mailboxSab: m.mailboxSab, memBytes: m.memBytes, topOffset: m.topOffset, cacheEntries: m.cacheEntries, thread: m.thread, jit: m.jit, jitEnable: m.jitEnable });
+          console.log('AUX_SPAWN tid=' + (m.thread && m.thread.tid));
+        } catch (e) { console.log('AUX_SPAWN_FAIL', e.message); self_.onmessage({ data: { type: 'aux_spawn_failed', tid: m.thread && m.thread.tid, error: e.message } }); }
+      }
+      else if (m.type === 'aux_stop') { if (auxWorker) { auxWorker.terminate(); auxWorker = null; } }
       else if (m.type === 'stdout') out.push(Buffer.from(m.bytes));
       else if (m.type === 'stderr') { const b = m.bytes ? Buffer.from(m.bytes) : Buffer.from(m.text || '', 'latin1'); out.push(b); noteAudioLog(b.toString('latin1')); } // FDBG 的 Wine debug 輸出（§2.121）
       else if (m.type === 'end') { end = m; if (process.env.SAMPLER_EXIT_ON_END) setTimeout(() => finish('end'), 300); }   // 客體結束就收工，不等到期限
@@ -1087,7 +1102,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
   if (!process.env.WINE_AUDIO_STATS) process.env.WINE_AUDIO_STATS = '1';   // 產品預設不印聲音統計行；取樣器靠它驗證聲音真的到出口（設 0 可關）
   loadPhases.runMsgAt = +at().toFixed(2);
   // SAMPLER_MODWARM=1 或 JSON（預設關）：背景暖機（mod_warm.js）；統計在結果檔 modWarm 與 STATE play 的 LONG 行
-  self_.onmessage({ data: { type: 'run', modWarm: process.env.SAMPLER_MODWARM ? (process.env.SAMPLER_MODWARM === '1' ? true : JSON.parse(process.env.SAMPLER_MODWARM)) : undefined, assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, registryJournal, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'WINE_HOST_SHIMS', 'WINE_MCI_ALL', 'WINE_WINVER', 'WINE_DISK_CAP_MB', 'WINE_SMC_RO', 'WINE_RASTER_HOST', 'WINE_OPT', 'WINE_STRCMP_ACCEL', 'WINE_COOP_TIMED_YIELD', 'WINE_STALL_TRACE', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_COOP_SLEEP_YIELD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_YIELD_MC', 'M1_JIT_ENABLE', 'WINE_STALL_LOG', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES', 'WINE_NATIVE_SCREEN', 'WINE_GFX_TRACE', 'WINE_AUDIO_STATS'] /* r749 */.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, inputDebug: !!process.env.SAMPLER_INPUTDBG || undefined, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
+  self_.onmessage({ data: { type: 'run', modWarm: process.env.SAMPLER_MODWARM ? (process.env.SAMPLER_MODWARM === '1' ? true : JSON.parse(process.env.SAMPLER_MODWARM)) : undefined, assets, exe, exeName: path.basename(exePath), appFiles, cdromFiles, cdromIso, registryJournal, cdromAudioTracks, cdromLetter: process.env.SAMPLER_CDROM_LETTER || undefined, screen: process.env.SAMPLER_SCREEN ? process.env.SAMPLER_SCREEN.split('x').map(Number) : undefined, args: process.env.SAMPLER_ARGS ? JSON.parse(process.env.SAMPLER_ARGS) : [], files, cwd: '/work50', env: Object.fromEntries(['EXCDBG', 'GUIDBG', 'UNIX_TRACE', 'REQSTATS', 'CBDBG', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'WINE_HOST_SHIMS', 'WINE_MCI_ALL', 'WINE_WINVER', 'WINE_DISK_CAP_MB', 'WINE_SMC_RO', 'WINE_RASTER_HOST', 'WINE_OPT', 'WINE_STRCMP_ACCEL', 'WINE_COOP_TIMED_YIELD', 'WINE_STALL_TRACE', 'FDBG', 'MAPDBG', 'CDDBG', 'FREERANGE_DEBUG', 'WINE_FAKE_PTHREAD', 'WINE_COOP_PTHREAD', 'WINE_COOP_DEBUG', 'WINE_COOP_SLEEP_YIELD', 'WINE_STALL_TRACE', 'WINE_PACE_TRACE', 'WINE_COOP_YIELD_MS', 'WINE_COOP_PENDING_MS', 'WINE_COOP_SLICE_INSTR', 'WINE_SELECT_COOP_MIN_MS', 'WINE_HOST_SLEEP_BUSY_MS', 'WINE_PEEK_CACHE_MS', 'WINE_PEEK_FAST', 'WINE_CALLONE_TRACE', 'WINE_CURSOR_CACHE_MS', 'WINE_PROP_FAST', 'WINE_SHAPE_TRACE', 'WINE_MIRROR_SNAP', 'WINE_SHARED_HOT_BYTES', 'WINE_SELECT_TRACE', 'WINE_FERASE_MIN_ORDER', 'WINE_FERASE_PARENT', 'WINE_FERASE_ALL', 'WINE_SHELL_INVALIDATE', 'WINE_YIELD_MC', 'M1_JIT_ENABLE', 'WINE_STALL_LOG', 'WINE_GHOSTDBG', 'SAMPLER_CHAIN_ENTRIES', 'WINE_NATIVE_SCREEN', 'WINE_GFX_TRACE', 'WINE_AUDIO_STATS', 'WINE_AUDIO_WORKER', 'WINE_AUDIO_PULL'] /* r749 */.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), live: true, auxSpawn: process.env.WINE_AUDIO_WORKER === '1' || undefined, inputDebug: !!process.env.SAMPLER_INPUTDBG || undefined, jit: jitOn, accel: !!process.env.M1_ACCEL, audioGain: process.env.SAMPLER_AUDIO_GAIN !== undefined ? +process.env.SAMPLER_AUDIO_GAIN : undefined, presentMode: process.env.SAMPLER_PRESENT_MODE || undefined, jitThreshold: +(process.env.SAMPLER_THRESHOLD || 0) || undefined, jitDeferInstr: process.env.SAMPLER_DEFER_INSTR !== undefined ? +process.env.SAMPLER_DEFER_INSTR : undefined, jitDeferThreshold: +(process.env.SAMPLER_DEFER_THR || 0) || undefined, overlayPersist: (process.env.SAMPLER_OVERLAY_PERSIST && process.env.SAMPLER_OVERLAY_PERSIST !== '0') || !!process.env.SAMPLER_OVERLAY_EXPORT || undefined, overlayImport: overlayImportBundle || undefined } });
 
   // 結束：寫出結果（只執行一次）。由 runSlice 返回後（牆鐘到期）或後備計時器呼叫。
   function finish(why) {
@@ -1407,6 +1422,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       sliceLog: SLICELOG_MS ? sliceLog : null,
       rec: recInfo, state: stateInfo && Object.assign({}, stateInfo, { snap: undefined, snapA: undefined, expect: undefined }),
       modWarm: globalThis.__faModWarm ? globalThis.__faModWarm.stats : null,
+      aux: globalThis.__wineAuxManager ? { shared: !!globalThis.__wineAudioWorkerShared, stats: globalThis.__wineAuxManager.stats, active: !!globalThis.__wineAuxManager.aux } : { shared: !!globalThis.__wineAudioWorkerShared, stats: null, active: false },
       savePoints: savePts ? Object.assign({ perSec: +(savePts.o.n / Math.max(0.001, (savePts.o.last - savePts.o.first) / 1000)).toFixed(1) }, savePts.o) : null,
       opt: cpuRef && cpuRef.opt ? cpuRef.opt.report() : null,
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
@@ -1439,6 +1455,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       // x87 狀態（§2.111：確認客體 CW 的 PC/RC，決定 f64 fast path 條件）
       fpu: cpuRef && cpuRef.fpu ? { cw: '0x' + cpuRef.fpu.cw.toString(16), sw: '0x' + cpuRef.fpu.sw.toString(16), tw: '0x' + cpuRef.fpu.tw.toString(16), top: (cpuRef.fpu.sw >> 11) & 7 } : null,
     };
+    if (auxWorker) { try { auxWorker.terminate(); } catch (_) {} auxWorker = null; }
     fs.writeFileSync(outJson, JSON.stringify(res, null, 1));
     try { fs.unlinkSync(outJson + '.partial.json'); } catch (_) { /* 沒有部分檔就略過 */ }
     console.log('mode', res.mode, 'jit', jitOn, 'stop', why, 'wall', res.wallSec, 's；客體在跑', res.inRunSliceSec, 's；宿主', res.outRunSliceSec, 's');

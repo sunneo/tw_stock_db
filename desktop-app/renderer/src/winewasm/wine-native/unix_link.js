@@ -30,7 +30,12 @@ async function main() {
   const sink = (c) => { if (c && typeof c === 'object') log.push(Buffer.from(Object.values(c)).toString('utf8')); };
   // --import-memory：與 x86 客體共用線性記憶體（同 M0 的 unix_skel），指標直接可用；
   // 資料段與堆疊由 wasm-ld 置於低位址，客體的映像區自 0x00200000 起（見 m0_run.js 的版面）
-  const args = ['wasm-ld', '--no-entry', '--import-memory', '--global-base=524288', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
+  // UNIX_SHARED_MEMORY=1：正式重建 shared 版（env.memory 宣告 shared+maximum，只能餵 SAB-backed memory，
+  // 與預設版互斥、需雙資產；物件須以 unix_probe.js UNIX_ATOMICS=1 的 -matomics -mbulk-memory 編譯）。
+  // 預設仍產非 shared 版，shared guest RAM 由 unix_host.js 的 patchSharedMemoryImport 在載入時轉換。
+  const SHARED = process.env.UNIX_SHARED_MEMORY === '1';
+  const OUT_NAME = SHARED ? 'unix_min_shared.wasm' : 'unix_min.wasm';
+  const args = ['wasm-ld', '--no-entry', '--import-memory', ...(SHARED ? ['--shared-memory', '--max-memory=2151677952'] : []), '--global-base=524288', '--allow-undefined', '--gc-sections', '--no-merge-data-segments',
     '--stack-first', '-z', 'stack-size=520192',   // 資料先、堆疊在資料之後：堆疊位址要 >= 0x10000（Wine 以「高 16 位元為 0」判斷 IS_INTRESOURCE；堆疊在 0..64K 內會被當成資源編號／原子）
     '--export=__heap_base', '--export=__data_end', '--export=__stack_pointer',
     // config_dir（loader.c）：由 loader 的 init_paths 設定；宿主以此匯出的位址代為設定（見 unix_host.js）
@@ -44,11 +49,11 @@ async function main() {
     ...entries.map((e) => '--export=' + e),
     // 其餘的 Nt 系統呼叫（nt_syscalls.json：ntsyscalls.h 的 32 位元清單）：unix 側有定義就匯出，供 m0_run.js 的通用轉交使用
     ...Object.keys(require('./nt_syscalls.json')).filter((n) => !entries.includes(n)).map((n) => '--export-if-defined=' + n),
-    ...Object.keys(files), '-o', 'unix_min.wasm'];
+    ...Object.keys(files), '-o', OUT_NAME];
   const res = await runLLVM(args, files, { stderr: sink, stdout: sink });
-  const outPath = path.join(os.tmpdir(), 'unix_min.wasm');
-  fs.writeFileSync(outPath, Buffer.from(res['unix_min.wasm']));
-  const mod = new WebAssembly.Module(res['unix_min.wasm']);
+  const outPath = path.join(os.tmpdir(), OUT_NAME);
+  fs.writeFileSync(outPath, Buffer.from(res[OUT_NAME]));
+  const mod = new WebAssembly.Module(res[OUT_NAME]);
   const imps = WebAssembly.Module.imports(mod).filter((i) => i.kind === 'function');
   const exps = WebAssembly.Module.exports(mod).filter((e) => e.kind === 'function');
   fs.writeFileSync(path.join(os.tmpdir(), 'unix_min_imports.txt'), imps.map((i) => i.module + '.' + i.name).join('\n') + '\n');

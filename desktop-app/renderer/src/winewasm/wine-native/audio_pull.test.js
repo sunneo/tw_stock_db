@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert');
-const { createAudioPull, installAudioPullWorker } = require('./audio_pull.js');
+const { createAudioPull, createAudioPullLive, installAudioPullWorker } = require('./audio_pull.js');
 let n = 0;
 const test = (name, f) => { f(); n++; };
 const s16 = (vals) => { const b = new Uint8Array(vals.length * 2), dv = new DataView(b.buffer); vals.forEach((v, i) => dv.setInt16(i * 2, v, true)); return b; };
@@ -106,5 +106,99 @@ test('非 frame 對齊尾巴丟棄', () => {
   const p = createAudioPull({});
   p.push('a', new Uint8Array(7));
   assert.strictEqual(p.stats().streams.a.queuedFrames, 1);
+});
+
+// ---- live 串接（pcm_streams 後、頁面 cdAudio 前）----
+const b64 = (vals) => Buffer.from(s16(vals)).toString('base64');
+function liveRig(opts) {
+  const r = { msgs: [], now: 0, fn: null, saved: [], terminated: 0 };
+  const sched = { setInterval: (f) => { r.fn = f; return 1; }, clearInterval: () => { r.fn = null; }, now: () => r.now };
+  r.live = createAudioPullLive(Object.assign({ post: (m) => r.msgs.push(m), scheduler: sched, tickMs: 20,
+    saveSink: { push: (b) => r.saved.push(b) }, worker: { terminate: () => r.terminated++ } }, opts || {}));
+  r.tick = () => { if (r.fn) r.fn(); r.now += 20; };
+  r.queues = () => r.msgs.filter((m) => m.action === 'queue');
+  r.lastSamples = () => read(Buffer.from(r.queues()[r.queues().length - 1].data, 'base64'));
+  return r;
+}
+test('live：cd_audio 進混音器，定頻 fill-buffer 混成單一 wine-pull，fx＋save sink 串接', () => {
+  const r = liveRig({ fx: [(mix) => { for (let i = 0; i < mix.length; i++) mix[i] *= 0.5; }] });
+  assert.strictEqual(r.live.handle({ type: 'stderr', text: 'x' }), false);   // 非音訊原樣交回呼叫端 post
+  r.live.handle({ type: 'cd_audio', action: 'open', id: 'wine-pcm-1', rate: 44100, channels: 2 });
+  r.live.handle({ type: 'cd_audio', action: 'queue', id: 'wine-pcm-1', data: b64(new Array(1764).fill(16384)) });   // 882 frames
+  r.live.handle({ type: 'cd_audio', action: 'queue', id: 'wine-pcm-2', data: b64(new Array(1764).fill(16384)) });
+  r.tick();
+  assert.deepStrictEqual(r.msgs.map((m) => m.action + ':' + m.id), ['open:wine-pull', 'queue:wine-pull']);   // 頁面只開一條
+  assert.strictEqual(Buffer.from(r.queues()[0].data, 'base64').byteLength, 882 * 4);   // 20ms 定頻取量
+  assert.ok(Math.abs(r.lastSamples()[0] - 16384) <= 1);   // (0.5+0.5) 經 fx 減半
+  assert.strictEqual(r.saved.length, 1);   // save sink 收到每份輸出
+  assert.strictEqual(r.queues()[0].due, undefined);   // 無 flow 時不帶 due（取樣器路徑）
+});
+test('live：pause 停取量、resume 續播、stop 清佇列、close drain 尾音不截斷、replace 取代舊佇列', () => {
+  const r = liveRig();
+  const q = (id, v, frames) => r.live.handle({ type: 'cd_audio', action: 'queue', id, data: b64(new Array(frames * 2).fill(v)) });
+  q('wine-cdaudio', 1000, 882 * 3); r.tick(); assert.strictEqual(r.lastSamples()[0], 1000);
+  r.live.handle({ type: 'cd_audio', action: 'pause', id: 'wine-cdaudio' }); r.tick();
+  assert.strictEqual(r.lastSamples()[0], 0); assert.strictEqual(r.live.stats().streams['wine-cdaudio'].queuedFrames, 882 * 2);
+  r.live.handle({ type: 'cd_audio', action: 'resume', id: 'wine-cdaudio' }); r.tick(); assert.strictEqual(r.lastSamples()[0], 1000);
+  r.live.handle({ type: 'cd_audio', action: 'stop', id: 'wine-cdaudio' }); assert.strictEqual(r.live.stats().streams['wine-cdaudio'], undefined);
+  q('wine-pcm-9', 2000, 100); r.live.handle({ type: 'cd_audio', action: 'close', id: 'wine-pcm-9', drain: true }); r.tick();
+  assert.strictEqual(r.lastSamples()[0], 2000); assert.strictEqual(r.live.stats().streams['wine-pcm-9'], undefined);   // 尾音播完才消失
+  q('wine-cdaudio', 3000, 882); r.live.handle({ type: 'cd_audio', action: 'open', id: 'wine-cdaudio' }, { replace: true }); q('wine-cdaudio', 4000, 882); r.tick();
+  assert.strictEqual(r.lastSamples()[0], 4000);   // CD play 從頭：舊佇列不混進來
+});
+test('live：閒置停定頻不空送靜音，queue 再啟動；terminate 冪等＋worker.terminate', () => {
+  const r = liveRig({ idleTicks: 3 });
+  r.live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: b64([500, 500]) });
+  for (let i = 0; i < 6 && r.fn; i++) r.tick();
+  assert.strictEqual(r.fn, null);   // 全靜音 3 tick 後停
+  const n0 = r.msgs.length;
+  r.live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: b64(new Array(1764).fill(700)) });
+  assert.ok(r.fn); r.tick(); assert.strictEqual(r.lastSamples()[0], 700);
+  assert.strictEqual(r.msgs.filter((m) => m.action === 'open').length, 1);   // 重啟不重開頁面串流
+  assert.ok(r.msgs.length > n0);
+  r.live.terminate(); r.live.terminate();
+  assert.strictEqual(r.terminated, 1); assert.strictEqual(r.fn, null);
+  assert.deepStrictEqual(r.msgs[r.msgs.length - 1], { type: 'cd_audio', action: 'close', id: 'wine-pull', drain: true });
+  assert.strictEqual(r.live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: b64([1, 2]) }), false);
+});
+test('live：save/load 是唯一同步點（佇列＋paused 還原）', () => {
+  const r = liveRig();
+  r.live.handle({ type: 'cd_audio', action: 'queue', id: 'bgm', data: b64(new Array(1764).fill(900)) });
+  r.live.handle({ type: 'cd_audio', action: 'pause', id: 'bgm' });
+  const st = JSON.parse(JSON.stringify(r.live.saveState()));
+  const r2 = liveRig(); r2.live.loadState(st);
+  assert.strictEqual(r2.live.stats().streams.bgm.queuedFrames, 882);
+  assert.strictEqual(r2.live.stats().streams.bgm.paused, true);
+  r2.tick(); assert.strictEqual(r2.lastSamples()[0], 0);
+  r2.live.handle({ type: 'cd_audio', action: 'resume', id: 'bgm' }); r2.tick(); assert.strictEqual(r2.lastSamples()[0], 900);
+  r2.live.loadState(null); assert.strictEqual(r2.live.stats().openStreams, 0);   // 舊存檔無 pull 狀態：切掉正在響的
+});
+test('live 整合：pcm_streams → pull → 單一串流，不經 page_flow PCM hold', () => {
+  const { createPcmStreams } = require('./pcm_streams.js'); const { createPageFlow } = require('./page_flow.js');
+  const { PcmStreamConverter, applyAudioGainS16 } = require('./pcm_bridge.js');
+  const r = liveRig(); const flowOut = [];
+  const flow = createPageFlow({ ctl: new Int32Array(3), now: () => r.now, post: (m) => flowOut.push(m) });
+  // 與 worker_entry 相同接法：post 進混音器、flow 回 null（停 PCM hold 雙緩衝）
+  const S = createPcmStreams({ post: (m) => { if (!r.live.handle(m)) flowOut.push(m); }, now: () => r.now,
+    Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => null });
+  S.push({ stream: 1, rate: 22050, channels: 2, bits: 16, volume: 0, pcm: Buffer.alloc(22050 * 4 / 10, 5) });   // 0.1 秒背景音樂
+  S.push({ stream: 2, rate: 22050, channels: 1, bits: 16, volume: 0, once: true, pcm: Buffer.alloc(2205 * 2, 9) });
+  S.push({ end: 1, stream: 2 });
+  for (let i = 0; i < 6; i++) r.tick();
+  assert.ok(r.queues().length >= 5); assert.ok(r.msgs.every((m) => m.id === 'wine-pull'));
+  assert.ok(r.queues().some((m) => read(Buffer.from(m.data, 'base64')).some((v) => v !== 0)));
+  assert.strictEqual(flow.pcmIds(), 0); assert.strictEqual(flow.busy(), false); assert.strictEqual(flowOut.length, 0);
+  assert.strictEqual(S.stats().open, 1);   // once 音效已 close、背景音樂仍開
+});
+
+test('live 背壓：頁面停住未 ack 超限就丟 tick 不堆積，ack 後恢復', () => {
+  const ctl = new Int32Array(3);
+  const r = liveRig({ ackCtl: ctl, maxUnacked: 3 });
+  r.live.handle({ type: 'cd_audio', action: 'queue', id: 'bgm', data: b64(new Array(1764 * 20).fill(600)) });
+  for (let i = 0; i < 10; i++) r.tick();
+  assert.strictEqual(r.queues().length, 4);   // sent 4 後 unacked>3 開始丟
+  assert.ok(r.live.stats().droppedTicks >= 5);
+  assert.strictEqual(r.queues()[0].once, true); assert.strictEqual(r.queues()[0].ms, 20); assert.ok(r.queues()[0].due !== undefined);
+  Atomics.add(ctl, 2, 4); r.tick(); assert.strictEqual(r.queues().length, 5);   // 頁面恢復 ack 後再送
 });
 console.log('audio_pull.test.js OK', n);

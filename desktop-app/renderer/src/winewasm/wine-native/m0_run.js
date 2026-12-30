@@ -11,8 +11,9 @@ const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
 const { createSliceCut } = require('./slice_cut.js');
-const { allocGuard } = require('./alloc_guard.js');
+const { allocGuard, commitJsRange, freeJsReserved } = require('./alloc_guard.js');
 const { createSpinState, observeSpin } = require('./coop_spin.js');   // busy-spin 偵測＋等待合成
+const { createAuxManager, auxTopOffset } = require('./aux_worker.js');   // aux worker 骨架（pending/喚醒表、wsrv current 分離、存檔 quiesce）
 const { UnixHost } = require('./unix_host.js');
 const { makeSystem32Overlay, makeNlsOverlay, makeFontOverlay } = require('./host_overlay.js');
 const NT_ARGC = require('./nt_syscalls.json');   // 系統呼叫名 → 參數個數（ntsyscalls.h）
@@ -118,10 +119,18 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   if (globalThis.__winePhase) globalThis.__winePhase('emuStart');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
   const INIT = opts.init !== undefined ? opts.init : !!process.env.M1_INIT;
   // 音訊 worker 搬移地基：WINE_AUDIO_WORKER=1 且 SAB 可用時 guest RAM shared，aux worker 可共用；否則舊路徑
-  const audioWorkerShared = process.env.WINE_AUDIO_WORKER === '1' && typeof SharedArrayBuffer !== 'undefined';
-  const memory = new WebAssembly.Memory(audioWorkerShared
-    ? { initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536, shared: true }
-    : { initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
+  let audioWorkerShared = process.env.WINE_AUDIO_WORKER === '1' && typeof SharedArrayBuffer !== 'undefined';
+  let memory;
+  try {
+    memory = new WebAssembly.Memory(audioWorkerShared
+      ? { initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536, shared: true }
+      : { initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
+  } catch (e) {   // SAB 存在但 shared 配置失敗（未 cross-origin isolated／上限）時退回舊路徑，不讓整場死在配置
+    if (!audioWorkerShared) throw e;
+    audioWorkerShared = false;
+    console.log('[wine] shared guest RAM 配置失敗，退回非 shared：' + e.message);
+    memory = new WebAssembly.Memory({ initial: MEM_BYTES / 65536, maximum: MEM_BYTES / 65536 });
+  }
   globalThis.__wineGuestMemory = memory; globalThis.__wineAudioWorkerShared = audioWorkerShared;
   const stdout = [];
   let exitCode = null;
@@ -188,6 +197,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const tsink = opts.trace !== undefined ? opts.trace : traceFromEnv();  // 差分除錯器：TRACE_OUT=路徑 時寫入軌跡（nt+／nt-／srv，見 trace.js）
   let nextAlloc = ALLOC_BASE;   // 配置區（NtAllocateVirtualMemory 用）
   let jsNextAlloc = 0x60000000; // JS 承接區：避開 unix 配置/DLL/heap 區，避免覆寫既有資料（notepad 文字消失嫌疑）
+  globalThis.__jsReserved = []; // 每場重置：上一場的 JS reserve 表若殘留，本場 commit 會誤攔截 unix 已重用的位址並清零活資料
   const trace = [];             // 系統呼叫軌跡（名稱與呼叫者位址），錯誤時附上最後幾筆
   let lastCaller = null;        // 最後一次系統呼叫的呼叫者（客體位址）
   // 系統呼叫處理器：名稱 → (參數取得函式) → 回傳 { status } 或 { halt }
@@ -330,10 +340,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
       if (name === 'NtAllocateVirtualMemory') {
         try {
           const dv = cpu.dv, pBase = arg(1) >>> 0, pSize = arg(3) >>> 0;
-          const g = allocGuard({ base: dv.getUint32(pBase, true), size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc: jsNextAlloc, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []) });
+          const wantBase = dv.getUint32(pBase, true);
+          const g = allocGuard({ base: wantBase, size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc: jsNextAlloc, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []), mappedRanges: wantBase ? ldrModules(cpu) : undefined });
           if (g.action === 'error') return { status: g.status };
-          if (g.action === 'js') { dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); jsNextAlloc = Math.max(jsNextAlloc, g.nextAlloc); if (arg(4) & 0x1000) new Uint8Array(memory.buffer, g.base, Math.min(g.size, MEM_BYTES - g.base)).fill(0); globalThis.__jsReserved.push({ base: g.base, size: g.size }); return { status: 0 }; }
+          if (g.action === 'js') {
+            dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); jsNextAlloc = Math.max(jsNextAlloc, g.nextAlloc);
+            // 只清零新 commit 的頁（zeroRanges）：重複 commit 已 commit 區不清零，否則抹掉 heap/活資料
+            for (const [zb, zs] of g.zeroRanges || []) new Uint8Array(memory.buffer, zb, Math.min(zs, MEM_BYTES - zb)).fill(0);
+            if (g.reserve) globalThis.__jsReserved.push({ base: g.base, size: g.size, committed: g.committed || [] });
+            return { status: 0 };
+          }
         } catch (e) { return { status: 0xC000000D }; }
+      }
+      if (name === 'NtFreeVirtualMemory') {
+        // JS 承接區的 RELEASE/DECOMMIT 在宿主結清，不進 unix（unix 不知道這段 reserve）；
+        // RELEASE 後移除追蹤，unix 日後重用該址的配置不再被誤攔截清零
+        try {
+          const fb = cpu.dv.getUint32(arg(1) >>> 0, true);
+          if (freeJsReserved(globalThis.__jsReserved || [], fb, cpu.dv.getUint32(arg(2) >>> 0, true), arg(3) >>> 0)) return { status: 0 };
+        } catch (e) { /* 落回 unix 路徑 */ }
       }
       let st;
       try { st = unix.u[name](...args) >>> 0; }
@@ -351,8 +376,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               let base2 = dv2.getUint32(pB, true) >>> 0;
               if (!base2) { base2 = Math.ceil(jsNextAlloc / 0x10000) * 0x10000; jsNextAlloc = base2 + size2; }
               if (base2 + size2 > MEM_BYTES) return { status: 0xC0000017 };
-              dv2.setUint32(pB, base2, true); dv2.setUint32(pS, size2, true); if (arg(4) & 0x1000) new Uint8Array(memory.buffer, base2, Math.min(size2, MEM_BYTES - base2)).fill(0);
-              (globalThis.__jsReserved || (globalThis.__jsReserved = [])).push({ base: base2, size: size2 });
+              dv2.setUint32(pB, base2, true); dv2.setUint32(pS, size2, true);
+              // 同 allocGuard 語意：只清零新 commit 頁；指定位址重複 commit 不抹活資料
+              for (const [zb, zs] of commitJsRange(globalThis.__jsReserved || (globalThis.__jsReserved = []), base2 & ~0xfff, size2, !!(arg(4) & 0x1000))) new Uint8Array(memory.buffer, zb, Math.min(zs, MEM_BYTES - zb)).fill(0);
               return { status: 0 };
             } catch (_) { return { status: 0xC000000D }; }
           }
@@ -496,7 +522,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   const nativeScreenMode = process.env.WINE_NATIVE_SCREEN !== undefined ? process.env.WINE_NATIVE_SCREEN
     : opts.nativeScreen !== undefined ? (opts.nativeScreen === true ? 'createwindow' : opts.nativeScreen)
     : (opts.screen ? 'createwindow' : null);
-  let nativeScreenDone = false, coopState = null;
+  let nativeScreenDone = false, coopState = null, auxManager = null;   // auxManager 只在 WINE_AUDIO_WORKER=1 且宿主注入 opts.auxSpawn 時建立
   let lastYield = 0;   // 主迴圈上次讓出（並推進伺服端時間）的時間；放在這裡是因為存檔要帶著它，否則讀檔後時鐘倒退，伺服端時間會停一段
   const maybeNativeScreen = (num, c) => {
     if (nativeScreenDone) return;
@@ -746,12 +772,16 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
   // §2.294 BFS tune 定案：tiered 翻產品預設開（WinQuake §2.293 + Diablo town 交替 A/B busy/interp/median 全向好）；
   // opts.jitEnable / M1_JIT_ENABLE 可覆寫（空字串＝全關 A/B），其餘概念維持預設關逐項 tune。
   const JIT_ENABLE = opts.jitEnable !== undefined ? opts.jitEnable : (process.env.M1_JIT_ENABLE !== undefined ? process.env.M1_JIT_ENABLE : 'tiered,regpromo,lazyflags');   // §2.462 lazyflags 翻預設（Gage 2026-12-21 17:13 決定；暖跑兩場景≈compat、冷 compileMs +10% §2.457；jitEnable 入 tcache key，舊 compat 條目不串味、首次冷重編）
-  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, compileBudgetMs: JIT_COMPILE_BUDGET_MS, compileBudgetWindowMs: JIT_COMPILE_BUDGET_WINDOW_MS, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
+  cpu = new X.X86Cpu(Object.assign({ memory, memBytes: MEM_BYTES, shared: audioWorkerShared, onInt, mirrorSnap: process.env.WINE_MIRROR_SNAP !== '0' }, JIT_ON ? { jit: true, threshold: JIT_THRESHOLD, deferInstr: JIT_DEFER_INSTR, deferThreshold: JIT_DEFER_THR, compileBudgetMs: JIT_COMPILE_BUDGET_MS, compileBudgetWindowMs: JIT_COMPILE_BUDGET_WINDOW_MS, jitEnable: JIT_ENABLE, jitFactory: require('../x86_jit.js').makeFactory() } : {}));
   // 獨立優化層（DESIGN.wine-opt-layer.md）：WINE_OPT 控制各項開關。要在任何翻譯之前掛上。
   cpu.opt = require('../opt_registry.js').createRegistry(process.env.WINE_OPT)
     .register({ id: 'op.search', kind: 'compute', site: 'loop', example: 'patterns/scan_fill' })
     .register({ id: 'op.guard_merge', kind: 'compute', site: 'loop', example: 'patterns/glide_like' })
     .register({ id: 'op.x87_span', kind: 'compute', site: 'loop', example: 'patterns/d3d_like' });
+  if (audioWorkerShared) {   // aux CPU 頂端區預留：[auxCacheBase, cacheBase) 不再是客體可映射區，雙 CPU state/cache 不被客體踩
+    const auxCacheBase = cpu.cacheBase - auxTopOffset(cpu.cacheEntries, X.STATE_BYTES);
+    cpu.prot.fill(0, Math.floor(auxCacheBase / 4096), Math.floor(cpu.cacheBase / 4096));
+  }
   globalThis.__wineCpu = cpu; cpu.hostStats = hostStats;   // 停頓量測（web/worker_entry.js WINE_STALL_LOG）與量測版執行器讀統計用
   // 唯讀碼頁追蹤（wsrv_host.js 的 mmap／mprotect 填寫）；WINE_SMC_RO=0 關閉。
   globalThis.__smcProt = undefined;
@@ -841,20 +871,29 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 可存檔點檢查（DESIGN.wine-savestate.md）：只在要求存檔或量測時呼叫，平時不跑。呼叫者要在最外層切片返回之後才問。回 null＝可存，否則回原因。
     cpu.wineHost = () => unix; cpu.sysName = (n) => sys && sys.byNum.get(n);   // 錄製工具（call_rec.js）用
     cpu.runState = {   // 即時存檔（savestate.js）用：本函式閉包裡的狀態。dropCaches＝只影響快慢的快取，存檔與讀檔兩邊都要清，之後的執行才會一致
-      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield, cut: sliceCut && sliceCut.getState(), coop: coopState && coopState.get() }),
+      get: () => ({ exitCode, nextAlloc, nativeScreenDone, cdromHandles, alphaState, crtAccelDone, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield, cut: sliceCut && sliceCut.getState(), coop: coopState && coopState.get(), aux: auxManager ? auxManager.snapshot() : null }),
       set(s) {
         ({ exitCode, nextAlloc, nativeScreenDone, alphaState, crtAccelScans, crtAccelTick, strcmpDone, strcmpTick, lastYield } = s);
         for (const [a, b] of [[cdromHandles, s.cdromHandles], [crtAccelDone, s.crtAccelDone]]) { a.clear(); for (const v of b) a.add(v); }
         if (sliceCut && s.cut) sliceCut.setState(s.cut);
-        if (coopState && s.coop) coopState.set(s.coop); pendingDispatch = null; cbActive = null;
+        if (coopState && s.coop) coopState.set(s.coop);
+        // 讀檔後 aux 失效：終止舊 aux、緒降回 coop（pending trap 快照保留重播）；沒有 manager 時同樣降級，不讓 state='aux' 的緒擱淺
+        if (auxManager) auxManager.restore(s.aux, coopState ? coopState.get().coopThreads : []);
+        else if (coopState) for (const th of coopState.get().coopThreads) if (th.state === 'aux') { th.state = 'runnable'; th.pendingYield = !!(s.aux && s.aux.pending && s.aux.pending.some((e) => e.tid === th.tid)); }
+        pendingDispatch = null; cbActive = null;
       },
       dropCaches() { propCache.clear(); propMemo = null; peekCacheArgs = null; peekCacheUntil = 0; cursorCache = null; cursorCacheUntil = 0; w32uHandlers.clear(); },
     };
     cpu.stopPoint = null;   // 存檔、錄製工具設成函式 (eip) => 接著跑的 eip；主迴圈每次停在可以停的地方（slice_cut.js）才看一次
     cpu.saveState = require('./savestate.js');   // 平時只是一個參照
-    cpu.saveReady = () => (unix.con ? '主控台視窗還不能存檔' : cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
-      : unix.pending || unix.reqLen ? '伺服端請求只送了一半' : unix.srv.callBusy ? '伺服端請求進行中'
-        : unix.replyQ && unix.replyQ.buf.length ? '回覆未收完' : null);
+    cpu.saveReady = () => {
+      const why = unix.con ? '主控台視窗還不能存檔' : cbActive ? '客體回呼進行中' : globalThis.__wineCoopRunning ? '協作執行緒執行中' : pendingDispatch !== null ? '例外待分派'
+        : unix.pending || unix.reqLen ? '伺服端請求只送了一半' : unix.srv.callBusy ? '伺服端請求進行中'
+          : unix.replyQ && unix.replyQ.buf.length ? '回覆未收完' : null;
+      if (why) return why;
+      // aux 緒停駐（切片邊界 quiesce 或 pending syscall 快照）才可存；未停下先觸發停駐，state_slots 重試等它
+      return auxManager ? auxManager.saveBlocked() : null;
+    };
     if (globalThis.__winePhase) globalThis.__winePhase('unixLoaded');   // 啟動分段量測 hook（sampler 設定；正式版未設定時為 no-op，§2.104）
     // 內建主控台視窗（console_host.js）：程式要啟動 conhost.exe 時由宿主接手，不開第二個行程
     if (opts.console) HANDLERS.NtCreateUserProcess = (a) => { const args = Array.from({ length: 11 }, (_, i) => a(i)); return require('./console_host.js').takeConhost(unix, opts.console, cpu.dv, memory.buffer, args) || { status: unix.u.NtCreateUserProcess(...args) >>> 0 }; };
@@ -1096,9 +1135,25 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         // 距離最早一個協作執行緒該醒來還有幾毫秒（沒有任何待醒者回 Infinity）。主執行緒等伺服端計時器時
         // 不可以一口氣睡過頭：Sleep(100) 中的音樂串流緒要能在主執行緒的 WaitForSingleObject(1000) 內醒來
         // 結束自己，否則遊戲逾時後 TerminateThread，鎖沒放掉（魔法少年換曲失敗、開新遊戲卡死）。
+        if (audioWorkerShared && opts.auxSpawn) {
+          auxManager = createAuxManager({
+            cpu, unix, onInt, haltEip: X.HALT, trapEip: TRAP, ucallEip: UCALL,
+            cacheEntries: cpu.cacheEntries, stateBytes: X.STATE_BYTES, spawn: opts.auxSpawn,
+            log: (m) => console.log(m),
+            onExit: (th, r) => {   // 與 coop CoopExit 同一套收尾：server 結束請求＋合成喚醒等 thread handle 的主緒
+              if (!r.exit) return;
+              const reaped = th.tid !== undefined && unix.reapCoopThread(th.tid, unix.coopExitCode || 0);
+              unix.coopExitCode = 0;
+              for (let i = 0; i < 5; i++) unix.srv.poll();
+              if (!reaped) unix.threadExited(cpu.dv.getUint32(th.teb + 0x24, true));
+            },
+          });
+          globalThis.__wineAuxManager = auxManager;
+        }
         globalThis.__wineCoopNextWake = () => {
+          if (auxManager) { const aw = auxManager.nextWakeMs(); if (aw === 0) return 0; }
           if ((unix.ctx.coopPending || []).length) return 0;
-          let best = Infinity; const now = Date.now();
+          let best = auxManager ? auxManager.nextWakeMs() : Infinity; const now = Date.now();
           for (const t of coopThreads) {
             if (t.state !== 'new' && t.state !== 'runnable') continue;
             let at = t.sleepUntil || 0;
@@ -1110,6 +1165,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
         globalThis.__wineCoopHook = (force, mainInstr, inner) => {
           if (mainInstr) coopMainInstr += mainInstr;
           if (coopRunning) return false;   // §2.199 回報是否有跑 slice，供 pipe wait 決定睡不睡 timer
+          // aux syscall 非阻塞服務：主緒阻塞等待（force）與切片間隙都先 poll，不受 coop 節流；
+          // pending 停駐時 poll 立刻返回，主緒不陪 aux 等事件
+          if (auxManager && auxManager.poll()) return true;
           // §2.236 40ms 節流（僅非 force 的主迴圈呼叫；wsrv 等待 force 繞過）須在選緒前檢查：
           // 舊版在 th.lastReplay=now 之後才節流 return，被節流的呼叫刷新 lastReplay 卻沒跑 slice，
           // pendingYield 執行緒隨後被 500ms 重播節流跳過（音訊緒可被無故延後）。coopLast 只在真的跑 slice 時更新。
@@ -1125,6 +1183,8 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           }
           const pend = unix.ctx.coopPending || [];
           while (pend.length) { const q = pend.shift(); coopThreads.push({ ...q, state: 'new', slices: 0, born: coopMainInstr }); if (process.env.WINE_COOP_DEBUG) console.log('COOP thread queued id=' + hx(q.id) + ' start=' + q.start + ' arg=' + hx(q.arg)); }
+          // 切片邊界交接重試（init 當下 srvThread/waitQ 未齊或 spawn 晚到）；spawn 失敗的緒 manager 內記住不再重試
+          if (auxManager) for (const cand of coopThreads) if (cand.state === 'runnable' && !cand.pendingYield && !(cand.sleepUntil && Date.now() < cand.sleepUntil) && auxManager.maybeHandoff(cand, memory, MEM_BYTES)) return true;
           // §2.169：round-robin 選執行緒。舊版永遠選第一個 runnable，第一個執行緒
           // 阻塞重播時會壟斷排程、餓死後建的執行緒（winmm driver／Storm audio）。
           // §2.164 的 pendingYield 節流保留：waitQ 無 wake 時 500ms 內不重播 select，
@@ -1186,6 +1246,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
               th.eip = pLdr; th.state = 'runnable'; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
             }
             if (!th.waitQ && unix.coopWaitQs && unix.coopWaitQs.length) th.waitQ = unix.coopWaitQs.shift();
+            // 緒切換切點：init 完成（th.S/eip/teb/tid/srvThread/waitQ 齊）交 aux worker 跑 x86 CPU，
+            // syscall 經 mailbox 代理回主 worker；交接失敗（無 spawn／條件不齊）照舊 coop 切片
+            if (auxManager && th.state === 'runnable' && auxManager.maybeHandoff(th, memory, MEM_BYTES)) return true;
             // §2.164：yield 後若 server 已寫 wake_up_reply（cookie+signaled+pad=16B）到 wait pipe，
             // 事件已被 wake 消耗（auto-reset），replay 重送 select 永遠 pending；改合成 syscall 返回：
             // eax=signaled、eip=TRAP+2（ret 回存根），與 onInt 正常返回路徑相同。

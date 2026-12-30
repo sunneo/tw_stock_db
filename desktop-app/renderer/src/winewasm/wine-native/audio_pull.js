@@ -1,5 +1,6 @@
 'use strict';
-/* audio_pull.js — host 音效 pull 模組（最小可落地版，未接 live 路徑）。
+/* audio_pull.js — host 音效 pull 模組（已接 live：worker_entry.js 在
+ * pcm_streams 之後、頁面 cdAudio 之前以 createAudioPullLive 串接）。
  *
  * 現況是 push 模型：guest 音樂緒產出 PCM 就經 pcm_streams 往頁面送，
  * 頁面 audio_host 排程播放。push 的問題：產出節奏跟著 coop slice 走，
@@ -15,9 +16,19 @@
  *    點，平時不回寫 guest（guest 播放位置由 stats().consumedFrames
  *    推導，查詢才取，不逐 tick 同步）。
  *
+ * live 串接（createAudioPullLive）：吃 pcm_streams／CD audio 出口的
+ * cd_audio open/queue/close/pause/resume/stop 訊息，混成單一
+ * 'wine-pull' 串流定頻送頁面 cdAudio；不再經 page_flow 的 PCM hold
+ * （雙緩衝），頁面只剩一條串流。fx 鏈與 saveSink 原樣透傳給混音器；
+ * 與 guest 的同步只在 saveState/loadState（存檔 pipe）發生；
+ * terminate 停定頻、送 close(drain) 並 terminate 底層 worker（若有）。
+ *
  * 介面：
  *   const pull = createAudioPull({ rate, channels, tickMs, onData, post,
  *     fx: [fn...], saveSink, scheduler, worker });
+ *   const live = createAudioPullLive({ post, tickMs, fx, saveSink, worker });
+ *   live.handle(cdAudioMsg, { replace })  // pcm_streams 後、cdAudio 前
+ *   live.terminate(); live.saveState(); live.loadState(d); live.stats();
  *   pull.push(id, s16leBytes, { once, gain })  // guest/host 餵 PCM
  *   pull.pull(frames) -> Uint8Array             // callback 從混音器取量
  *   pull.start(); pull.stop(); pull.terminate();
@@ -57,7 +68,7 @@ function createAudioPull(o) {
 
   const streamOf = (id, opts) => {
     let s = streams.get(id);
-    if (!s) { s = { chunks: [], bytes: 0, once: !!(opts && opts.once), gain: opts && opts.gain !== undefined ? opts.gain : 1, consumedFrames: 0, ended: false }; streams.set(id, s); }
+    if (!s) { s = { chunks: [], bytes: 0, once: !!(opts && opts.once), gain: opts && opts.gain !== undefined ? opts.gain : 1, consumedFrames: 0, ended: false, paused: false }; streams.set(id, s); }
     return s;
   };
 
@@ -65,12 +76,18 @@ function createAudioPull(o) {
     if (terminated) { stats.droppedAfterTerminate += bytes ? bytes.byteLength : 0; return false; }
     if (!bytes || !bytes.byteLength) return true;
     const s = streamOf(id, opts);
+    s.ended = false;   // 同 id 尾音還在播就重開：新資料接在尾音後，不被 end 截斷
+    if (opts && opts.gain !== undefined) s.gain = opts.gain;
     const usable = bytes.byteLength - (bytes.byteLength % frameBytes);
     if (usable <= 0) return true;
     s.chunks.push(bytes.slice(0, usable)); s.bytes += usable; stats.pushedBytes += usable;
     return true;
   }
   function end(id) { const s = streams.get(id); if (s) s.ended = true; }
+  /* 暫停的串流不取量（CD pause：位置停住、其他串流照混）；clear 立刻丟棄
+   * 佇列（CD stop／close 不 drain／讀檔切掉正在響的聲音）。 */
+  function pause(id, on) { const s = streams.get(id); if (s) s.paused = !!on; }
+  function clear(id) { streams.delete(id); }
 
   /* callback 從混音器取量：取 frames 個 frame 混音（加總＋gain＋fx＋削波），
    * 不足的串流補 0；全部串流都不足的部分計 underrun。once 串流取乾且
@@ -80,6 +97,7 @@ function createAudioPull(o) {
     const mix = new Float32Array(frames * channels);
     let anyData = false;
     for (const [id, s] of streams) {
+      if (s.paused) continue;
       let need = frames * frameBytes, off = 0;
       while (need > 0 && s.chunks.length) {
         const head = s.chunks[0], take = Math.min(need, head.byteLength);
@@ -121,7 +139,7 @@ function createAudioPull(o) {
   }
 
   return {
-    push, end, pull,
+    push, end, pause, clear, pull,
     framesPerTick, rate, channels, tickMs,
     start() {
       if (terminated || timer !== null) return false;
@@ -145,7 +163,7 @@ function createAudioPull(o) {
       return {
         rate, channels, tickMs, ticks: stats.ticks,
         streams: [...streams].map(([id, s]) => [id, {
-          once: s.once, gain: s.gain, consumedFrames: s.consumedFrames, ended: s.ended,
+          once: s.once, gain: s.gain, consumedFrames: s.consumedFrames, ended: s.ended, paused: s.paused,
           data: toBase64(concatChunks(s.chunks)),
         }]),
       };
@@ -156,12 +174,12 @@ function createAudioPull(o) {
       stats.ticks = d.ticks || 0;
       for (const [id, s] of d.streams || []) {
         const bytes = fromBase64(s.data || '');
-        streams.set(id, { chunks: bytes.byteLength ? [bytes] : [], bytes: bytes.byteLength, once: !!s.once, gain: s.gain === undefined ? 1 : s.gain, consumedFrames: s.consumedFrames || 0, ended: !!s.ended });
+        streams.set(id, { chunks: bytes.byteLength ? [bytes] : [], bytes: bytes.byteLength, once: !!s.once, gain: s.gain === undefined ? 1 : s.gain, consumedFrames: s.consumedFrames || 0, ended: !!s.ended, paused: !!s.paused });
       }
     },
     stats() {
       const per = {};
-      for (const [id, s] of streams) per[id] = { queuedFrames: s.bytes / frameBytes, consumedFrames: s.consumedFrames, once: s.once, ended: s.ended };
+      for (const [id, s] of streams) per[id] = { queuedFrames: s.bytes / frameBytes, consumedFrames: s.consumedFrames, once: s.once, ended: s.ended, paused: s.paused };
       return Object.assign({ streams: per, openStreams: streams.size, terminated, running: timer !== null }, stats);
     },
   };
@@ -183,6 +201,9 @@ function installAudioPullWorker(scope, opts) {
     if (m.type !== 'audio_pull') return;
     if (m.action === 'push') pull.push(m.id, fromBase64(m.data || ''), { once: m.once, gain: m.gain });
     else if (m.action === 'end') pull.end(m.id);
+    else if (m.action === 'pause') pull.pause(m.id, true);
+    else if (m.action === 'resume') pull.pause(m.id, false);
+    else if (m.action === 'clear') pull.clear(m.id);
     else if (m.action === 'start') pull.start();
     else if (m.action === 'stop') pull.stop();
     else if (m.action === 'save') scope.postMessage({ type: 'audio_pull', action: 'state', state: pull.saveState() });
@@ -192,4 +213,81 @@ function installAudioPullWorker(scope, opts) {
   return pull;
 }
 
-module.exports = { createAudioPull, installAudioPullWorker };
+/* live 串接層：pcm_streams／CD audio 的 cd_audio 訊息 → 混音器 → 單一
+ * 'wine-pull' cd_audio 串流給頁面。定頻 fill-buffer（預設 20ms，對齊
+ * wine worker 的事件迴圈讓出節奏）；連續 idleTicks 個 tick 都取不到
+ * 資料（全靜音／全暫停）就停定頻，下一次 queue/resume 再啟動，閒置
+ * 不空送靜音訊息。page_flow 不再 hold 這條路（單緩衝）；頁面停住的
+ * 背壓改由 ack 計數：expectAck 時輸出帶 due/ms（once 讓頁面只做
+ * 過時裁切、不逐則查 stream_queued），未 ack 超過 maxUnacked 就丟
+ * 該 tick（混音器照常取量、時間軸照走），恢復後不播一整段落後聲音。 */
+function createAudioPullLive(o) {
+  o = o || {};
+  const post = o.post;
+  if (typeof post !== 'function') throw new Error('createAudioPullLive 需要 post');
+  const idleLimit = o.idleTicks === undefined ? 50 : o.idleTicks;
+  const ackCtl = o.ackCtl || null, expectAck = !!o.expectAck || !!ackCtl;
+  const maxUnacked = o.maxUnacked || 100, nowMs = o.now || (() => Date.now());
+  let opened = false, terminated = false, idleTicks = 0;
+  let sent = 0, droppedTicks = 0, ackedMsg = 0;
+  const ackBase = ackCtl ? Atomics.load(ackCtl, 2) : 0;
+  const unacked = () => sent - ((ackCtl ? Atomics.load(ackCtl, 2) - ackBase : 0) + ackedMsg);
+  const scheduler = o.scheduler || {
+    setInterval: (f, ms) => { const h = setInterval(f, ms); if (h && h.unref) h.unref(); return h; },   // Node 取樣器不被計時器拖住不結束
+    clearInterval: (h) => clearInterval(h), now: () => Date.now(),
+  };
+  const pull = createAudioPull({
+    rate: o.rate, channels: o.channels, tickMs: o.tickMs || 20,
+    fx: o.fx, saveSink: o.saveSink, scheduler, worker: o.worker,
+    onData(bytes, meta) {
+      if (terminated) return;
+      if (meta.underrunFrames >= meta.frames) { if (++idleTicks >= idleLimit) pull.stop(); }
+      else idleTicks = 0;
+      if (expectAck && unacked() > maxUnacked) { droppedTicks++; return; }   // 頁面停住：丟 tick 不堆積（取代 page_flow hold）
+      ensureOpen(); sent++;
+      const m = { type: 'cd_audio', action: 'queue', id: 'wine-pull', data: toBase64(bytes) };
+      if (expectAck) { m.due = nowMs(); m.ms = pull.tickMs; m.once = true; }
+      post(m);
+    },
+  });
+  function ensureOpen() {
+    if (!opened) { opened = true; post({ type: 'cd_audio', action: 'open', id: 'wine-pull', rate: pull.rate, channels: pull.channels }); }
+  }
+  function start() { if (terminated) return false; idleTicks = 0; ensureOpen(); return pull.start(); }
+  return {
+    pull, start,   // pull＝混音器本體（callback 取量 pull.pull(frames)）
+    /* 回 true＝已收下（cd_audio）；false＝不是音訊訊息，呼叫端原樣 post。
+     * opts.replace：新播放取代同 id 舊佇列（CD play 從頭播）；pcm 串流
+     * 重開不 replace，尾音與新資料在混音器裡接續。 */
+    handle(m, opts) {
+      if (!m || m.type !== 'cd_audio' || terminated) return false;
+      const id = m.id || 'wine-cdaudio';
+      switch (m.action) {
+        case 'open': if (opts && opts.replace) pull.clear(id); pull.pause(id, false); start(); break;
+        case 'queue': if (m.data) pull.push(id, fromBase64(m.data), { once: !!m.once }); start(); break;
+        case 'close': if (m.drain) pull.end(id); else pull.clear(id); break;   // drain：尾音在混音器播完才消失，不截斷
+        case 'pause': pull.pause(id, true); break;
+        case 'resume': pull.pause(id, false); start(); break;
+        case 'stop': pull.clear(id); pull.pause(id, true); break;   // 同頁面 cdAudio stop：clear＋pause
+        case 'clear': pull.clear(id); break;
+        default: return false;
+      }
+      return true;
+    },
+    /* pipe 回存才同步：存檔時才把佇列／位置交給 savestate，平時不回寫 guest。 */
+    saveState: () => pull.saveState(),
+    loadState(d) { pull.loadState(d); if (pull.stats().openStreams) start(); },
+    ack(n) { ackedMsg += n | 0; },   // 無 SharedArrayBuffer 時 flow_ack 訊息進來
+    stats: () => Object.assign({ opened, terminated, sent, droppedTicks, unacked: expectAck ? unacked() : 0 }, pull.stats()),
+    /* 關閉：停定頻、close(drain) 讓頁面播完已排隊尾音、terminate 底層
+     * worker。冪等；之後 handle 回 false（呼叫端可原樣 post 或丟棄）。 */
+    terminate() {
+      if (terminated) return;
+      terminated = true;
+      pull.terminate();   // 停 timer＋worker.terminate＋清佇列（post 未給混音器，不重複 close）
+      if (opened) { opened = false; post({ type: 'cd_audio', action: 'close', id: 'wine-pull', drain: true }); }
+    },
+  };
+}
+
+module.exports = { createAudioPull, createAudioPullLive, installAudioPullWorker };
