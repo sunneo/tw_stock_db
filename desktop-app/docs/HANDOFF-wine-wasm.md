@@ -2,6 +2,26 @@
 
 更新：2026-12-27，v856。舊的入口索引（2026-12-22，r770）在 git 歷史裡。
 
+## 0. 2026-12-31 狀態（v919，與下文衝突時以本節為準）
+
+**已發布**
+- v918：聲音改成延遲緩衝（下游只保持一小段，沒拿到不補靜音、不拉長；停止／換位置／靜音立刻切掉前一首；`winecfg latency`）、`winecfg prefix`（C 槽放哪個 fap）、aux 音訊緒依下游存量調節。
+- v919：修 Diablo II 啟動即當與 GLQuake 卡住。原因是 `9b745a0f0` 把 MEM_RESERVE-only 配置由 JavaScript 自己發位址。**發布前要用 Diablo II 跑啟動測試**（回歸腳本裡沒有 D2，v917／v918 因此漏掉）。
+
+**量測（Diablo II `-w`，城內站定最後 50 秒，單次）**
+| 版本 | 聲音 | 每秒張數 | 行程記憶體峰值 MB |
+|---|---|---|---|
+| v919 | 開 | 10.8 | 2133 |
+| v919 | 關（`-ns`） | 14.9 | 1989 |
+| v854 | 開 | 8.2 | 2600 |
+
+**目標**（使用者）：開聲音追到關聲音的水準；翻譯與聲音都要有記憶體上限；解法要通用，不做單一遊戲特例。週用量上限 60%。
+
+**未解**
+- aux（`WINE_AUDIO_WORKER=1`）開了衝到 5GB：調節機制做了，沒實機驗證。主資料夾未推送的 `9441bc22b` 把 aux 改成預設開，**不要發布**。
+- Glide（`-3dfx`）、Direct3D（`-d3d`）效能；天地劫聲音 A/B；Half-Life Uplink 還沒量到遊戲中；翻譯快取淘汰是加入順序（這些遊戲沒塞滿，LRU 暫時沒收益）。
+- 基準版就失敗的單元測試：`terminal_fs`、`safety_test`（cache-flush）、`dsound_shim`（36 holes）、`runtime_gl`。
+
 ## 0. 最新狀態（v860，與下文衝突時以本節為準）
 
 **v860 已發布**（來源 e6ea5dfa0+3bb11fdbf、建置 106fef8af、patch 5c6bf397e，manifest.v2 860、123 檔+15 parts md5 bad 0，notes：Wine載入快取標籤顯示剩餘數量（掃描期也有數量）；D3D/2D加速：guest ring多批一次敲門、多段合併送GPU、2D色鍵快路徑；FT首次聲音重複修復、影子已修好；遊戲退出不再卡terminal、Ctrl+C不回收整個介面；終端機版號跟app版號v860）：(1) 標籤 root cause：v858 改剩 X/Y 後 fallback 只有 preRemain>0，preload 掃描期 selected/remaining 皆 0 只剩「載入快取中」；加即時掃描計數 preScanned/preCandidate 與永不空白 fallback 鏈（剩 rem/sel→剩 rem→候選→已掃→已載→掃描中）。(2) D3D/2D 加速：guest ring（ddraw rev26，旗標 0x00f011c0 SRAG）累積 batch/blit/clear 參數快照+頂點/索引/矩陣 arena 複製，同步點（present/Lock/GetDC/EndScene/CPU 繪圖/滿 1024）一次 int 0xfa；貼圖座標超限預檢走即時路徑。宿主多段 segment 合併 submit（合成 500 批/幀 bufferData 1000→2、submit 500→1）、貼圖上傳還原綁定保狀態快取、collect 緩衝重用；2D blit/clear 入列、8bpp 色鍵 DWORD 快路徑。atlas 未做（UV wrap 語意風險，部分列上傳已存在）。(3) FT 影子實機已修好（單團）；首次聲音重複：guessed cursorMode emit_lead 先送 400ms，改 paint-ahead 後同一段重送，修剪 emitAbs 之前部分（dsound rev7，假時鐘 15 項 PASS 含新情境無重播）。錄影分析 43.4s RMS 連續、peak≤0.51、無 exact repeat（重複段短/混音）。(4) 退出：gui_over 視窗全關但 worker 未送 end 時 6 秒強制結束釋放 terminal；renderer 回收門檻 900→2400MB+延後 30 秒，正常退出/Ctrl+C 只回收 worker。(5) 終端機版號原寫死 v513（當年修 terminal bug 版號），改 build 注入 PATCH_VERSION（FA_PATCH_VERSION），顯示 v860。測試：busy_status/tcache 22/raster_webgl/restart_flow 25/dsound 15/ring_test（500 批 1 敲門）綠；terminal_progress.test 既有失敗（缺方法清單，非本次）。未實機驗：D2 d3d/2D fps 秒/幀、標籤數量、FT 首次聲音、退出/Ctrl+C、終端機 v860。Diablo 1：專案內無 shareware 資產；合法取得=GOG/Blizzard 官方購買 Diablo+Hellfire 或原版光碟，把 DIABDAT.MPQ 與 Diablo.exe 放同一資料夾後在 terminal 進該資料夾執行 Diablo.exe（勿盜版下載）。
