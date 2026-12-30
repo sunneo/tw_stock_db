@@ -163448,6 +163448,184 @@ ${sourceTool.handlerScript}
             this._writeBytesToTerminalFs(fsStore, f.path === app + '.exe' ? exeAbs : (dirAbs === '/' ? '' : dirAbs) + '/' + f.path, bytes);
         }
     }
+    // wine desktop：虛擬桌面。我的電腦（C:／D:）、檔案總管（家目錄 /work 與 /mnt 資料夾）、已安裝程式圖示；
+    // 雙擊光碟上的 SETUP.EXE 看得到安裝進度（InstallShield 引擎，進度條在桌面裡），雙擊一般 exe 直接執行，
+    // 雙擊 .iso 掛到 D:。安裝／執行都走既有路徑（_terminalWineSetup／_terminalWineInstalled／_terminalWine），
+    // 只是把「打指令」換成「點圖示」，體驗跟當年在 Windows 上一致。
+    async _terminalWineDesktop(session, args, guiTimeoutSec) {
+        const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
+        if (typeof document === 'undefined' || !document.body) { say('wine desktop 需要視窗環境'); this._terminalSetExit(session, 1); return 1; }
+        const old = document.querySelector('.fa-wine-desktop'); if (old) old.remove();
+        const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; };
+        const box = el('div', 'position:fixed;inset:3% 3%;box-sizing:border-box;background:#008080;color:#fff;border:1px solid rgba(0,0,0,.35);border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,.45);font:14px system-ui,"Microsoft JhengHei",sans-serif;display:flex;flex-direction:column;overflow:hidden;');
+        box.className = 'fa-wine-desktop'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Wine 虛擬桌面');
+        const bar = el('div', 'display:flex;align-items:center;padding:8px 8px 8px 14px;background:#000080;font-weight:600;flex:none;');
+        const x = el('button', 'margin-left:auto;border:0;background:transparent;color:#fff;font-size:18px;line-height:1;padding:4px 10px;cursor:pointer;', '×');
+        x.type = 'button'; x.title = '關閉虛擬桌面'; x.onclick = () => box.remove();
+        bar.append(el('span', '', 'Wine 虛擬桌面'), x); box.append(bar);
+        const main = el('div', 'display:flex;flex:1;min-height:0;');
+        const icons = el('div', 'width:112px;flex:none;padding:14px 6px;display:flex;flex-direction:column;gap:14px;overflow-y:auto;');
+        const pane = el('div', 'flex:1;min-width:0;margin:14px 14px 14px 0;background:#fff;color:#1f2328;border-radius:6px;display:none;flex-direction:column;overflow:hidden;');
+        const addr = el('div', 'display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(0,0,0,.12);flex:none;');
+        const upBtn = el('button', 'border:1px solid rgba(0,0,0,.25);background:#f0f0f0;border-radius:4px;padding:3px 10px;cursor:pointer;', '↑ 上一層');
+        const addrText = el('span', 'font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
+        addr.append(upBtn, addrText);
+        const list = el('div', 'flex:1;overflow-y:auto;padding:6px;');
+        pane.append(addr, list);
+        const status = el('div', 'flex:none;padding:6px 14px;background:#c0c0c0;color:#1f2328;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
+        main.append(icons, pane); box.append(main, status);
+        document.body.append(box);
+        if (typeof FaWin !== 'undefined' && FaWin.nextTermZ) box.style.zIndex = FaWin.nextTermZ(box) || 2147482950; else box.style.zIndex = 2147482950;
+        const pf = this._winePrefixFap(session);
+        const env = (k) => String((session.userExportedEnv && session.userExportedEnv.get(k)) || '').trim();
+        const setStatus = (s) => { status.textContent = s; };
+        setStatus('C: 在 ' + (pf ? pf.describe : '保存區（OPFS/IndexedDB）') + '　D: ' + (env('WINE_CDROM_ISO') || env('WINE_CDROM') || '（尚未掛載，雙擊 .iso 掛載）'));
+        let cur = { kind: 'root', dir: '' }, dCache = null;
+        const iconFor = (e) => e.dir ? '📁' : /\.exe$/i.test(e.name) ? '🪟' : /\.iso$/i.test(e.name) ? '💿' : /\.dll$/i.test(e.name) ? '🧩' : '📄';
+        const fmtSize = (n) => n === undefined ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
+        const entriesOf = async (loc) => {
+            if (loc.kind === 'root') return [
+                { name: 'C:（本機磁碟）', dir: true, go: { kind: 'c', dir: '' } },
+                { name: 'D:（光碟機）', dir: true, go: { kind: 'd', dir: '' } },
+                { name: '家目錄', dir: true, go: { kind: 'home', dir: '' } },
+            ];
+            if (loc.kind === 'c') {
+                const priv = await this._privOpen(); if (!priv || (!pf && priv.kind === 'memory')) throw new Error('C 槽目前只用記憶體，沒有保存的內容');
+                return this._wineCPart(session, priv, async (fs) => {
+                    const base = '/drive_c' + (loc.dir ? '/' + loc.dir : '');
+                    return fs.readdirSync(base).filter((n) => n !== '.' && n !== '..').map((n) => {
+                        let st = null; try { st = fs.statSync(base + '/' + n); } catch (_) { /* 讀不到就當檔案 */ }
+                        const isDir = !!(st && (st.mode & 0o170000) === 0o040000);
+                        return { name: n, dir: isDir, size: isDir ? undefined : (st && st.size), go: isDir ? { kind: 'c', dir: loc.dir ? loc.dir + '/' + n : n } : null, rel: loc.dir ? loc.dir + '/' + n : n };
+                    });
+                });
+            }
+            if (loc.kind === 'd') {
+                const iso = env('WINE_CDROM_ISO'), dir = env('WINE_CDROM');
+                if (!iso && !dir) throw new Error('D: 尚未掛載光碟。先到家目錄雙擊 .iso，或在終端機 wine mount <光碟.iso>');
+                if (!dCache || dCache.src !== (iso || dir)) {
+                    const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+                    const abs = this._terminalResolvePath(session.cwd, iso || dir);
+                    if (abs.startsWith('/mnt/')) await this._hydrateReferencedFapMounts(session, fsStore, abs);
+                    dCache = { src: iso || dir, abs, files: iso ? await this._wineIsoListTree(session, fsStore, abs) : await this._wineListTree(session, fsStore, abs) };
+                }
+                const pre = loc.dir ? loc.dir + '/' : '', seen = new Map();
+                for (const f of dCache.files) {
+                    if (!f.rel.startsWith(pre)) continue;
+                    const rest = f.rel.slice(pre.length), seg = rest.split('/')[0];
+                    if (rest.includes('/')) { if (!seen.has(seg)) seen.set(seg, { name: seg, dir: true, go: { kind: 'd', dir: pre + seg } }); }
+                    else seen.set(seg, { name: seg, dir: false, size: f.size, rel: f.rel });
+                }
+                return [...seen.values()];
+            }
+            // home：家目錄（/work）＋ /mnt/<資料夾>
+            const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+            if (!loc.dir) {
+                const out = [{ name: '家目錄（/work）', dir: true, go: { kind: 'home', dir: '/work' } }];
+                for (const label of (session.fapLabels || [])) out.push({ name: label, dir: true, go: { kind: 'home', dir: '/mnt/' + label } });
+                return out;
+            }
+            if (loc.dir.startsWith('/mnt/')) { try { await this._hydrateReferencedFapMounts(session, fsStore, loc.dir); } catch (_) { /* 掛不上就由下面報錯 */ } }
+            return fsStore.readdirSync(loc.dir).filter((n) => n !== '.' && n !== '..').map((n) => {
+                const a = loc.dir + '/' + n, isDir = this._terminalIsDir(fsStore, a);
+                let size; if (!isDir) { try { size = fsStore.statSync(a).size; } catch (_) { /* 略 */ } }
+                return { name: n, dir: isDir, size, go: isDir ? { kind: 'home', dir: a } : null, abs: a };
+            });
+        };
+        const addrOf = (loc) => loc.kind === 'root' ? '我的電腦' : loc.kind === 'c' ? 'C:\\' + loc.dir.replace(/\//g, '\\') : loc.kind === 'd' ? 'D:\\' + loc.dir.replace(/\//g, '\\') : loc.dir || '家目錄';
+        const show = async (loc) => {
+            cur = loc; pane.style.display = 'flex'; addrText.textContent = addrOf(loc);
+            list.textContent = '讀取中…';
+            try {
+                const es = (await entriesOf(loc)).sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+                list.textContent = '';
+                if (!es.length) list.append(el('div', 'padding:12px;color:#57606a;', '（空的）'));
+                for (const e of es) {
+                    const row = el('div', 'display:flex;gap:10px;align-items:center;padding:6px 8px;border-radius:4px;cursor:pointer;user-select:none;');
+                    row.append(el('span', 'font-size:18px;', iconFor(e)), el('span', 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', e.name), el('span', 'color:#57606a;font-size:12px;', fmtSize(e.size)));
+                    row.onmouseenter = () => { row.style.background = '#e8f0fe'; }; row.onmouseleave = () => { row.style.background = ''; };
+                    row.ondblclick = () => { openEntry(loc, e).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
+                    list.append(row);
+                }
+            } catch (err) { list.textContent = ''; list.append(el('div', 'padding:12px;color:#b42318;', String((err && err.message) || err))); }
+        };
+        upBtn.onclick = () => {
+            if (cur.kind === 'root') return;
+            if (!cur.dir || cur.dir === '/work' || /^\/mnt\/[^/]+$/.test(cur.dir)) return show(cur.kind === 'home' && cur.dir ? { kind: 'home', dir: '' } : { kind: 'root', dir: '' });
+            const dir = cur.dir.slice(0, cur.dir.lastIndexOf('/'));
+            show({ kind: cur.kind, dir: cur.kind === 'home' && !dir ? '' : dir });
+        };
+        const progressBox = (title) => {
+            const wrap = el('div', 'position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);width:min(440px,90%);background:#fff;color:#1f2328;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.4);padding:16px;');
+            const head = el('div', 'font-weight:600;margin-bottom:8px;', title);
+            const track = el('div', 'height:16px;background:#e5e7eb;border-radius:4px;overflow:hidden;');
+            const fill = el('div', 'height:100%;width:0%;background:#2563eb;transition:width .2s;');
+            track.append(fill);
+            const log = el('div', 'margin-top:10px;font-size:12px;color:#57606a;max-height:120px;overflow-y:auto;white-space:pre-wrap;');
+            const ok = el('button', 'margin-top:12px;border:1px solid rgba(0,0,0,.25);background:#f0f0f0;border-radius:4px;padding:5px 18px;cursor:pointer;display:none;', '完成');
+            ok.onclick = () => wrap.remove();
+            wrap.append(head, track, log, ok); box.append(wrap);
+            return {
+                say: (s) => { log.textContent += s + '\n'; log.scrollTop = log.scrollHeight; const m = /(\d+)%/.exec(s); if (m) fill.style.width = m[1] + '%'; },
+                done: (s) => { fill.style.width = '100%'; if (s) log.textContent += s + '\n'; ok.style.display = ''; },
+            };
+        };
+        const refreshIcons = async () => {
+            icons.textContent = '';
+            const mkIcon = (glyph, label, fn) => {
+                const b = el('button', 'border:0;background:transparent;color:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;font:12px system-ui,"Microsoft JhengHei",sans-serif;padding:6px 2px;border-radius:6px;');
+                b.append(el('span', 'font-size:30px;line-height:1;', glyph), el('span', 'text-shadow:0 1px 2px rgba(0,0,0,.6);word-break:break-all;', label));
+                b.ondblclick = () => { fn().catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
+                icons.append(b);
+            };
+            mkIcon('🖥️', '我的電腦', async () => show({ kind: 'root', dir: '' }));
+            mkIcon('🗂️', '檔案總管', async () => show({ kind: 'home', dir: '' }));
+            mkIcon('💿', '光碟 D:', async () => show({ kind: 'd', dir: '' }));
+            try {
+                const priv = await this._privOpen();
+                if (priv && (pf || priv.kind !== 'memory')) {
+                    const found = await this._wineCPart(session, priv, async (fs) => {
+                        const out = [], walk = (dir, depth) => { let names = []; try { names = fs.readdirSync(dir); } catch (_) { return; } for (const n of names) { if (n === '.' || n === '..') continue; const p = dir + '/' + n; let st = null; try { st = fs.statSync(p); } catch (_) { continue; } if ((st.mode & 0o170000) === 0o040000) { if (depth < 3) walk(p, depth + 1); } else if (n === 'install-record.json') { try { out.push(JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, p)))); } catch (_) { /* 略 */ } } } };
+                        walk('/drive_c/Program Files', 0); return out;
+                    });
+                    for (const r of found) mkIcon('🎮', r.app, async () => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec); });
+                }
+            } catch (_) { /* 還沒有已安裝程式 */ }
+        };
+        const openEntry = async (loc, e) => {
+            if (e.go) return show(e.go);
+            if (/\.iso$/i.test(e.name) && e.abs) {
+                setStatus('掛載 ' + e.name + ' 到 D:…');
+                await this._terminalWineMount(session, [e.abs, '--no-autorun'], guiTimeoutSec);
+                dCache = null; setStatus('D: 已掛載 ' + e.abs + '（雙擊 SETUP.EXE 安裝）');
+                return show({ kind: 'd', dir: '' });
+            }
+            if (!/\.exe$/i.test(e.name)) { setStatus(e.name + '：雙擊 .exe 執行、.iso 掛載光碟'); return; }
+            if (loc.kind === 'd') {
+                // 光碟上的安裝程式：看得到進度的安裝；一般程式直接執行（D: 照舊掛著）
+                const files = (dCache && dCache.files) || [], byLower = new Map(files.map((f) => [f.rel.toLowerCase(), f]));
+                const dir = e.rel.includes('/') ? e.rel.slice(0, e.rel.lastIndexOf('/') + 1) : '';
+                const isSetup = /^(setup|install|_setup|_inst32i)/i.test(e.name) && byLower.has((dir + 'data.tag').toLowerCase()) && byLower.has((dir + 'setup.ins').toLowerCase());
+                if (isSetup) {
+                    const ui = progressBox('安裝程式 — ' + e.name);
+                    const code = await this._terminalWineSetup(session, [dCache.abs], ui);
+                    ui.done(code === 0 ? '安裝完成，桌面已出現程式圖示。' : '安裝未完成（看上面訊息）。');
+                    await refreshIcons(); return;
+                }
+                setStatus('執行 D:\\' + e.rel.replace(/\//g, '\\') + '…');
+                return this._terminalWineMount(session, [dCache.abs], guiTimeoutSec);
+            }
+            if (loc.kind === 'c') {
+                const m = /^Program Files\/([^/]+)\/([^/]+)\/(.+)$/.exec(e.rel || '');
+                if (m) { setStatus('啟動 ' + m[2] + '…'); return this._terminalWineInstalled(session, [m[2], m[3]], guiTimeoutSec); }
+                setStatus('C:\\' + (e.rel || '').replace(/\//g, '\\') + '：請從桌面圖示或 Program Files 裡的程式啟動'); return;
+            }
+            if (e.abs) { setStatus('執行 ' + e.abs + '…'); return this._terminalWine(session, this._shQuote(e.abs), guiTimeoutSec); }
+        };
+        await refreshIcons();
+        say('已開啟 Wine 虛擬桌面（雙擊圖示：我的電腦／檔案總管／光碟 D:；雙擊 .iso 掛載、SETUP.EXE 安裝）');
+        this._terminalSetExit(session, 0); return 0;
+    }
     // winecfg：我們自己的設定視窗（不是 Wine 原本那個程式，那個的設定大多對這裡沒有作用）。帶參數時直接改，不開視窗
     _terminalWineCfg(session, args) {
         const DEFS = {
@@ -163540,9 +163718,9 @@ ${sourceTool.handlerScript}
     // 安裝由引擎依 SETUP.INS＋DATA.TAG＋DATA1.CAB 標頭執行）：檔案裝進 C 槽保存區的 drive_c/Program Files/<公司>/<程式>，
     // 登錄寫入同一保存區的 registry.json（reg_journal 格式，跨 session 保存）。保存區若是使用者選的資料夾，
     // 檔案就在 <資料夾>/fa-terminal/c/drive_c/Program Files/... 看得到、可備份刪除。
-    async _terminalWineSetup(session, args) {
-        const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
-        const fail = (s, c) => { session.term.write('\x1b[31mwine setup: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
+    async _terminalWineSetup(session, args, ui) {
+        const say = ui && ui.say ? ui.say : (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
+        const fail = (s, c) => { if (ui && ui.say) ui.say('wine setup: ' + s); else session.term.write('\x1b[31mwine setup: ' + s + '\x1b[0m\r\n'); this._terminalSetExit(session, c || 1); return c || 1; };
         if (!args.length || args[0] === '--help' || args[0] === '-h') { say('用法：wine setup <光碟資料夾或 .iso 檔>（例：wine setup SWORDMAN_1.iso）\n  偵測 SETUP.INS＋DATA.TAG（InstallShield 3 世代），自動裝進 C:\\Program Files，不用自己 mkdir，登錄寫入保存區。\n  裝完用 wine installed 看清單、wine installed <程式名> 執行；wine regedit 看登錄。'); this._terminalSetExit(session, args.length ? 0 : 1); return args.length ? 0 : 1; }
         try {
             const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
@@ -163593,7 +163771,8 @@ ${sourceTool.handlerScript}
                     const pct = Math.floor(100 * done / files.length);
                     if (pct >= shown + 20) { shown = pct; say('  安裝中 ' + pct + '%（' + done + '/' + files.length + '）'); }
                 }
-                const mainExe = (shortcuts[0] && shortcuts[0].target) || (files.find((f) => /\.exe$/i.test(f.rel) && !f.rel.includes('/')) || {}).rel || '';
+                const mainExeRaw = (shortcuts[0] && shortcuts[0].target) || (files.find((f) => /\.exe$/i.test(f.rel) && !f.rel.includes('/')) || {}).rel || '';
+                const mainExe = (files.find((f) => f.rel.toLowerCase() === mainExeRaw.replace(/\\/g, '/').toLowerCase()) || {}).rel || mainExeRaw;
                 const record = { app: tag.Application, company: tag.Company || '', version: tag.Version || '', targetDir: targetWin, mainExe, shortcuts: shortcuts.map((s) => ({ name: s.name, target: targetWin + '\\' + s.target })), files: done, bytes };
                 FaPrivFs.F.write(fs, destBase + '/install-record.json', new TextEncoder().encode(JSON.stringify(record, null, 1)));
                 for (const s of shortcuts) FaPrivFs.F.write(fs, '/drive_c/users/user/Desktop/' + s.name.replace(/[\\/:*?"<>|]/g, '_') + '.url', new TextEncoder().encode('[InternetShortcut]\r\nURL=file:///' + (targetWin + '\\' + s.target).replace(/\\/g, '/') + '\r\n'));
@@ -163745,23 +163924,27 @@ ${sourceTool.handlerScript}
             if (!hit) return fail('找不到已安裝的「' + args[0] + '」（wine installed 看清單）', 1);
             const exeRel = args[1] || hit.record.mainExe;
             if (!exeRel) return fail(hit.record.app + ' 的安裝紀錄沒有主程式，請指定 exe', 1);
-            let exeBytes = null; const extraDlls = {};
+            let exeBytes = null; const extraDlls = {}; let exeActual = exeRel;
             await this._wineCPart(session, priv, async (fs) => {
-                exeBytes = FaPrivFs.F.read(fs, hit.dir + '/' + exeRel);
+                const names = fs.readdirSync(hit.dir);
+                const hitName = names.find((n) => n.toLowerCase() === exeRel.split('/').pop().toLowerCase());
+                if (hitName && !exeRel.includes('/')) exeActual = hitName;
+                exeBytes = FaPrivFs.F.read(fs, hit.dir + '/' + exeActual);
                 for (const n of fs.readdirSync(hit.dir)) if (/\.dll$/i.test(n)) { const b = FaPrivFs.F.read(fs, hit.dir + '/' + n); if (b.length) extraDlls[n.toLowerCase()] = b; }
             });
             const guestDir = '/wineprefix' + hit.dir;
-            say('從安裝目錄執行 ' + hit.record.targetDir + '\\' + exeRel);
+            say('從安裝目錄執行 ' + hit.record.targetDir + '\\' + exeActual);
             const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
-            await this._terminalRunPe(session, fsStore, exeRel, exeBytes, '', guiTimeoutSec, null, undefined, undefined, { installed: true, exeDir: guestDir, cwd: guestDir, extraDlls });
+            await this._terminalRunPe(session, fsStore, exeActual, exeBytes, '', guiTimeoutSec, null, undefined, undefined, { installed: true, exeDir: guestDir, cwd: guestDir, extraDlls });
             return typeof session._elfExit === 'number' ? session._elfExit : 0;
         } catch (e) { return fail(String((e && e.message) || e), 1); }
     }
     async _terminalWine(session, argsText, guiTimeoutSec, onProc, onOut) {
         const w = (t) => session.term.write('\x1b[31m' + t + '\x1b[0m\r\n');
         const words = this._terminalTokenizeArgs(argsText);
-        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine mount <光碟 .iso 檔或資料夾> [--no-autorun]（掛 D: 並照 AUTORUN.INF 自動安裝／執行）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n      export WINE_PREFIX_FAP=<資料夾名稱>：C 槽改放該 fap 資料夾的 fa-wine-prefix/（測試用，看得見可備份）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
+        if (!words.length || words[0] === '--help' || words[0] === '-h') { session.term.write('用法：wine <程式.exe> [參數…]（32 位元 Windows 程式：主控台與視窗）\r\n      wine mount <光碟 .iso 檔或資料夾> [--no-autorun]（掛 D: 並照 AUTORUN.INF 自動安裝／執行）\r\n      wine setup <光碟資料夾或 .iso 檔>（InstallShield 安裝到 C:\\Program Files）\r\n      wine installed [程式名]（列出／執行已安裝程式）\r\n      wine desktop（虛擬桌面：我的電腦／檔案總管／光碟，點圖示安裝與執行）\r\n      wine regedit [list|set ...]（看／寫保存的登錄）\r\n      export WINE_PREFIX_FAP=<資料夾名稱>：C 槽改放該 fap 資料夾的 fa-wine-prefix/（測試用，看得見可備份）\r\n'); const c0 = words.length ? 0 : 1; this._terminalSetExit(session, c0); return c0; }
         if (/^winecfg(\.exe)?$/i.test(words[0])) return this._terminalWineCfg(session, words.slice(1));
+        if (words[0] === 'desktop') return this._terminalWineDesktop(session, words.slice(1), guiTimeoutSec);
         if (words[0] === 'setup') return this._terminalWineSetup(session, words.slice(1));
         if (words[0] === 'mount') return this._terminalWineMount(session, words.slice(1), guiTimeoutSec);
         if (/^regedit(\.exe)?$/i.test(words[0])) return this._terminalWineRegedit(session, words.slice(1));
