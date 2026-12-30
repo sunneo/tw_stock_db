@@ -13,7 +13,7 @@ function createPcmStreams(o) {
   const { post, Converter, applyGain, toBase64 } = o, now = o.now || (() => Date.now()), gain = o.gain === undefined ? 1 : o.gain, flow = o.flow || (() => null);
   const streams = new Map();   // 緩衝編號 -> { id, opened, once, endAt, queuedSec, startAt, converter, refused }
   const tails = new Map();     // 已送 close、尾音還在響的：串流名 -> 預計播完時間
-  const stats = { dropped: 0, trimmed: 0, clipped: 0, opened: 0, closed: 0, refused: 0, peak: 0 };
+  const stats = { dropped: 0, trimmed: 0, clipped: 0, opened: 0, closed: 0, refused: 0, peak: 0, bytesIn: 0 };   // bytesIn：guest 產出 PCM 總量，coop spin 偵測的進展訊號（m0_run）
   let warned = false;
   const say = (text) => post({ type: 'stderr', text });
   const sounding = () => { const t = now(); let n = 0; for (const [k, end] of tails) if (end <= t) tails.delete(k); n = tails.size; for (const s of streams.values()) if (s.opened && !tails.has(s.id)) n++; return n; };
@@ -59,6 +59,7 @@ function createPcmStreams(o) {
         const frameBytes = ev.channels * (ev.bits / 8), byteRate = ev.rate * frameBytes;
         let raw = ev.pcm instanceof Uint8Array ? ev.pcm : new Uint8Array(ev.pcm);
         if (!raw.byteLength) return;
+        stats.bytesIn += raw.byteLength;
         if (!s.once) {   // 依時間送的串流：超前即時 3 秒以上時只留最新的尾段（舊程式會重送整塊緩衝）
           const allow = (t - s.startAt) / 1000 + AHEAD_SEC - s.queuedSec;
           if (allow <= 0) { stats.dropped += Math.round(raw.byteLength / byteRate * BPS); return; }

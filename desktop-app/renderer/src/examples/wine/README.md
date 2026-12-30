@@ -120,3 +120,17 @@ node desktop-app/renderer/src/winewasm/wine-native/tools/pair_bench.js
 ```
 
 `patterns/glide_like.exe [格數=60] [cpu=500]`（類 Glide：逐三角形 `grDrawTriangle`、頻繁切狀態；宿主端要 WebGL2，離線用 `winewasm/gfx-idiom/gl-run` 跑）與 `patterns/d3d_like.exe [格數=60] [cpu=500]`（類 Direct3D 7：逐物件矩陣、材質、混合、深度測試），對照 `examples/llc/patterns/` 同名 `.ll`，`checksum` 為頂點座標。
+
+## 矩陣與家族覆蓋表（corpus/matrix）
+
+```sh
+# 矩陣覆蓋（.c/.exe 配對、缺 exe 清單）＋ Pattern 家族命中/近失聚合
+node desktop-app/renderer/src/winewasm/wine-native/tools/matrix_coverage.js [run_log錄製檔|counters.json ...]
+node desktop-app/renderer/src/winewasm/wine-native/tools/matrix_coverage.js --corpus-dir=<錄製檔目錄>
+# synthetic seed（diff-test 形狀變體真跑 counters，非遊戲 corpus）
+node desktop-app/renderer/src/winewasm/wine-native/tools/matrix_seed_corpus.js > seed.json
+node desktop-app/renderer/src/winewasm/wine-native/tools/matrix_coverage.js seed.json
+```
+
+缺 exe 時結束碼 2（表照印）。家族 counters 吃 run_log 的「Pattern 家族命中／近失」
+TSV 段或 heuristic counters JSON；無 corpus 證據的家族標「無證據」，不假裝 0%。

@@ -11,6 +11,8 @@ const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 const X = require('../x86_subset.js');
 const { createSliceCut } = require('./slice_cut.js');
+const { allocGuard } = require('./alloc_guard.js');
+const { createSpinState, observeSpin } = require('./coop_spin.js');   // busy-spin 偵測＋等待合成
 const { UnixHost } = require('./unix_host.js');
 const { makeSystem32Overlay, makeNlsOverlay, makeFontOverlay } = require('./host_overlay.js');
 const NT_ARGC = require('./nt_syscalls.json');   // 系統呼叫名 → 參數個數（ntsyscalls.h）
@@ -318,6 +320,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
             if (process.env.CDDBG) console.log('CDDBG devpath fix', JSON.stringify(cdromOpenName), '-> root');
           } else if (process.env.CDDBG) console.log('CDDBG devpath skip maxl', maxl, 'nl', nl, JSON.stringify(cdromOpenName));
         } catch (e) { cdDevFix = null; }
+      }
+      if (name === 'NtAllocateVirtualMemory') {
+        try {
+          const dv = cpu.dv, pBase = arg(1) >>> 0, pSize = arg(3) >>> 0;
+          const g = allocGuard({ base: dv.getUint32(pBase, true), size: dv.getUint32(pSize, true), type: arg(4) >>> 0, protect: arg(5) >>> 0, memBytes: MEM_BYTES, nextAlloc, jsReserved: globalThis.__jsReserved || (globalThis.__jsReserved = []) });
+          if (g.action === 'error') return { status: g.status };
+          if (g.action === 'js') { dv.setUint32(pBase, g.base, true); dv.setUint32(pSize, g.size, true); nextAlloc = g.nextAlloc; globalThis.__jsReserved.push({ base: g.base, size: g.size }); return { status: 0 }; }
+        } catch (e) { return { status: 0xC000000D }; }
       }
       let st;
       try { st = unix.u[name](...args) >>> 0; }
@@ -1175,6 +1185,14 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
                 const cur = th.sliceInstr || +(process.env.WINE_COOP_SLICE_INSTR || 300000);
                 th.sliceInstr = Math.max(20000, Math.min(300000, Math.round(cur * targetMs / dt))); } } // §2.234 slice 指令預算可調（預設 300k 不變）；§2.279 slices++ 原在註解內永不執行
             th.S = Int32Array.from(cpu.S); th.eip = r.eip; th.tls = new Map(unix.ctx.tls); th.replyQ = unix.replyQ;
+            // busy-spin 等待合成（coop_spin.js）：連續 slice 無 PCM 產出＝輪詢游標／旗標，park 一小段讓主緒拿回牆鐘；產出 PCM 立刻重置。WINE_COOP_SPIN_PARK=0 關閉 A/B。
+            if (process.env.WINE_COOP_SPIN_PARK !== '0' && r.reason === 'budget') {
+              if (!th.spin) th.spin = createSpinState();
+              const pcmNow = (globalThis.__faPcmStreams && globalThis.__faPcmStreams.stats().bytesIn) || 0;
+              const sr = observeSpin(th.spin, { sliceMs: Date.now() - sliceT0, pcmDelta: pcmNow - (th.spinPcm0 || 0) });
+              th.spinPcm0 = pcmNow;
+              if (sr.parkMs > 0) { th.sleepUntil = Math.max(th.sleepUntil || 0, Date.now() + sr.parkMs); if (process.env.WINE_COOP_DEBUG) console.log('COOP spin park ' + sr.parkMs + 'ms level=' + th.spin.level + ' parks=' + th.spin.parks); }
+            }
             if (process.env.WINE_COOP_DEBUG && (th.slices <= 5 || r.reason !== 'budget')) console.log('COOP slice#' + th.slices + ' reason=' + r.reason + ' eip=' + hx(r.eip));
             if (r.reason === 'halt') { th.state = 'done'; if (process.env.WINE_COOP_DEBUG) console.log('COOP thread done slices=' + th.slices); }
           } catch (e) {

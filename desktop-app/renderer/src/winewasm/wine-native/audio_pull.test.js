@@ -1,0 +1,110 @@
+'use strict';
+const assert = require('assert');
+const { createAudioPull, installAudioPullWorker } = require('./audio_pull.js');
+let n = 0;
+const test = (name, f) => { f(); n++; };
+const s16 = (vals) => { const b = new Uint8Array(vals.length * 2), dv = new DataView(b.buffer); vals.forEach((v, i) => dv.setInt16(i * 2, v, true)); return b; };
+const read = (b) => { const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), out = []; for (let i = 0; i < b.byteLength; i += 2) out.push(dv.getInt16(i, true)); return out; };
+
+test('pull 混音兩串流＋gain＋削波', () => {
+  const p = createAudioPull({});
+  p.push('a', s16([16384, 16384, 16384, 16384]));
+  p.push('b', s16([16384, -16384, 32767, 0]), { gain: 1 });
+  const out = read(p.pull(2));
+  assert.strictEqual(out[0], 32767); // 0.5+0.5=1.0 削波邊界
+  assert.strictEqual(out[1], 0);
+  assert.ok(out[2] > 32760);
+  assert.strictEqual(p.stats().clipped >= 1, true);
+});
+test('underrun 補靜音並計數', () => {
+  const p = createAudioPull({});
+  const out = p.pull(441);
+  assert.strictEqual(out.byteLength, 441 * 4);
+  assert.ok(out.every((x) => x === 0));
+  assert.strictEqual(p.stats().underrunFrames, 441);
+  assert.strictEqual(p.stats().underrunTicks, 1);
+});
+test('部分資料不算 underrun，consumedFrames 推導位置', () => {
+  const p = createAudioPull({});
+  p.push('m', s16(new Array(200).fill(1000))); // 100 frames
+  p.pull(441);
+  assert.strictEqual(p.stats().underrunFrames, 0);
+  assert.strictEqual(p.stats().streams.m.consumedFrames, 100);
+});
+test('once 串流取乾自動移除，loop 串流保留', () => {
+  const p = createAudioPull({});
+  p.push('fx', s16([1, 2]), { once: true });
+  p.push('bgm', s16([1, 2]));
+  p.pull(1);
+  assert.strictEqual(p.stats().streams.fx, undefined);
+  assert.ok(p.stats().streams.bgm);
+});
+test('fx 鏈與 save sink 收到每份輸出', () => {
+  const saved = [];
+  const p = createAudioPull({ fx: [(mix) => { for (let i = 0; i < mix.length; i++) mix[i] *= 0.5; }], saveSink: { push: (b) => saved.push(b) } });
+  p.push('a', s16([32767, 32767]));
+  const out = read(p.pull(1));
+  assert.ok(Math.abs(out[0] - 16384) <= 1);
+  // saveSink 只在 tick 路徑收（pull 直接取量不經 sink）
+  assert.strictEqual(saved.length, 0);
+});
+test('定頻 tick：假 scheduler 漂移校正、落後上限 5', () => {
+  let now = 0, fn = null;
+  const sched = { setInterval: (f) => { fn = f; return 1; }, clearInterval: () => { fn = null; }, now: () => now };
+  const got = [];
+  const p = createAudioPull({ tickMs: 10, scheduler: sched, onData: (b, m) => got.push(m) });
+  assert.strictEqual(p.framesPerTick, 441);
+  p.start();
+  now = 10; fn();
+  assert.strictEqual(got.length, 2); // t=0 與 t=10 兩 tick
+  now = 10000; fn();
+  assert.strictEqual(got.length, 7); // 補上限 5，不灌爆
+  p.stop();
+  assert.strictEqual(fn, null);
+});
+test('post 協定與既有 cd_audio 相容，terminate 冪等＋worker.terminate', () => {
+  const msgs = []; let terminated = 0;
+  let now = 0, fn = null;
+  const sched = { setInterval: (f) => { fn = f; return 1; }, clearInterval: () => {}, now: () => now };
+  const p = createAudioPull({ post: (m) => msgs.push(m), scheduler: sched, worker: { terminate: () => terminated++ } });
+  p.push('a', s16(new Array(882).fill(500)));
+  p.start(); fn();
+  assert.strictEqual(msgs[0].type, 'cd_audio');
+  assert.strictEqual(msgs[0].action, 'queue');
+  assert.strictEqual(Buffer.from(msgs[0].data, 'base64').byteLength, 441 * 4);
+  p.terminate(); p.terminate();
+  assert.strictEqual(terminated, 1);
+  assert.strictEqual(msgs[msgs.length - 1].action, 'close');
+  assert.strictEqual(p.push('a', s16([1, 2])), false);
+  assert.strictEqual(p.stats().droppedAfterTerminate, 4);
+});
+test('save/load 是同步點：佇列與 consumedFrames 還原', () => {
+  const p = createAudioPull({});
+  p.push('bgm', s16(new Array(400).fill(777)));
+  p.pull(50);
+  const st = p.saveState();
+  const q = createAudioPull({});
+  q.loadState(JSON.parse(JSON.stringify(st)));
+  assert.strictEqual(q.stats().streams.bgm.queuedFrames, 150);
+  assert.strictEqual(q.stats().streams.bgm.consumedFrames, 50);
+  assert.deepStrictEqual(read(q.pull(2)), [777, 777, 777, 777]);
+});
+test('worker 掛載協定 push/save/terminate', () => {
+  const sent = [];
+  const scope = { postMessage: (m) => sent.push(m), onmessage: null };
+  installAudioPullWorker(scope, {});
+  const data = Buffer.from(s16(new Array(882).fill(300))).toString('base64');
+  scope.onmessage({ data: { type: 'audio_pull', action: 'push', id: 'bgm', data } });
+  scope.onmessage({ data: { type: 'audio_pull', action: 'save' } });
+  assert.strictEqual(sent[0].action, 'state');
+  assert.strictEqual(sent[0].state.streams[0][0], 'bgm');
+  scope.onmessage({ data: { type: 'audio_pull', action: 'terminate' } });
+  assert.strictEqual(sent[sent.length - 1].action, 'close');
+  scope.onmessage({ data: { type: 'other', action: 'push' } }); // 不理無關訊息
+});
+test('非 frame 對齊尾巴丟棄', () => {
+  const p = createAudioPull({});
+  p.push('a', new Uint8Array(7));
+  assert.strictEqual(p.stats().streams.a.queuedFrames, 1);
+});
+console.log('audio_pull.test.js OK', n);
