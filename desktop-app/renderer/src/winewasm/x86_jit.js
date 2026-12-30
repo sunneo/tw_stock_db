@@ -1207,6 +1207,278 @@
       emit(op.end);
     };
 
+
+    // heuristic 2D 家族第二刀：alpha50 雙表查表相加＋飽和（跨 block，clamp 的 je 把迴圈切成多塊）。
+    // 通用形狀評分，不認遊戲/位址/常數（mask 全從指令讀）：
+    //   A: lodsw; mov ax,[TA+eax*2]; mov [ebp+disp],eax; mov ax,[edi]; mov ax,[TB+eax*2]; add eax,[ebp+disp]; clamp; stosw; loop
+    //   B: mov ax,[edi]; mov ax,[TB+eax*2]; add eax,ADDREG; clamp; stosw; loop（常數色 alpha span）
+    //   clamp: test eax,m1/je; or eax,v1; test eax,m2/je; or eax,v2; test eax,m3/je; and eax,maskA; or eax,v3
+    // guard 全過（n、EAX/ADDREG 高位、DF=0、src/dst/雙表/temp 範圍與頁權限、dst 不重疊）才 bulk，
+    // 任一不過落回原迴圈。結尾旗標＝最後一圈 test/or 的精確旗標。
+    const heuristicAlpha = (sc, eip) => {
+      const I = sc.instrs; let score = 0;
+      const isMovAxMem = (x, base, index, scale) => x && x.op === 'gx' && x.k === 'mov' && x.size === 16 && x.dst.k === 'r' && x.dst.r === 0 &&
+        x.src.k === 'm' && x.src.base === base && x.src.index === index && x.src.scale === scale && (x.src.disp | 0) === 0 && !x.src.gs && !x.src.fs;
+      const isAluImm = (x, alu) => x && x.op === 'gx' && x.k === 'alu' && x.alu === alu && x.size === 32 && x.dst.k === 'r' && x.dst.r === 0 && x.src.k === 'i';
+      const isJe = (x) => x && x.op === 'jcc' && x.cc === 4;
+      let variant = null, TA = -1, TB = -1, ADDREG = -1, tempDisp = 0, headTest = null, headJe = null;
+      if (I.length === 8 && I[0].op === 'str' && I[0].kind === 'lods' && I[0].size === 16 && !I[0].rep &&
+          I[1].op === 'gx' && I[1].src && I[1].src.k === 'm' && isMovAxMem(I[1], I[1].src.base, 0, 2) &&
+          I[2].op === 'gx' && I[2].k === 'mov' && I[2].size === 32 && I[2].dst.k === 'm' && I[2].dst.base === 5 && I[2].dst.index === -1 && I[2].src.k === 'r' && I[2].src.r === 0 &&
+          isMovAxMem(I[3], 7, -1, 1) &&
+          I[4].op === 'gx' && I[4].src && I[4].src.k === 'm' && isMovAxMem(I[4], I[4].src.base, 0, 2) &&
+          I[5].op === 'gx' && I[5].k === 'alu' && I[5].alu === 'add' && I[5].size === 32 && I[5].dst.k === 'r' && I[5].dst.r === 0 &&
+            I[5].src.k === 'm' && I[5].src.base === 5 && I[5].src.index === -1 && (I[5].src.disp | 0) === (I[2].dst.disp | 0) &&
+          isAluImm(I[6], 'test') && isJe(I[7])) {
+        variant = 'A'; TA = I[1].src.base; TB = I[4].src.base; tempDisp = I[2].dst.disp | 0; headTest = I[6]; headJe = I[7]; score += 8;
+      } else if (I.length === 5 && isMovAxMem(I[0], 7, -1, 1) &&
+          I[1].op === 'gx' && I[1].src && I[1].src.k === 'm' && isMovAxMem(I[1], I[1].src.base, 0, 2) &&
+          I[2].op === 'gx' && I[2].k === 'alu' && I[2].alu === 'add' && I[2].size === 32 && I[2].dst.k === 'r' && I[2].dst.r === 0 && I[2].src.k === 'r' &&
+          isAluImm(I[3], 'test') && isJe(I[4])) {
+        variant = 'B'; TB = I[1].src.base; ADDREG = I[2].src.r; headTest = I[3]; headJe = I[4]; score += 8;
+      } else return { score, match: null };
+      if (TB < 0 || TB === 0 || TB === 1 || TB === 6 || TB === 7) return { score, match: null };
+      if (variant === 'A' && (TA < 0 || TA === 0 || TA === 1 || TA === 5 || TA === 6 || TA === 7)) return { score, match: null };
+      if (variant === 'B' && (ADDREG === 0 || ADDREG === 1 || ADDREG === 6 || ADDREG === 7)) return { score, match: null };
+      score += 2;
+      // clamp 鏈：fall=or/test/je、target=test/je，逐段對齊
+      const blk = (e) => blocks.get(e);
+      const parseStage = (fallE, targetE, mPrev) => {
+        const bf = blk(fallE), bt = blk(targetE);
+        if (!bf || !bt || bf.instrs.length !== 3 || bt.instrs.length !== 2) return null;
+        if (!isAluImm(bf.instrs[0], 'or') || !isAluImm(bf.instrs[1], 'test') || !isJe(bf.instrs[2])) return null;
+        if (!isAluImm(bt.instrs[0], 'test') || !isJe(bt.instrs[1])) return null;
+        if ((bf.instrs[1].src.v | 0) !== (bt.instrs[0].src.v | 0)) return null;
+        if (bf.instrs[2].target !== bt.instrs[1].target) return null;
+        return { v: bf.instrs[0].src.v | 0, mNext: bf.instrs[1].src.v | 0, fall: bf.fall, target: bt.instrs[1].target };
+      };
+      const s1 = parseStage(sc.fall, headJe.target);
+      if (!s1) return { score, match: null };
+      const s2 = parseStage(s1.fall, s1.target);
+      if (!s2) return { score, match: null };
+      score += 4;
+      const bf3 = blk(s2.fall), bt3 = blk(s2.target);
+      const isStosLoop = (x, y) => x && x.op === 'str' && x.kind === 'stos' && x.size === 16 && !x.rep && y && y.op === 'jcc' && y.cc === -5 && y.target === eip;
+      if (!bf3 || !bt3 || bf3.instrs.length !== 4 || bt3.instrs.length !== 2) return { score, match: null };
+      if (!isAluImm(bf3.instrs[0], 'and') || !isAluImm(bf3.instrs[1], 'or') || !isStosLoop(bf3.instrs[2], bf3.instrs[3])) return { score, match: null };
+      if (!isStosLoop(bt3.instrs[0], bt3.instrs[1])) return { score, match: null };
+      if (bf3.fall !== bt3.fall) return { score, match: null };
+      score += 2;
+      if (score < 14) return { score, match: null };
+      return { score, match: { variant, TA, TB, ADDREG, tempDisp, m1: headTest.src.v | 0, v1: s1.v, m2: s1.mNext, v2: s2.v, m3: s2.mNext,
+        maskA: bf3.instrs[0].src.v | 0, v3: bf3.instrs[1].src.v | 0, fall: bt3.fall } };
+    };
+    const emitHeuristicAlpha = (m, eip) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0;
+      const PB = o.protAddr | 0;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      // A=n，NEXT=srcEnd（迴圈中改放最後 src 表值），EA=dstEnd，B=最後 x，T1=x，T2=ok，RES=最後一圈走 and/or 路徑
+      lg(1); ls(A); k32(1); ls(T2);
+      const andOk = () => { lg(T2); emit(op.i32_and); ls(T2); };
+      const cmpOk = (x, v, cmp) => { lg(x); k32(v); emit(cmp); andOk(); };
+      cmpOk(A, 16, op.i32_ge_u); cmpOk(A, 0x40000, op.i32_le_u);
+      cmpOk(0, 65535, op.i32_le_u);   // EAX 高位：不變量 eax<=0xffff 才與逐圈語意等價
+      k32(S + 4 * 17); emit(op.i32_load(0)); emit(op.i32_eqz); andOk();   // DF=0
+      cmpOk(7, 4096, op.i32_ge_u); cmpOk(m.TB, 4096, op.i32_ge_u);
+      lg(7); lg(A); k32(1); emit(op.i32_shl); emit(op.i32_add); ls(EA);
+      lg(EA); lg(7); emit(op.i32_ge_u); andOk(); cmpOk(EA, LIM, op.i32_le_u);
+      const tableEndOk = (base) => { lg(base); k32(131072); emit(op.i32_add); lg(base); emit(op.i32_ge_u); andOk();
+        lg(base); k32(131072); emit(op.i32_add); k32(LIM); emit(op.i32_le_u); andOk(); };
+      tableEndOk(m.TB);
+      const noOverlapDst = (s0, s1Local) => { lg(EA); lg(s0); emit(op.i32_le_u); lg(s1Local); lg(7); emit(op.i32_le_u); emit(op.i32_or); andOk(); };
+      if (m.variant === 'A') {
+        cmpOk(6, 4096, op.i32_ge_u); cmpOk(m.TA, 4096, op.i32_ge_u);
+        lg(6); lg(A); k32(1); emit(op.i32_shl); emit(op.i32_add); ls(NEXT);
+        lg(NEXT); lg(6); emit(op.i32_ge_u); andOk(); cmpOk(NEXT, LIM, op.i32_le_u);
+        tableEndOk(m.TA);
+        noOverlapDst(6, NEXT);
+        // temp [ebp+disp] 範圍＋不落在 dst 內（逐圈寫入，bulk 結尾寫回最後值）
+        lg(5); if (m.tempDisp) { k32(m.tempDisp); emit(op.i32_add); } ls(RES);
+        cmpOk(RES, 4096, op.i32_ge_u); cmpOk(RES, LIM - 4, op.i32_le_u);
+        lg(RES); k32(4); emit(op.i32_add); lg(7); emit(op.i32_le_u); lg(RES); lg(EA); emit(op.i32_ge_u); emit(op.i32_or); andOk();
+      }
+      // dst 與表不重疊（表 span 64K*2；用 EA/T1 暫存表尾）
+      for (const base of m.variant === 'A' ? [m.TA, m.TB] : [m.TB]) {
+        lg(base); k32(131072); emit(op.i32_add); ls(T1); noOverlapDst(base, T1);
+      }
+      if (PP) {
+        const protRange = (startLocal, endLocal, need) => {
+          lg(startLocal); k32(-4096); emit(op.i32_and); ls(T1);
+          emit(op.block); emit(op.loop);
+          lg(T1); lg(endLocal); emit(op.i32_ge_u); emit(op.br_if(1));
+          lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+          k32(need); emit(op.i32_and); k32(need); emit(op.i32_eq); andOk();
+          lg(T1); k32(4096); emit(op.i32_add); ls(T1);
+          emit(op.br(0)); emit(op.end); emit(op.end);
+        };
+        const protTable = (base) => { lg(base); k32(131072); emit(op.i32_add); ls(T1);
+          lg(base); k32(-4096); emit(op.i32_and); ls(RES);
+          emit(op.block); emit(op.loop);
+          lg(RES); lg(T1); emit(op.i32_ge_u); emit(op.br_if(1));
+          lg(RES); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+          k32(1); emit(op.i32_and); k32(1); emit(op.i32_eq); andOk();
+          lg(RES); k32(4096); emit(op.i32_add); ls(RES);
+          emit(op.br(0)); emit(op.end); emit(op.end); };
+        protRange(7, EA, 3);   // dst 讀＋寫
+        if (m.variant === 'A') { protRange(6, NEXT, 1); protTable(m.TA); }
+        protTable(m.TB);
+      }
+      lg(T2); emit(op.i32_eqz); emit(op.if_void);
+      k32(S + 4 * 29); k32(S + 4 * 29); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      lg(A); k32(16); emit(op.i32_ge_u); emit(op.if_void);
+      k32(S + 4 * 30); k32(S + 4 * 30); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.end); emit(op.end);
+      lg(T2); emit(op.if_void);
+      k32(S + 4 * 27); k32(S + 4 * 27); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      k32(S + 4 * 28); k32(S + 4 * 28); emit(op.i32_load(0)); lg(A); k32(1); emit(op.i32_shl); emit(op.i32_add); emit(op.i32_store(0));
+      const per = m.variant === 'A' ? 14 : 11;
+      if (shared) { k32(FUEL); lg(A); k32(per); emit(op.i32_mul); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(A); k32(per); emit(op.i32_mul); emit(op.i32_sub); ls(FL); }
+      if (countInstr) { k32(S + 4 * 31); k32(S + 4 * 31); emit(op.i32_load(0)); lg(A); k32(per); emit(op.i32_mul); emit(op.i32_add); emit(op.i32_store(0)); }
+      lg(6); ls(R); lg(7); ls(TK); lg(0); ls(B); k32(2); ls(RES);
+      if (m.variant === 'A') { lg(5); if (m.tempDisp) { k32(m.tempDisp); emit(op.i32_add); } emit(op.i32_load(0)); ls(NEXT); }
+      emit(op.block); emit(op.loop);
+      lg(A); emit(op.i32_eqz); emit(op.br_if(1));
+      // x = TB[dst[i]] + (A ? TA[src[i]] : ADDREG)
+      lg(m.TB); lg(TK); emit(op.i32_load16_u(0)); k32(1); emit(op.i32_shl); emit(op.i32_add); emit(op.i32_load16_u(0));
+      lg(B); k32(-65536); emit(op.i32_and); emit(op.i32_or); ls(T1);
+      if (m.variant === 'A') {
+        lg(m.TA); lg(R); emit(op.i32_load16_u(0)); k32(1); emit(op.i32_shl); emit(op.i32_add); emit(op.i32_load16_u(0));
+        lg(B); k32(-65536); emit(op.i32_and); emit(op.i32_or); ls(T2);
+        lg(T1); lg(T2); emit(op.i32_add); ls(T1);
+      } else { lg(T1); lg(m.ADDREG); emit(op.i32_add); ls(T1); }
+      const clampStage = (mask, v) => { lg(T1); lg(T1); k32(mask); emit(op.i32_and); emit(op.i32_eqz); emit(op.i32_eqz);
+        k32(v); emit(op.i32_mul); emit(op.i32_or); ls(T1); };
+      clampStage(m.m1, m.v1); clampStage(m.m2, m.v2);
+      lg(T1); k32(m.m3); emit(op.i32_and); emit(op.if_void);
+      lg(T1); k32(m.maskA); emit(op.i32_and); k32(m.v3); emit(op.i32_or); ls(T1); k32(1); ls(EA);
+      emit(op.else); k32(0); ls(EA); emit(op.end);
+      lg(T1); k32(65535); emit(op.i32_gt_u); emit(op.br_if(1));
+      lg(EA); ls(RES); if (m.variant === 'A') { lg(T2); ls(NEXT); }
+      lg(T1); ls(B);
+      lg(TK); lg(T1); emit(op.i32_store16(0));
+      if (m.variant === 'A') { lg(R); k32(2); emit(op.i32_add); ls(R); }
+      lg(TK); k32(2); emit(op.i32_add); ls(TK);
+      lg(A); k32(1); emit(op.i32_sub); ls(A);
+      emit(op.br(0)); emit(op.end); emit(op.end);
+      // 結尾狀態
+      if (m.variant === 'A') {
+        lg(R); ls(6);
+        lg(5); if (m.tempDisp) { k32(m.tempDisp); emit(op.i32_add); } lg(NEXT); emit(op.i32_store(0));   // temp＝最後 src 表值
+      }
+      lg(TK); ls(7); lg(A); ls(1); lg(B); ls(0);
+      // 旗標：RES=1 為 or 結果 B；RES=0 為 test B,m3；RES=2 尚未跑任何一圈不動旗標
+      lg(RES); k32(2); emit(op.i32_ne); emit(op.if_void);
+      lg(RES); emit(op.if_void);
+      lg(B); emit(op.i32_eqz); ls(ZF); lg(B); k32(31); emit(op.i32_shr_s); ls(SF);
+      emit(op.else);
+      lg(B); k32(m.m3); emit(op.i32_and); emit(op.i32_eqz); ls(ZF);
+      lg(B); k32(m.m3); emit(op.i32_and); k32(31); emit(op.i32_shr_s); ls(SF);
+      emit(op.end);
+      k32(0); ls(CF); k32(0); ls(OF);
+      // PF：B 低 byte 偶同位（or 路徑看結果、test 路徑看 B&m3；RES 區分）
+      lg(RES); emit(op.i32_eqz); emit(op.if_void); lg(B); k32(m.m3); emit(op.i32_and); ls(T1); emit(op.else); lg(B); ls(T1); emit(op.end);
+      lg(T1); lg(T1); k32(4); emit(op.i32_shr_u); emit(op.i32_xor); ls(T1);
+      lg(T1); lg(T1); k32(2); emit(op.i32_shr_u); emit(op.i32_xor); ls(T1);
+      lg(T1); lg(T1); k32(1); emit(op.i32_shr_u); emit(op.i32_xor); k32(1); emit(op.i32_and); emit(op.i32_eqz); ls(PFL); pfClear();
+      emit(op.end);
+      lg(A); emit(op.if_void); k32(eip); ls(CUR); emit(op.else); k32(m.fall); ls(CUR); emit(op.end);
+      emit(op.br(2 + dispDepth));
+      emit(op.end);
+    };
+
+
+    // heuristic 2D 家族第三刀：colorkey skip（透明色跳過寫入，跨 block）。
+    //   lodsw; cmp ax,K; je skip; mov [edi],ax; skip: add edi,2; loop head
+    // K 從指令讀（不寫死顏色）。guard 全過才 bulk，否則落回原迴圈；結尾旗標＝最後 cmp ax,K。
+    const heuristicColorkey = (sc, eip) => {
+      const I = sc.instrs; let score = 0;
+      if (I.length !== 3) return { score, match: null };
+      if (!(I[0].op === 'str' && I[0].kind === 'lods' && I[0].size === 16 && !I[0].rep)) return { score, match: null };
+      score += 3;
+      if (!(I[1].op === 'gx' && I[1].k === 'alu' && I[1].alu === 'cmp' && I[1].size === 16 && !I[1].write &&
+            I[1].dst.k === 'r' && I[1].dst.r === 0 && I[1].src.k === 'i')) return { score, match: null };
+      score += 3;
+      if (!(I[2].op === 'jcc' && I[2].cc === 4)) return { score, match: null };
+      score += 2;
+      const bf = blocks.get(sc.fall), bt = blocks.get(I[2].target);
+      const isAddEdiLoop = (x, y) => x && x.op === 'alu' && x.alu === 'add' && x.d === 7 && x.s === -1 && x.imm === 2 &&
+        y && y.op === 'jcc' && y.cc === -5 && y.target === eip;
+      if (!bf || !bt || bf.instrs.length !== 3 || bt.instrs.length !== 2) return { score, match: null };
+      const mv = bf.instrs[0];
+      if (!(mv.op === 'gx' && mv.k === 'mov' && mv.size === 16 && mv.dst.k === 'm' && mv.dst.base === 7 && mv.dst.index === -1 &&
+            (mv.dst.disp | 0) === 0 && mv.src.k === 'r' && mv.src.r === 0)) return { score, match: null };
+      if (!isAddEdiLoop(bf.instrs[1], bf.instrs[2]) || !isAddEdiLoop(bt.instrs[0], bt.instrs[1])) return { score, match: null };
+      if (bf.fall !== bt.fall) return { score, match: null };
+      score += 4;
+      return { score, match: { K: I[1].src.v & 0xffff, fall: bt.fall } };
+    };
+    const emitHeuristicColorkey = (m) => {
+      memWrite = true;
+      const LIM = ((o.cacheAddr | 0) - 4) >>> 0;
+      const PB = o.protAddr | 0;
+      const lg = (i) => emit(op.local_get(i)), ls = (i) => emit(op.local_set(i)), k32 = (v) => emit(op.i32_const(v | 0));
+      lg(1); ls(A); k32(1); ls(T2);
+      const andOk = () => { lg(T2); emit(op.i32_and); ls(T2); };
+      const cmpOk = (x, v, cmp) => { lg(x); k32(v); emit(cmp); andOk(); };
+      cmpOk(A, 16, op.i32_ge_u); cmpOk(A, 0x40000, op.i32_le_u);
+      k32(S + 4 * 17); emit(op.i32_load(0)); emit(op.i32_eqz); andOk();
+      cmpOk(6, 4096, op.i32_ge_u); cmpOk(7, 4096, op.i32_ge_u);
+      lg(6); lg(A); k32(1); emit(op.i32_shl); emit(op.i32_add); ls(NEXT);
+      lg(NEXT); lg(6); emit(op.i32_ge_u); andOk(); cmpOk(NEXT, LIM, op.i32_le_u);
+      lg(7); lg(A); k32(1); emit(op.i32_shl); emit(op.i32_add); ls(EA);
+      lg(EA); lg(7); emit(op.i32_ge_u); andOk(); cmpOk(EA, LIM, op.i32_le_u);
+      lg(EA); lg(6); emit(op.i32_le_u); lg(NEXT); lg(7); emit(op.i32_le_u); emit(op.i32_or); andOk();   // dst/src 不重疊
+      if (PP) {
+        const protRange = (startLocal, endLocal, need) => {
+          lg(startLocal); k32(-4096); emit(op.i32_and); ls(T1);
+          emit(op.block); emit(op.loop);
+          lg(T1); lg(endLocal); emit(op.i32_ge_u); emit(op.br_if(1));
+          lg(T1); k32(12); emit(op.i32_shr_u); k32(PB); emit(op.i32_add); emit(op.i32_load8_u(0));
+          k32(need); emit(op.i32_and); k32(need); emit(op.i32_eq); andOk();
+          lg(T1); k32(4096); emit(op.i32_add); ls(T1);
+          emit(op.br(0)); emit(op.end); emit(op.end);
+        };
+        protRange(6, NEXT, 1); protRange(7, EA, 2);
+      }
+      lg(T2); emit(op.i32_eqz); emit(op.if_void);
+      k32(S + 4 * 29); k32(S + 4 * 29); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      lg(A); k32(16); emit(op.i32_ge_u); emit(op.if_void);
+      k32(S + 4 * 30); k32(S + 4 * 30); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      emit(op.end); emit(op.end);
+      lg(T2); emit(op.if_void);
+      k32(S + 4 * 27); k32(S + 4 * 27); emit(op.i32_load(0)); k32(1); emit(op.i32_add); emit(op.i32_store(0));
+      k32(S + 4 * 28); k32(S + 4 * 28); emit(op.i32_load(0)); lg(A); k32(1); emit(op.i32_shl); emit(op.i32_add); emit(op.i32_store(0));
+      if (shared) { k32(FUEL); lg(A); k32(6); emit(op.i32_mul); emit(op.i32_atomic_rmw_sub(0)); emit(op.drop); }
+      else { lg(FL); lg(A); k32(6); emit(op.i32_mul); emit(op.i32_sub); ls(FL); }
+      if (countInstr) { k32(S + 4 * 31); k32(S + 4 * 31); emit(op.i32_load(0)); lg(A); k32(6); emit(op.i32_mul); emit(op.i32_add); emit(op.i32_store(0)); }
+      lg(6); ls(R); lg(7); ls(TK);
+      emit(op.block); emit(op.loop);
+      lg(A); emit(op.i32_eqz); emit(op.br_if(1));
+      lg(R); emit(op.i32_load16_u(0)); ls(B);
+      lg(B); k32(m.K); emit(op.i32_ne); emit(op.if_void);
+      lg(TK); lg(B); emit(op.i32_store16(0));
+      emit(op.end);
+      lg(R); k32(2); emit(op.i32_add); ls(R);
+      lg(TK); k32(2); emit(op.i32_add); ls(TK);
+      lg(A); k32(1); emit(op.i32_sub); ls(A);
+      emit(op.br(0)); emit(op.end); emit(op.end);
+      lg(R); ls(6); lg(TK); ls(7); k32(0); ls(1);
+      lg(0); k32(-65536); emit(op.i32_and); lg(B); emit(op.i32_or); ls(0);
+      // 旗標＝最後一圈 add edi,2（在 cmp 之後）：T1=edi 結果，CF=回繞，OF=有號溢位
+      lg(TK); ls(T1);
+      lg(T1); emit(op.i32_eqz); ls(ZF);
+      lg(T1); k32(31); emit(op.i32_shr_s); ls(SF);
+      lg(T1); k32(2); emit(op.i32_lt_u); ls(CF);
+      lg(T1); k32(0x80000000); emit(op.i32_eq); ls(OF);
+      lg(T1); lg(T1); k32(4); emit(op.i32_shr_u); emit(op.i32_xor); ls(T1);
+      lg(T1); lg(T1); k32(2); emit(op.i32_shr_u); emit(op.i32_xor); ls(T1);
+      lg(T1); lg(T1); k32(1); emit(op.i32_shr_u); emit(op.i32_xor); k32(1); emit(op.i32_and); emit(op.i32_eqz); ls(PFL); pfClear();
+      k32(m.fall); ls(CUR); emit(op.br(2 + dispDepth));
+      emit(op.end);
+    };
+
     const tLive0 = tm ? nowMs() : 0;
     if (tm) tm.setupMs += tLive0 - tTr0;
     // ---- 節點：每條指令一個；startOf：區塊起點 eip → 第一個節點 ----
@@ -5921,6 +6193,16 @@
           if (hp.match) emitHeuristicPalette16(hp.match);
         }
       }   // §2.272 z-span fill bulk, fallback original loop   // §2.271 byte-xor80 bulk（SNDDMA paint），不成立落回原迴圈
+      if (!selfLoop && heurOn) {   // alpha50 跨 block 家族（head block 入口匹配，guard 不過落回原迴圈）
+        const ha = heuristicAlpha(sc, eip);
+        if (heurCtr) { heurCtr.heuristicScore = (heurCtr.heuristicScore || 0) + ha.score; if (ha.match) { heurCtr.matchedAlpha = (heurCtr.matchedAlpha || 0) + 1; heurCtr.saved++; } else if (ha.score >= 8) heurCtr.declineAlpha = (heurCtr.declineAlpha || 0) + 1; }
+        if (ha.match) emitHeuristicAlpha(ha.match, eip);
+        else {
+          const hc = heuristicColorkey(sc, eip);
+          if (heurCtr) { heurCtr.heuristicScore = (heurCtr.heuristicScore || 0) + hc.score; if (hc.match) { heurCtr.matchedColorkey = (heurCtr.matchedColorkey || 0) + 1; heurCtr.saved++; } else if (hc.score >= 6) heurCtr.declineColorkey = (heurCtr.declineColorkey || 0) + 1; }
+          if (hc.match) emitHeuristicColorkey(hc.match);
+        }
+      }
       if (selfLoop) {
         emit(op.loop);
         // 自我跳躍的迴圈頭：燃料；離開時續跑點是本區塊起點（CUR 還是 eip）。深度：if、內層 loop、分派 if、外層 loop、block

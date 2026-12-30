@@ -14,9 +14,11 @@ const tag = (v) => { const s = String.fromCharCode(v & 255, (v >>> 8) & 255, (v 
 /** start(cpu, { now, maxCalls, frames() → 畫面總數, io() → 讀檔累計毫秒, program }) → { stop() → 文字, stats() } */
 function start(cpu, o = {}) {
   if (cpu.runLog) throw new Error('已經在錄了');
-  const now = o.now || (() => performance.now()), max = o.maxCalls || 60000, S = cpu.S, t0 = now(), T = new Float64Array(max * 2), A = new Uint32Array(max * W);
+  const level = ['light', 'pattern', 'trace'].includes(o.level) ? o.level : 'light', sample = level !== 'light',
+    now = o.now || (() => performance.now()), max = level === 'trace' ? (o.maxCalls || 60000) : 0, S = cpu.S, t0 = now(), T = new Float64Array(max * 2), A = new Uint32Array(max * W);
   const frames = o.frames || (() => 0), io = o.io || (() => 0), queue = o.queue || (() => ({})), st = cpu.stats || {};
   const kinds = new Map(), names = [], sums = [], secs = [], hot = new Map(), page = new Map(), guestByTid = new Map(); let n = 0, calls = 0, samples = 0, lastS = 0, cut = false;
+  const heurNow = () => { try { return Object.assign({}, (cpu.stats && cpu.stats.jitBfs && cpu.stats.jitBfs.heuristic) || {}); } catch (_) { return {}; } }, heur0 = heurNow();
   const kindOf = (vec, op) => {
     const k = vec * 4294967296 + op; let i = kinds.get(k); if (i !== undefined) return i;
     let nm = null; if (vec === 0x2e && cpu.sysName) { nm = cpu.sysName(op); nm = nm && (nm.name || nm); } if (typeof nm !== 'string') nm = vec === 0xfa ? '繪圖:' + tag(op) : 'int' + hex(vec) + ':' + hex(op);
@@ -33,9 +35,9 @@ function start(cpu, o = {}) {
     if (!on) return prevRun.call(cpu, eip, budget);
     const was = guest; nest++; cut = false; turn(true); const a = now();
     let tid = 0; try { tid = cpu.dv.getUint32((S[20] >>> 0) + 0x24, true); } catch (_) { /* 還沒有執行緒區塊 */ }
-    try { const r = prevRun.call(cpu, eip, budget); if (!cut && r && r.reason === 'budget') { const t = now(); if (t - lastS >= SAMPLE_MS) { lastS = t; const e = r.eip >>> 0; hot.set(e, (hot.get(e) || 0) + 1); samples++; } } return r; }
+    try { const r = prevRun.call(cpu, eip, budget); if (sample && !cut && r && r.reason === 'budget') { const t = now(); if (t - lastS >= SAMPLE_MS) { lastS = t; const e = r.eip >>> 0; hot.set(e, (hot.get(e) || 0) + 1); samples++; } } return r; }
     catch (e) { // coop 緒多以 CoopYield 讓出、不以 budget 停，舊取樣永遠看不到音樂緒（mss32/MP3DEC 占比假性近零）；yield 點也取樣
-      const t = now(); if (t - lastS >= SAMPLE_MS && globalThis.__coopTrap) { lastS = t; const eip2 = globalThis.__coopTrap.eip >>> 0; hot.set(eip2, (hot.get(eip2) || 0) + 1); samples++; } throw e; }
+      const t = now(); if (sample && t - lastS >= SAMPLE_MS && globalThis.__coopTrap) { lastS = t; const eip2 = globalThis.__coopTrap.eip >>> 0; hot.set(eip2, (hot.get(eip2) || 0) + 1); samples++; } throw e; }
     finally { nest--; const t = turn(was); childMs += t - a; guestByTid.set(tid, (guestByTid.get(tid) || 0) + (t - a)); second(t); }
   };
   const int = (vec, c) => {
@@ -60,7 +62,7 @@ function start(cpu, o = {}) {
     const at = (v) => { v >>>= 0; const m = mods.find((x) => v >= x.base && v < x.base + x.size); if (!m) return hex(v); let l = ex.get(m.base); if (!l) { try { l = exportsOf(cpu, m.base); } catch (_) { l = []; } ex.set(m.base, l); }
       const r = v - m.base; let a = 0, b = l.length; while (a < b) { const c = (a + b) >> 1; if (l[c].rva <= r) a = c + 1; else b = c; } const e = a ? l[a - 1] : null; return m.name + '+' + hex(r) + (e && e.name && r - e.rva < 0x4000 ? '（' + e.name + '+' + hex(r - e.rva) + '）' : ''); };
     const T1 = (all[1] || ms) / 1000, pct = (v) => f1(100 * v / (T1 * 1000)) + '%';
-    out.push('# Wine 執行紀錄', '程式：' + (o.program || '?'), '長度：' + f1(ms / 1000) + ' 秒　畫面：' + (all[2] || 0) + ' 張（平均每秒 ' + f1((all[2] || 0) / T1) + '）　呼叫：' + calls + ' 次（平均每秒 ' + Math.round(calls / (ms / 1000)) + '）',
+    out.push('# Wine 執行紀錄', '程式：' + (o.program || '?'), '錄製等級：' + ({ light: '輕量（FPS／呼叫計數／各緒分帳）', pattern: 'Pattern（熱迴圈形狀／家族命中近失／呼叫排行）', trace: '完整 trace（逐次呼叫指令流，離線驗證用）' }[level]), '長度：' + f1(ms / 1000) + ' 秒　畫面：' + (all[2] || 0) + ' 張（平均每秒 ' + f1((all[2] || 0) / T1) + '）　呼叫：' + calls + ' 次（平均每秒 ' + Math.round(calls / (ms / 1000)) + '）',
       '錄製本身會讓程式慢一點；要看真正的速度，請看標題列的每秒張數。', '', '## 時間花在哪裡',
       '程式自己的程式碼（模擬的 x86）：' + pct((all[3] || 0) - (all[5] || 0)), '翻譯與編譯程式碼：' + pct(all[5] || 0) + '（' + (all[6] || 0) + ' 段）', 'Windows 呼叫、繪圖、等待：' + pct(all[4] || 0) + '（其中讀檔 ' + pct(all[7] || 0) + '）', '', '## 每秒',
       '秒\t畫面\t程式碼毫秒\t編譯毫秒\t編譯段數\t呼叫毫秒\t讀檔毫秒\t逐條解讀的指令（千）\t呼叫次數\t快取剩餘\t預編佇列\t快取條目\t新增put\t載入preload\t淘汰evict\tjit佇列\t快取選入總量\t快取放棄\tSMC事件\tSMC頁\tSMC編譯');
@@ -69,15 +71,21 @@ function start(cpu, o = {}) {
     [...guestByTid].sort((a, b) => b[1] - a[1]).forEach(([tid, v]) => out.push([tid.toString(16), f1(v)].join('\t')));
     out.push('', '## 呼叫排行（依花的時間；等待也算在內）', '名稱\t次數\t總毫秒\t平均微秒\t最長毫秒');
     names.map((nm, i) => [nm, sums[i]]).sort((a, b) => b[1].ms - a[1].ms).slice(0, 60).forEach(([nm, s]) => out.push([nm, s.n, f1(s.ms), Math.round(s.ms * 1000 / (s.n || 1)), f1(s.max)].join('\t')));
+    if (level !== 'light') { const h0 = heur0, h1 = heurNow(); out.push('', '## Pattern 家族命中／近失（錄製期間增量，compile-time 計數）', '家族\t命中\t近失');
+      [['fill', 'matched', 'declineShape'], ['palette16', 'matchedPalette16', 'declinePalette16'], ['alpha50', 'matchedAlpha', 'declineAlpha'], ['colorkey', 'matchedColorkey', 'declineColorkey']].forEach(([nm, a, b]) => out.push([nm, (h1[a] || 0) - (h0[a] || 0), (h1[b] || 0) - (h0[b] || 0)].join('\t'))); }
+    if (level !== 'light') {
     // 相鄰的位址（同一個 256 位元組）合在一起，才看得出是哪個函式
     const g = new Map(); for (const [e, c] of hot) { const k = e >>> 8, x = g.get(k) || { n: 0, top: 0, e: 0 }; x.n += c; if (c > x.top) { x.top = c; x.e = e; } g.set(k, x); }
     for (const [e, c] of hot) { const m = mods.find((x) => e >= x.base && e < x.base + x.size), k = m ? m.name : '其他'; page.set(k, (page.get(k) || 0) + c); }
     out.push('', '## 執行的指令：各檔案占的比例（約每毫秒取樣一次，共 ' + samples + ' 次）'); [...page].sort((a, b) => b[1] - a[1]).slice(0, 20).forEach(([k, c]) => out.push(f1(100 * c / (samples || 1)) + '%\t' + k));
     out.push('', '## 執行的指令：最熱的位置', '比例\t位置\t最常停的位址\t機器碼（從那個位址起）');
     [...g.values()].sort((a, b) => b.n - a.n).slice(0, 60).forEach((x) => { let b = ''; try { for (let i = 0; i < 32; i++) b += cpu.dv.getUint8(x.e + i).toString(16).padStart(2, '0'); } catch (_) { /* 已經不在 */ } out.push([f1(100 * x.n / (samples || 1)) + '%', at(x.e), hex(x.e), b].join('\t')); });
+    }
+    if (level === 'trace') {
     out.push('', '## 逐次呼叫' + (calls > n ? '（只列前 ' + n + ' 次，之後的只算進上面的統計）' : ''), '毫秒\t執行緒\t名稱\t返回值\t花的微秒\t參數\t呼叫位置');
     const loc = new Map(); for (let i = 0; i < n; i++) { const w = i * W, e = A[w + 1]; let l = loc.get(e); if (l === undefined) { l = at(e); loc.set(e, l); }
       const args = []; for (let q = 0; q < NARG; q++) args.push(A[w + 6 + q].toString(16)); out.push([f1(T[i * 2]), A[w + 2].toString(16), '  '.repeat(Math.max(0, A[w + 3] - 1)) + names[A[w]], hex(A[w + 4]), Math.round(T[i * 2 + 1] * 1000), args.join(' '), l].join('\t')); }
+    }
     return out.join('\n') + '\n';
   }
   cpu.runLog = api; return api;

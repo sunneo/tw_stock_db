@@ -74,6 +74,11 @@
         p.appendChild(el('p', null, '錄什麼')); [['video', '影片（含聲音）', ''], ['log', '執行紀錄（文字檔）', '系統呼叫、執行中的程式碼、每秒統計，用來找慢的原因；錄的時候會慢一點']].forEach(function (k) {
           var b = btn(function () { o.choice.setKind(k[0]); shut(); label(); }); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(k[0] === kind())); b.setAttribute('data-kind', k[0]); b.appendChild(doc.createTextNode(k[1])); if (k[2]) b.appendChild(el('small', null, k[2])); p.appendChild(b); });
       }
+      if (o.log && kind() === 'log') {
+        p.appendChild(el('p', null, '錄製等級'));
+        [['light', '輕量', 'FPS／呼叫計數／各緒分帳，拖慢小（預設）'], ['pattern', 'Pattern', '熱迴圈形狀／家族命中近失／呼叫排行'], ['trace', '完整 trace', '逐次呼叫指令流，離線驗證用，拖慢較多']].forEach(function (k) {
+          var b = btn(function () { if (o.choice.setLevel) o.choice.setLevel(k[0]); shut(); label(); }); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(k[0] === level())); b.setAttribute('data-level', k[0]); b.appendChild(doc.createTextNode(k[1])); b.appendChild(el('small', null, k[2])); p.appendChild(b); });
+      }
       p.appendChild(el('p', null, '存到')); place(); ui.more.setAttribute('aria-expanded', 'true');
       Promise.resolve(o.dests()).then(function (list) {
         if (pop !== p) return; var now = pick(list);
@@ -82,6 +87,7 @@
       }, function (e) { if (pop === p) p.appendChild(el('p', null, '清單讀不出來：' + String((e && e.message) || e))); });
     }
     function kind() { return o.log && o.choice.kind() === 'log' ? 'log' : 'video'; }
+    function level() { var v = o.choice.level && o.choice.level(); return ['light', 'pattern', 'trace'].indexOf(v) >= 0 ? v : 'light'; }
     function pick(list) { var id = o.choice.get(); return list.filter(function (d) { return d.id === id; })[0] || list[0]; }   // 選過的資料夾已經取消授權：回到第一個
     function label() {
       if (!ui) return; var on = !!rec, t = saving ? '儲存中…' : opening ? '準備中…' : on ? clock(Date.now() - rec.at) + ' 停止' : kind() === 'log' ? '錄製紀錄' : '錄製';
@@ -89,7 +95,7 @@
     }
     function startLog() {
       if (rec || saving || opening || dead) return Promise.resolve(false); shut(); opening = true; label();
-      return o.log.start().then(function () { opening = false; rec = { at: Date.now(), log: true }; rec.tick = win.setInterval(label, 500); label(); return true; }, function (e) { opening = false; label(); tip('執行紀錄開不起來：' + String((e && e.message) || e), true); return false; });
+      return o.log.start(level()).then(function () { opening = false; rec = { at: Date.now(), log: true }; rec.tick = win.setInterval(label, 500); label(); return true; }, function (e) { opening = false; label(); tip('執行紀錄開不起來：' + String((e && e.message) || e), true); return false; });
     }
     function stopLog(j) {
       win.clearInterval(j.tick); rec = null; saving = true; label(); var ms = Date.now() - j.at;

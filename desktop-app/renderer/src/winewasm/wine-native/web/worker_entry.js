@@ -75,7 +75,7 @@ function pushRecord(m) {
   const cpu = globalThis.__wineCpu, say = (x) => self.postMessage(Object.assign({ type: 'record', op: m.op }, x));
   try {
     if (!cpu || !recInfo) throw new Error('程式還沒開始執行');
-    if (m.op === 'start') { require('../run_log.js').start(cpu, { now: realNow, program: recInfo.program, frames: () => recInfo.frames, io: recInfo.io, queue: recInfo.queue }); say({ ok: true }); return; }
+    if (m.op === 'start') { require('../run_log.js').start(cpu, { now: realNow, level: m.level, program: recInfo.program, frames: () => recInfo.frames, io: recInfo.io, queue: recInfo.queue }); say({ ok: true }); return; }
     if (!cpu.runLog) throw new Error('沒有在錄'); const bytes = new TextEncoder().encode(cpu.runLog.stop()); self.postMessage({ type: 'record', op: 'stop', ok: true, bytes }, [bytes.buffer]);
   } catch (e) { say({ ok: false, reason: String((e && e.message) || e) }); }
 }
