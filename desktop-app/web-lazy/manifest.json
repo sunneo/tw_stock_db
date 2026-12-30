@@ -30,8 +30,8 @@
    "names": [
     "FA_PY_EXAMPLES"
    ],
-   "size": 2169979,
-   "md5": "39adc1fb1373d439e8a128f593b939c9"
+   "size": 2170825,
+   "md5": "ccf3f847f2cd903402dcf2cda767beeb"
   },
   "wine": {
    "file": "chunks/wine.js",
@@ -46,8 +46,8 @@
    "names": [
     "FA_WINE_CONSOLE_SRC"
    ],
-   "size": 3376300,
-   "md5": "1e227e65312ad3502eb4df8745602b47"
+   "size": 3383428,
+   "md5": "81f9befe05c85359431eff0b5f46e92f"
   },
   "headsvc": {
    "file": "chunks/headsvc.js",
