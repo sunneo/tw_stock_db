@@ -270,6 +270,10 @@ async function runConsole(msg, post) {
   for (const [k, v] of Object.entries(shimInj.files)) {
     const base = k.split('/').pop();
     if (/\.snp$/i.test(base) && !(base in A.dlls)) { dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
+    // shim 也放進 system32 樹：已安裝程式的 exe 目錄在 C 槽（不在 /.wine-exe），
+    // native override 的 ddraw/dsound 等在 exe 目錄找不到時要能在 system32 找到 shim，
+    // 否則載入直接 c0000135（天地劫實測：bink/mss 都 map 了，ddraw/dsound 沒出現）
+    if (/\.dll$/i.test(base)) { dllTree[base] = v; dllTree2['i386-windows/' + base] = v; dllTree2[base] = v; }
   }
   for (const [k, v] of Object.entries(A.nls)) nlsTree[k] = k === 'c_950.nls' && process.env.WINE_SYSTEM_LOCALE === 'zh_TW' ? patchBig5Space(v) : v;
   // 整棵載入的程式資料夾（msg.exePath＝exe 在終端機裡的絕對路徑）：整個資料夾掛在 exe 旁邊（/.wine-exe，可寫覆蓋層），
