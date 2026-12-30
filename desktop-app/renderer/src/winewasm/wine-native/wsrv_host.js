@@ -111,7 +111,9 @@ class Wsrv {
     if (!p) return '';
     const u = this.u8(); let e = p;
     while (u[e] !== 0) e++;
-    return Buffer.from(u.subarray(p, e)).toString('latin1');
+    const raw = Buffer.from(u.subarray(p, e));
+    const s = raw.toString('utf8');
+    return Buffer.from(s, 'utf8').equals(raw) ? s : raw.toString('latin1');   // 路徑是 UTF-8；不是合法 UTF-8 的位元組串維持 latin1
   }
   bytes(p, n) { return Uint8Array.from(this.u8().subarray(p, p + n)); }
   putBytes(p, arr) { this.u8().set(arr, p); }
@@ -865,7 +867,7 @@ function LIBC(w) {
     w.vcwd = o.path; return 0;
   };
   L.getcwd = (bufP, size) => {
-    const s = Buffer.from(w.vcwd + '\0', 'latin1');
+    const s = Buffer.from(w.vcwd + '\0', 'utf8');
     if (s.length > size) { setErr(34); return 0; }
     w.putBytes(bufP, s); return bufP;
   };
@@ -893,7 +895,7 @@ function LIBC(w) {
     const oh = ovlRel(abs);   // 只在覆蓋層裡的子資料夾還沒有本機副本：也算存在，否則伺服端沒有檔名可用，刪除與改名都做不成
     if (!fs.existsSync(hp) && !fs.existsSync(path.dirname(hp)) && !(oh && !oh.ov.whiteouts.has(oh.rel) && oh.ov.stat(oh.rel))) { setErr(ENOENT); return 0; }
     const dst = resP || w.malloc(abs.length + 1);
-    w.putBytes(dst, Buffer.from(abs + '\0', 'latin1'));
+    w.putBytes(dst, Buffer.from(abs + '\0', 'utf8'));
     return dst;
   };
   // symlink：Windows 上建立符號連結需要權限；記入虛擬表並回 0（路徑解析尚未跟隨此表，見 PLAN §18）
@@ -906,7 +908,7 @@ function LIBC(w) {
   L.readlink = (pathP, buf, size) => {
     const t = w.symlinks && w.symlinks.get(absOf(w.cstr(pathP)));
     if (t === undefined) { setErr(ENOENT); return -1; }
-    const b = Buffer.from(t, 'latin1'); const n = Math.min(b.length, size);
+    const b = Buffer.from(t, 'utf8'); const n = Math.min(b.length, size);
     w.putBytes(buf, Uint8Array.from(b.subarray(0, n))); return n;
   };
   L.unlink = (pathP) => {
@@ -1738,13 +1740,13 @@ function LIBC(w) {
   L.fdopendir = (fd) => {
     const o = w.fds.get(fd);
     if (!o || o.t !== 'dir') { setErr(ENOTDIR); return 0; }
-    const p = Buffer.from(o.path + '\0', 'latin1'); const q = w.malloc(p.length); w.putBytes(q, p);
+    const p = Buffer.from(o.path + '\0', 'utf8'); const q = w.malloc(p.length); w.putBytes(q, p);
     return openDir(q);
   };
   const readdir = (dp) => {
     const d = dirs.get(dp); if (!d) { setErr(EBADF); return 0; }
     if (d.i >= d.names.length) return 0;
-    const nm = Buffer.from(d.names[d.i++], 'latin1');
+    const nm = Buffer.from(d.names[d.i++], 'utf8');
     const b = d.buf, dv = w.dv();
     w.u8().fill(0, b, b + 280);
     dv.setBigUint64(b, BigInt(d.i), true);
