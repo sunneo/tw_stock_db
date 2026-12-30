@@ -500,11 +500,12 @@ function patchCloudflareWording(root) {
     const older = hist.filter((h) => h && String(h.version) !== remote);
     if (!older.length && !mine) return html;
     html += `<div style="border-top:1px solid #2d3748; margin:0 0 12px 0;"></div>`;
+    const upToDate = mine && remote && mine === remote;   // 已是最新：點開也要看得到前一版有什麼
     older.forEach((h, i) => {
       const v = String(h.version);
-      if (mine && v === mine) html += section("我的前一版", v, h.notes);
-      else if (mine && +v < +mine) { /* 比我的版本還舊：不是我錯過的，不列 */ }
-      else html += section(i === 0 ? "前一版" : "錯過的版本", v, h.notes);
+      if (!upToDate && mine && v === mine) html += section("我的前一版", v, h.notes);
+      else if (!upToDate && mine && +v < +mine) { /* 比我的版本還舊：不是我錯過的，不列 */ }
+      else html += section(i === 0 ? "前一版" : (upToDate ? "更早版本" : "錯過的版本"), v, h.notes);
     });
     if (mine && mine !== remote && !older.some((h) => String(h.version) === mine)) {
       html += section("我的前一版", mine, "（這一版的說明不在線上清單裡）");
