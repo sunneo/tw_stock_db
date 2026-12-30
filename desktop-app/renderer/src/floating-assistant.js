@@ -163559,7 +163559,7 @@ ${sourceTool.handlerScript}
                 const b = el('button', 'display:flex;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;cursor:pointer;border-radius:4px;font:inherit;color:inherit;', (it.glyph ? it.glyph + ' ' : '') + it.label);
                 b.type = 'button'; if (it.disabled) { b.disabled = true; b.style.opacity = '.45'; b.style.cursor = 'default'; }
                 b.onmouseenter = () => { if (!it.disabled) b.style.background = '#2563eb', b.style.color = '#fff'; };
-                b.onmouseleave = () => { b.style.background = ''; b.style.color = ''; };
+                b.onmouseleave = () => { b.style.background = 'transparent'; b.style.color = ''; };
                 b.onclick = () => { closeMenus(); if (it.fn) Promise.resolve(it.fn()).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
                 menu.append(b);
             }
@@ -163904,7 +163904,7 @@ ${sourceTool.handlerScript}
         // ---- 圖示 ----
         let selectedIcon = null;
         const selectIcon = (b) => {
-            if (selectedIcon) { selectedIcon.style.background = ''; selectedIcon.style.outline = ''; }
+            if (selectedIcon) { selectedIcon.style.background = 'transparent'; selectedIcon.style.outline = ''; }
             selectedIcon = b;
             if (b) { b.style.background = 'rgba(0,120,215,.45)'; b.style.outline = '1px dotted rgba(255,255,255,.9)'; }
         };
@@ -164933,7 +164933,13 @@ ${sourceTool.handlerScript}
         // rootless：外層 @gui 視窗的大小＝Wine 頂層視窗的可見矩形（不含 Wine 的標題列與外框，由 wasmdrv 的 pGetWindowStyleMasks 去掉）；
         // ox／oy 是該視窗的螢幕位置，滑鼠座標要加回（見 drainWineInput）。舊資產不送 gui_window，就照舊依表面大小建立。
         // 外框預設高度是 520（彈出前的版面），要自己給：畫布隨外框寬度縮放（彈出視窗最窄 240、左右邊距共 26），外加標題列與邊距 59
-        const guiFitWidth = (w) => Math.max(240, Math.min(w + 26, 1100));   // +26＝外框左右邊距：畫布盡量 1:1
+        const guiScale = (w, h) => {   // 小視窗（calc 等）放大顯示；遊戲尺寸（>=560）維持 1:1，不破壞全螢幕遊戲
+            let s = w <= 360 ? 2 : w < 560 ? 1.5 : 1;
+            const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280, vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+            s = Math.min(s, Math.max(1, (vw * 0.92 - 26) / w), Math.max(1, (vh * 0.92 - 59) / Math.max(1, h || w)));
+            return s;
+        };
+        const guiFitWidth = (w, h) => Math.max(240, Math.min(Math.round(w * guiScale(w, h)) + 26, 1400));   // +26＝外框左右邊距
         // 狀態存檔：登記在頁面上，同一頁的其他終端機用 winestate 也操作得到；視窗程式另外在主視窗標題列放按鈕（state_ui.js），兩邊共用 proc.jobs
         let stateUi = null, proc = null, stopRun = null; const wineStates = typeof FaWineState !== 'undefined' && FaWineState ? {
             mount: () => { if (!stateUi) return; const g = guiWins.get(guiMainHwnd); if (g && !g.closed) stateUi.mount(document.querySelector('[data-window="' + g.id + '"]')); else stateUi.unmount(); },
@@ -164979,13 +164985,13 @@ ${sourceTool.handlerScript}
             });
             recUi.mount(view);
         };
-        const guiFitHeight = (w, h) => Math.max(120, Math.min(1600, Math.round((guiFitWidth(w) - 26) * h / w) + 59));
+        const guiFitHeight = (w, h) => Math.max(120, Math.min(1600, Math.round((guiFitWidth(w, h) - 26) * h / w) + 59));
         const guiOpen = async (hwnd, w, h, fixed) => {
             const id = 'wine' + guiRun + 'h' + hwnd.toString(16), node = 'c1';
             const con = guiCons.has(hwnd), g = { id, node, hwnd, ox: 0, oy: 0, w, h, fixed, con, canvas: new OffscreenCanvas(w, h) };
             g.ctx = g.canvas.getContext('2d'); guiWins.set(hwnd, g);
             if (guiMainHwnd === null && !con) guiMainHwnd = hwnd;
-            await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: guiFitWidth(w), height: guiFitHeight(w, h) }, session);
+            await this._pyBridgeGui('open', { id, title: filename + '（Wine）', width: guiFitWidth(w, h), height: guiFitHeight(w, h) }, session);
             await this._pyBridgeGui('add', { id, parent: 'root', node: { id: node, kind: 'canvas', width: w, height: h, fit: true, grow: 1, ime: true } }, session);
             if (wineStates) wineStates.mount();
             wineRecMount();
@@ -165061,7 +165067,7 @@ ${sourceTool.handlerScript}
                 try { await this._pyBridgeGui('close', { id: g.id }, session); } catch (_) { /* 已不存在 */ }
                 g.canvas = new OffscreenCanvas(m.w, m.h); g.ctx = g.canvas.getContext('2d');
                 g.ctx.drawImage(old, 0, 0);
-                await this._pyBridgeGui('open', { id: g.id, title: filename + '（Wine）', width: guiFitWidth(m.w), height: guiFitHeight(m.w, m.h) }, session);
+                await this._pyBridgeGui('open', { id: g.id, title: filename + '（Wine）', width: guiFitWidth(m.w, m.h), height: guiFitHeight(m.w, m.h) }, session);
                 await this._pyBridgeGui('add', { id: g.id, parent: 'root', node: { id: g.node, kind: 'canvas', width: m.w, height: m.h, fit: true, grow: 1, ime: true } }, session);
                 if (wineStates) wineStates.mount();   // 重開後是新的標題列
                 wineRecMount();
