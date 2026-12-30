@@ -163490,40 +163490,408 @@ ${sourceTool.handlerScript}
             return URL.createObjectURL(new Blob([ico], { type: 'image/x-icon' }));
         } catch (_) { return null; }
     }
-    // wine desktop：虛擬桌面。我的電腦（C:／D:）、檔案總管（家目錄 /work 與 /mnt 資料夾）、已安裝程式圖示；
-    // 雙擊光碟上的 SETUP.EXE 看得到安裝進度（InstallShield 引擎，進度條在桌面裡），雙擊一般 exe 直接執行，
-    // 雙擊 .iso 掛到 D:。安裝／執行都走既有路徑（_terminalWineSetup／_terminalWineInstalled／_terminalWine），
-    // 只是把「打指令」換成「點圖示」，體驗跟當年在 Windows 上一致。
+    // wine desktop：虛擬桌面（有桌面特色版）。圖示（我的電腦／檔案總管／光碟／winecfg／regedit／notepad／
+    // 已安裝程式／C 槽桌面檔案）可拖曳、單擊 highlight、雙擊開啟；開始功能表（附屬應用程式＋遊樂場
+    // 踩地雷／接龍）、右鍵選單新增檔案、桌面設定（字體／背景圖片與填滿方式）持久化在
+    // advancedSettings.terminal.wineDesktop；視窗可拖曳、點擊置前（z-index：桌面 0＜圖示 1＜視窗 10+
+    // ＜開始功能表 5000＜右鍵選單 6000＜modal 7000）。安裝／執行走既有路徑。
     async _terminalWineDesktop(session, args, guiTimeoutSec) {
         const say = (s) => session.term.write(String(s).replace(/\n/g, '\r\n') + '\r\n');
         if (typeof document === 'undefined' || !document.body) { say('wine desktop 需要視窗環境'); this._terminalSetExit(session, 1); return 1; }
         const old = document.querySelector('.fa-wine-desktop'); if (old) old.remove();
         const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; };
-        const box = el('div', 'position:fixed;inset:3% 3%;box-sizing:border-box;background:#008080;color:#fff;border:1px solid rgba(0,0,0,.35);border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,.45);font:14px system-ui,"Microsoft JhengHei",sans-serif;display:flex;flex-direction:column;overflow:hidden;');
+        const cfgAll = () => (this.advancedSettings && this.advancedSettings.terminal) || {};
+        const cfg = () => Object.assign({ font: 'system-ui,"Microsoft JhengHei",sans-serif', fontSize: 14, bgColor: '#008080', wallpaper: '', wallpaperMode: 'fill', iconPos: {} }, cfgAll().wineDesktop || {});
+        const saveCfg = (patch) => { const next = Object.assign(cfg(), patch); this.advancedSettings.terminal = Object.assign({}, cfgAll(), { wineDesktop: next }); try { this._saveAdvancedSettings(); } catch (_) { /* 設定存不下就只活在這次 */ } return next; };
+        let S = cfg();
+        const box = el('div', 'position:fixed;inset:3% 3%;box-sizing:border-box;color:#fff;border:1px solid rgba(0,0,0,.35);border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;');
         box.className = 'fa-wine-desktop'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Wine 虛擬桌面');
-        const bar = el('div', 'display:flex;align-items:center;padding:8px 8px 8px 14px;background:#000080;font-weight:600;flex:none;');
+        const bar = el('div', 'display:flex;align-items:center;padding:8px 8px 8px 14px;background:#000080;font-weight:600;flex:none;z-index:8000;position:relative;');
         const x = el('button', 'margin-left:auto;border:0;background:transparent;color:#fff;font-size:18px;line-height:1;padding:4px 10px;cursor:pointer;', '×');
-        x.type = 'button'; x.title = '關閉虛擬桌面'; x.onclick = () => box.remove();
+        x.type = 'button'; x.title = '關閉虛擬桌面';
         bar.append(el('span', '', 'Wine 虛擬桌面'), x); box.append(bar);
-        const main = el('div', 'display:flex;flex:1;min-height:0;');
-        const icons = el('div', 'width:112px;flex:none;padding:14px 6px;display:flex;flex-direction:column;gap:14px;overflow-y:auto;');
-        const pane = el('div', 'flex:1;min-width:0;margin:14px 14px 14px 0;background:#fff;color:#1f2328;border-radius:6px;display:none;flex-direction:column;overflow:hidden;');
-        const addr = el('div', 'display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(0,0,0,.12);flex:none;');
-        const upBtn = el('button', 'border:1px solid rgba(0,0,0,.25);background:#f0f0f0;border-radius:4px;padding:3px 10px;cursor:pointer;', '↑ 上一層');
-        const addrText = el('span', 'font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
-        addr.append(upBtn, addrText);
-        const list = el('div', 'flex:1;overflow-y:auto;padding:6px;');
-        pane.append(addr, list);
-        const status = el('div', 'flex:none;padding:6px 14px;background:#c0c0c0;color:#1f2328;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
-        main.append(icons, pane); box.append(main, status);
+        const surface = el('div', 'position:relative;flex:1;min-height:0;overflow:hidden;z-index:0;');
+        const iconLayer = el('div', 'position:absolute;inset:0;z-index:1;');
+        surface.append(iconLayer); box.append(surface);
+        const taskbar = el('div', 'flex:none;display:flex;align-items:center;gap:8px;padding:5px 8px;background:#c0c0c0;color:#1f2328;z-index:8000;position:relative;border-top:1px solid rgba(255,255,255,.7);');
+        const startBtn = el('button', 'border:1px outset #fff;background:#c0c0c0;font-weight:700;padding:5px 16px;cursor:pointer;border-radius:3px;', '🪟 開始');
+        const taskBtns = el('div', 'display:flex;gap:6px;flex:1;min-width:0;overflow-x:auto;');
+        const clock = el('span', 'font-size:12px;padding:4px 8px;border:1px inset #fff;white-space:nowrap;');
+        taskbar.append(startBtn, taskBtns, clock); box.append(taskbar);
+        const status = el('div', 'flex:none;padding:5px 14px;background:#c0c0c0;color:#1f2328;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:8000;position:relative;');
+        box.append(status);
         document.body.append(box);
         if (typeof FaWin !== 'undefined' && FaWin.nextTermZ) box.style.zIndex = FaWin.nextTermZ(box) || 2147482950; else box.style.zIndex = 2147482950;
         const pf = this._winePrefixFap(session);
         const env = (k) => String((session.userExportedEnv && session.userExportedEnv.get(k)) || '').trim();
         const setStatus = (s) => { status.textContent = s; };
-        setStatus('C: 在 ' + (pf ? pf.describe : '保存區（OPFS/IndexedDB）') + '　D: ' + (env('WINE_CDROM_ISO') || env('WINE_CDROM') || '（尚未掛載，雙擊 .iso 掛載）'));
-        let cur = { kind: 'root', dir: '' }, dCache = null;
-        const iconFor = (e) => e.dir ? '📁' : /\.exe$/i.test(e.name) ? '🪟' : /\.iso$/i.test(e.name) ? '💿' : /\.dll$/i.test(e.name) ? '🧩' : '📄';
+        const tickClock = () => { const d = new Date(); clock.textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+        tickClock(); const clockTimer = setInterval(tickClock, 20000);
+        x.onclick = () => { clearInterval(clockTimer); box.remove(); };
+        const applySettings = () => {
+            box.style.fontFamily = S.font; box.style.fontSize = S.fontSize + 'px';
+            surface.style.backgroundColor = S.bgColor || '#008080';
+            if (S.wallpaper) {
+                surface.style.backgroundImage = 'url("' + S.wallpaper + '")';
+                const m = S.wallpaperMode;
+                surface.style.backgroundSize = m === 'stretch' ? '100% 100%' : m === 'center' ? 'auto' : m === 'tile' ? 'auto' : m === 'fit' ? 'contain' : 'cover';
+                surface.style.backgroundRepeat = m === 'tile' ? 'repeat' : 'no-repeat';
+                surface.style.backgroundPosition = 'center';
+            } else { surface.style.backgroundImage = ''; }
+        };
+        applySettings();
+        setStatus('C: 在 ' + (pf ? pf.describe : '保存區（OPFS/IndexedDB）') + '　D: ' + (env('WINE_CDROM_ISO') || env('WINE_CDROM') || '（尚未掛載，雙擊 .iso 掛載）') + '　單擊選取、雙擊開啟、拖曳移動圖示、右鍵選單');
+        let dCache = null, zTop = 10;
+        const wins = new Map();
+        const closeMenus = () => { surface.querySelectorAll('.fa-wd-menu').forEach((m) => m.remove()); };
+        const showMenu = (px, py, items, z) => {
+            closeMenus();
+            const menu = el('div', 'position:absolute;min-width:200px;background:#f5f5f5;color:#1f2328;border:1px solid rgba(0,0,0,.3);border-radius:6px;box-shadow:0 10px 32px rgba(0,0,0,.35);padding:4px;z-index:' + (z || 6000) + ';');
+            menu.className = 'fa-wd-menu';
+            for (const it of items) {
+                if (it.sep) { menu.append(el('div', 'height:1px;background:rgba(0,0,0,.15);margin:4px 2px;')); continue; }
+                if (it.head) { menu.append(el('div', 'padding:6px 10px 2px;font-size:12px;color:#57606a;font-weight:700;', it.head)); continue; }
+                const b = el('button', 'display:flex;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;cursor:pointer;border-radius:4px;font:inherit;color:inherit;', (it.glyph ? it.glyph + ' ' : '') + it.label);
+                b.type = 'button'; if (it.disabled) { b.disabled = true; b.style.opacity = '.45'; b.style.cursor = 'default'; }
+                b.onmouseenter = () => { if (!it.disabled) b.style.background = '#2563eb', b.style.color = '#fff'; };
+                b.onmouseleave = () => { b.style.background = ''; b.style.color = ''; };
+                b.onclick = () => { closeMenus(); if (it.fn) Promise.resolve(it.fn()).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
+                menu.append(b);
+            }
+            surface.append(menu);
+            const sr = surface.getBoundingClientRect();
+            menu.style.left = Math.max(4, Math.min(px, sr.width - menu.offsetWidth - 4)) + 'px';
+            menu.style.top = Math.max(4, Math.min(py, sr.height - menu.offsetHeight - 4)) + 'px';
+            return menu;
+        };
+        surface.addEventListener('pointerdown', (e) => { if (!e.target.closest('.fa-wd-menu')) closeMenus(); if (e.target === surface || e.target === iconLayer) selectIcon(null); });
+        const makeWindow = (id, title, w, h) => {
+            if (wins.has(id)) { const oldW = wins.get(id); oldW.win.style.display = 'flex'; oldW.win.style.zIndex = ++zTop; return oldW; }
+            const win = el('div', 'position:absolute;display:flex;flex-direction:column;background:#fff;color:#1f2328;border:1px solid rgba(0,0,0,.35);border-radius:8px;box-shadow:0 14px 44px rgba(0,0,0,.4);overflow:hidden;');
+            const sr = surface.getBoundingClientRect();
+            win.style.width = Math.min(w || 640, sr.width - 24) + 'px'; win.style.height = Math.min(h || 460, sr.height - 24) + 'px';
+            win.style.left = Math.max(8, 60 + (wins.size % 6) * 34) + 'px'; win.style.top = Math.max(8, 36 + (wins.size % 6) * 28) + 'px';
+            win.style.zIndex = ++zTop;
+            const tbar = el('div', 'display:flex;align-items:center;gap:6px;padding:7px 8px 7px 12px;background:#000080;color:#fff;font-weight:600;flex:none;cursor:move;user-select:none;touch-action:none;');
+            const minB = el('button', 'margin-left:auto;border:0;background:rgba(255,255,255,.18);color:#fff;width:28px;height:24px;cursor:pointer;border-radius:4px;', '—');
+            const closeB = el('button', 'border:0;background:rgba(255,255,255,.18);color:#fff;width:28px;height:24px;cursor:pointer;border-radius:4px;', '×');
+            minB.type = closeB.type = 'button'; minB.title = '最小化'; closeB.title = '關閉';
+            tbar.append(el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', title), minB, closeB);
+            const body = el('div', 'flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;');
+            win.append(tbar, body); surface.append(win);
+            const tb = el('button', 'border:1px outset #fff;background:#e8e8e8;padding:4px 12px;cursor:pointer;border-radius:3px;white-space:nowrap;max-width:180px;overflow:hidden;text-overflow:ellipsis;', title);
+            tb.type = 'button'; taskBtns.append(tb);
+            const rec = { win, body, title };
+            wins.set(id, rec);
+            const front = () => { win.style.zIndex = ++zTop; };
+            win.addEventListener('pointerdown', front, true);
+            tb.onclick = () => { if (win.style.display === 'none') { win.style.display = 'flex'; front(); } else if (Number(win.style.zIndex) === zTop) win.style.display = 'none'; else front(); };
+            minB.onclick = () => { win.style.display = 'none'; };
+            closeB.onclick = () => { win.remove(); tb.remove(); wins.delete(id); };
+            tbar.addEventListener('pointerdown', (e) => {
+                if (e.target === minB || e.target === closeB) return;
+                front(); const sx = e.clientX - win.offsetLeft, sy = e.clientY - win.offsetTop;
+                const move = (ev) => { const r = surface.getBoundingClientRect(); win.style.left = Math.max(-win.offsetWidth + 80, Math.min(ev.clientX - sx, r.width - 60)) + 'px'; win.style.top = Math.max(0, Math.min(ev.clientY - sy, r.height - 36)) + 'px'; };
+                const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); };
+                document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+            });
+            return rec;
+        };
+        // ---- 檔案存取（C 槽桌面／home）----
+        const cPart = async (fn) => { const priv = await this._privOpen(); if (!priv || (!pf && priv.kind === 'memory')) throw new Error('C 槽目前只用記憶體，沒有保存的內容'); return this._wineCPart(session, priv, fn); };
+        const readTextTarget = async (t) => {
+            if (t.kind === 'c') return cPart(async (fs) => new TextDecoder('utf-8', { fatal: false }).decode(FaPrivFs.F.read(fs, '/drive_c/' + t.rel)));
+            const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+            return new TextDecoder('utf-8', { fatal: false }).decode(this._terminalSandboxFileBytes(fsStore, t.abs));
+        };
+        const writeTextTarget = async (t, text) => {
+            const bytes = new TextEncoder().encode(text);
+            if (t.kind === 'c') return cPart(async (fs) => { FaPrivFs.F.write(fs, '/drive_c/' + t.rel, bytes); const r = fs.flush({ force: true }); if (r.errors && r.errors.length) throw new Error(r.errors[0]); });
+            const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
+            try { fsStore.createFileSync(t.abs); } catch (_) { /* 已存在 */ }
+            fsStore.writeSync(t.abs, bytes, 0); try { this._terminalFlushLive(session); } catch (_) { /* flush 自己報 */ }
+        };
+        const DESKTOP_DIR = 'users/user/Desktop';
+        const newDesktopFile = async (base, ext, content) => {
+            const name = await cPart(async (fs) => {
+                let n = base + ext, i = 2;
+                const exists = (p) => { try { fs.statSync(p); return true; } catch (_) { return false; } };
+                while (exists('/drive_c/' + DESKTOP_DIR + '/' + n)) n = base + ' (' + (i++) + ')' + ext;
+                FaPrivFs.F.write(fs, '/drive_c/' + DESKTOP_DIR + '/' + n, new TextEncoder().encode(content || ''));
+                const r = fs.flush({ force: true }); if (r.errors && r.errors.length) throw new Error(r.errors[0]);
+                return n;
+            });
+            setStatus('已新增 C:\\' + DESKTOP_DIR.replace(/\//g, '\\') + '\\' + name);
+            await refreshIcons();
+            return name;
+        };
+        // ---- Notepad ----
+        const openNotepad = async (target) => {
+            const id = 'notepad:' + (target ? (target.kind + ':' + (target.rel || target.abs)) : 'new' + Date.now());
+            const { body } = makeWindow(id, '📝 記事本' + (target ? ' — ' + (target.rel || target.abs).split('/').pop() : ''), 620, 440);
+            if (body.dataset.ready) return; body.dataset.ready = '1';
+            const tools = el('div', 'display:flex;gap:8px;align-items:center;padding:8px;border-bottom:1px solid rgba(0,0,0,.12);flex:none;');
+            const nameIn = el('input', 'flex:1;padding:5px 8px;border:1px solid rgba(0,0,0,.3);border-radius:4px;font:inherit;');
+            nameIn.value = target ? (target.rel || target.abs).split('/').pop() : '未命名.txt';
+            const saveB = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:5px 16px;cursor:pointer;border-radius:4px;', '儲存');
+            saveB.type = 'button'; tools.append(el('span', '', '檔名'), nameIn, saveB);
+            const ta = el('textarea', 'flex:1;min-height:0;border:0;outline:none;resize:none;padding:12px;font:14px Consolas,"Microsoft JhengHei",monospace;line-height:1.5;');
+            ta.spellcheck = false; body.append(tools, ta);
+            if (target) { try { ta.value = await readTextTarget(target); } catch (err) { setStatus('⚠ 讀不到檔案：' + String((err && err.message) || err)); } }
+            saveB.onclick = async () => {
+                try {
+                    const name = nameIn.value.trim().replace(/[\\/:*?"<>|]/g, '_') || '未命名.txt';
+                    const t = target && target.kind === 'home' ? target : { kind: 'c', rel: DESKTOP_DIR + '/' + name };
+                    await writeTextTarget(t, ta.value);
+                    setStatus('已儲存 ' + name); await refreshIcons();
+                } catch (err) { setStatus('⚠ 儲存失敗：' + String((err && err.message) || err)); }
+            };
+            ta.focus();
+        };
+        // ---- Regedit（registry.json journal）----
+        const openRegedit = async () => {
+            const { body } = makeWindow('regedit', '🧾 登錄編輯程式 (regedit)', 780, 500);
+            if (body.dataset.ready) return; body.dataset.ready = '1';
+            const tools = el('div', 'display:flex;gap:8px;padding:8px;border-bottom:1px solid rgba(0,0,0,.12);flex:none;flex-wrap:wrap;');
+            const split = el('div', 'flex:1;min-height:0;display:flex;');
+            const keyList = el('div', 'width:44%;overflow:auto;border-right:1px solid rgba(0,0,0,.12);padding:6px;');
+            const valPane = el('div', 'flex:1;overflow:auto;padding:10px;');
+            split.append(keyList, valPane); body.append(tools, split);
+            let journal = { v: 1, keys: [] }, curKey = null;
+            const decVal = (v) => {
+                if (!Array.isArray(v)) return String(v);
+                const [type, b64] = v;
+                try {
+                    const bin = atob(b64 || ''); const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+                    if (type === 1) { let s = ''; for (let i = 0; i + 1 < bytes.length; i += 2) { const c = bytes[i] | (bytes[i + 1] << 8); if (!c) break; s += String.fromCharCode(c); } return s; }
+                    if (type === 4 && bytes.length >= 4) return String((bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0) + ' (DWORD)';
+                    return '[' + type + '] ' + [...bytes.slice(0, 24)].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+                } catch (_) { return '(無法解碼)'; }
+            };
+            const encStr = (s) => { const str = s + '\0'; let bin = ''; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); } return [1, btoa(bin)]; };
+            const persist = async () => cPart(async (fs) => { FaPrivFs.F.write(fs, '/registry.json', new TextEncoder().encode(JSON.stringify(journal))); const r = fs.flush({ force: true }); if (r.errors && r.errors.length) throw new Error(r.errors[0]); });
+            const renderVals = () => {
+                valPane.textContent = '';
+                if (!curKey) { valPane.append(el('div', 'color:#57606a;', '左邊選一個機碼。這些是保存區 registry.json 的登錄變更，程式下次啟動會套用。')); return; }
+                valPane.append(el('div', 'font-weight:700;margin-bottom:8px;word-break:break-all;', curKey.p));
+                const vals = curKey.vals || {};
+                if (!Object.keys(vals).length) valPane.append(el('div', 'color:#57606a;', '（沒有值）'));
+                for (const [name, v] of Object.entries(vals)) {
+                    const row = el('div', 'display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid rgba(0,0,0,.07);');
+                    row.append(el('span', 'font-weight:600;min-width:110px;word-break:break-all;', name), el('span', 'flex:1;word-break:break-all;', decVal(v)));
+                    if (Array.isArray(v) && v[0] === 1) {
+                        const ed = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:3px 10px;cursor:pointer;border-radius:4px;', '編輯');
+                        ed.type = 'button'; ed.onclick = async () => { const nv = prompt('新值（字串）：' + name, decVal(v)); if (nv === null) return; curKey.vals[name] = encStr(nv); await persist(); renderVals(); setStatus('登錄已更新：' + name); };
+                        row.append(ed);
+                    }
+                    const del = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:3px 10px;cursor:pointer;border-radius:4px;', '刪除');
+                    del.type = 'button'; del.onclick = async () => { if (!confirm('刪除值「' + name + '」？')) return; delete curKey.vals[name]; await persist(); renderVals(); };
+                    row.append(del); valPane.append(row);
+                }
+            };
+            const renderKeys = () => {
+                keyList.textContent = '';
+                if (!journal.keys.length) keyList.append(el('div', 'color:#57606a;padding:8px;', '（還沒有登錄變更；安裝程式後會出現在這裡）'));
+                for (const k of journal.keys) {
+                    const b = el('button', 'display:block;width:100%;text-align:left;border:0;background:' + (k === curKey ? '#cfe4ff' : 'transparent') + ';padding:6px 8px;cursor:pointer;border-radius:4px;font:inherit;word-break:break-all;', '📁 ' + k.p);
+                    b.type = 'button'; b.onclick = () => { curKey = k; renderKeys(); renderVals(); };
+                    keyList.append(b);
+                }
+            };
+            const mkTool = (label, fn) => { const b = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:5px 12px;cursor:pointer;border-radius:4px;', label); b.type = 'button'; b.onclick = () => Promise.resolve(fn()).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); tools.append(b); };
+            mkTool('重新整理', async () => { await load(); });
+            mkTool('新增機碼', async () => { const p = prompt('機碼路徑（例：\\Registry\\Machine\\Software\\MyApp）', '\\Registry\\Machine\\Software\\'); if (!p) return; const k = { p, vals: {} }; journal.keys.push(k); curKey = k; await persist(); renderKeys(); renderVals(); });
+            mkTool('新增字串值', async () => { if (!curKey) { setStatus('先選一個機碼'); return; } const n = prompt('值名'); if (!n) return; const v = prompt('值（字串）', ''); if (v === null) return; curKey.vals = curKey.vals || {}; curKey.vals[n] = encStr(v); await persist(); renderVals(); });
+            mkTool('刪除機碼', async () => { if (!curKey) return; if (!confirm('刪除整個機碼？\n' + curKey.p)) return; journal.keys = journal.keys.filter((k) => k !== curKey); curKey = null; await persist(); renderKeys(); renderVals(); });
+            const load = async () => {
+                try { journal = await cPart(async (fs) => { try { const j = JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, '/registry.json'))); return j && j.v === 1 ? j : { v: 1, keys: [] }; } catch (_) { return { v: 1, keys: [] }; } }); }
+                catch (err) { valPane.textContent = String((err && err.message) || err); return; }
+                if (curKey) curKey = journal.keys.find((k) => k.p === curKey.p) || null;
+                renderKeys(); renderVals();
+            };
+            await load();
+        };
+        // ---- 遊樂場：踩地雷 ----
+        const openMines = () => {
+            const { body } = makeWindow('mines', '💣 踩地雷', 380, 480);
+            if (body.dataset.ready) return; body.dataset.ready = '1';
+            const head = el('div', 'display:flex;gap:10px;align-items:center;padding:10px;flex:none;');
+            const info = el('span', 'flex:1;font-weight:600;');
+            const again = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:5px 14px;cursor:pointer;border-radius:4px;', '新局');
+            again.type = 'button'; head.append(info, again);
+            const grid = el('div', 'display:grid;grid-template-columns:repeat(9,34px);gap:2px;padding:10px;justify-content:center;overflow:auto;');
+            body.append(head, el('div', 'padding:0 10px;color:#57606a;font-size:12px;', '左鍵翻開、右鍵插旗。9×9、10 顆雷。'), grid);
+            let cells = [], over = false, opened = 0;
+            const start = () => {
+                over = false; opened = 0; cells = Array.from({ length: 81 }, () => ({ mine: false, open: false, flag: false, n: 0 }));
+                const idx = [...Array(81).keys()].sort(() => Math.random() - 0.5).slice(0, 10);
+                idx.forEach((i) => { cells[i].mine = true; });
+                const nb = (i) => { const r = Math.floor(i / 9), c = i % 9, out = []; for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < 9 && cc >= 0 && cc < 9 && (dr || dc)) out.push(rr * 9 + cc); } return out; };
+                cells.forEach((cell, i) => { cell.n = nb(i).filter((j) => cells[j].mine).length; });
+                const render = () => {
+                    grid.textContent = '';
+                    cells.forEach((cell, i) => {
+                        const b = el('button', 'width:34px;height:34px;border:1px solid rgba(0,0,0,.3);border-radius:4px;cursor:pointer;font-weight:700;font-size:15px;background:' + (cell.open ? (cell.mine ? '#f8d7da' : '#eef1f4') : '#c0c0c0') + ';color:' + ['#000', '#2563eb', '#15803d', '#dc2626', '#7c3aed', '#b45309', '#0e7490', '#111', '#555'][cell.n] + ';', cell.open ? (cell.mine ? '💣' : cell.n ? String(cell.n) : '') : cell.flag ? '🚩' : '');
+                        b.type = 'button';
+                        b.onclick = () => {
+                            if (over || cell.open || cell.flag) return;
+                            const reveal = (j) => { const c2 = cells[j]; if (c2.open || c2.flag) return; c2.open = true; opened++; if (!c2.mine && c2.n === 0) nb(j).forEach(reveal); };
+                            reveal(i);
+                            if (cell.mine) { over = true; cells.forEach((c2) => { if (c2.mine) c2.open = true; }); info.textContent = '💥 踩到了！按新局再來。'; }
+                            else if (opened >= 71) { over = true; info.textContent = '🎉 贏了！雷全避開了。'; }
+                            else info.textContent = '已翻開 ' + opened + ' / 71';
+                            render();
+                        };
+                        b.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); if (!over && !cell.open) { cell.flag = !cell.flag; render(); } };
+                        grid.append(b);
+                    });
+                };
+                info.textContent = '已翻開 0 / 71'; render();
+            };
+            again.onclick = start; start();
+        };
+        // ---- 遊樂場：接龍（Klondike 基礎版，點選移動）----
+        const openSolitaire = () => {
+            const { body } = makeWindow('solitaire', '🃏 接龍', 760, 560);
+            if (body.dataset.ready) return; body.dataset.ready = '1';
+            const head = el('div', 'display:flex;gap:10px;align-items:center;padding:10px;flex:none;');
+            const info = el('span', 'flex:1;color:#57606a;font-size:12px;', '點牌堆抽牌；點一張牌選取，再點目的地移動；雙擊送到右上花色堆。');
+            const again = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:5px 14px;cursor:pointer;border-radius:4px;', '新局');
+            again.type = 'button'; head.append(info, again);
+            const table = el('div', 'flex:1;overflow:auto;background:#0b6e3f;padding:12px;');
+            body.append(head, table);
+            const SUITS = ['♠', '♥', '♦', '♣'], RANKS = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+            let stock = [], waste = [], found = [[], [], [], []], tab = [], sel = null;
+            const cardEl = (card, opts) => {
+                const o = opts || {};
+                const d = el('div', 'width:64px;height:90px;border-radius:7px;border:1px solid rgba(0,0,0,.4);box-sizing:border-box;padding:5px;font-weight:700;user-select:none;cursor:pointer;flex:none;background:' + (!card ? 'rgba(255,255,255,.14)' : card.up ? '#fff' : 'repeating-linear-gradient(45deg,#1d4ed8,#1d4ed8 6px,#2563eb 6px,#2563eb 12px)') + ';color:' + (card && (card.s === 1 || card.s === 2) ? '#c81e1e' : '#111') + ';' + (o.selected ? 'outline:3px solid #fbbf24;' : '') + (o.style || ''), card && card.up ? RANKS[card.r] + SUITS[card.s] : '');
+                return d;
+            };
+            const canFound = (card, f) => card && card.s === f && card.r === found[f].length + 1;
+            const canTab = (card, col) => { const t = tab[col]; if (!t.length) return card.r === 13; const top = t[t.length - 1]; return top.up && top.r === card.r + 1 && ((top.s === 1 || top.s === 2) !== (card.s === 1 || card.s === 2)); };
+            const moving = () => {
+                if (!sel) return null;
+                if (sel.from === 'waste') return waste.length ? [waste[waste.length - 1]] : null;
+                if (sel.from === 'found') return found[sel.col].length ? [found[sel.col][found[sel.col].length - 1]] : null;
+                return tab[sel.col].slice(sel.idx);
+            };
+            const takeMoving = () => {
+                if (sel.from === 'waste') return [waste.pop()];
+                if (sel.from === 'found') return [found[sel.col].pop()];
+                const cards = tab[sel.col].splice(sel.idx);
+                const t = tab[sel.col]; if (t.length && !t[t.length - 1].up) t[t.length - 1].up = true;
+                return cards;
+            };
+            const tryMove = (dest) => {
+                const cards = moving(); if (!cards || !cards.length) { sel = null; return false; }
+                if (dest.kind === 'found') {
+                    if (cards.length !== 1 || !canFound(cards[0], dest.col)) return false;
+                    found[dest.col].push(takeMoving()[0]);
+                } else {
+                    if (!canTab(cards[0], dest.col)) return false;
+                    tab[dest.col].push(...takeMoving());
+                }
+                sel = null;
+                if (found.every((f) => f.length === 13)) info.textContent = '🎉 贏了！四個花色都收齊了。';
+                return true;
+            };
+            const render = () => {
+                table.textContent = '';
+                const top = el('div', 'display:flex;gap:10px;margin-bottom:16px;align-items:flex-start;');
+                const stockEl = cardEl(stock.length ? { up: false } : null);
+                stockEl.title = '抽牌';
+                stockEl.onclick = () => { sel = null; if (stock.length) { const c = stock.pop(); c.up = true; waste.push(c); } else { stock = waste.reverse().map((c) => { c.up = false; return c; }); waste = []; } render(); };
+                top.append(stockEl);
+                const wasteTop = waste[waste.length - 1];
+                const wasteEl = cardEl(wasteTop || null, { selected: sel && sel.from === 'waste' });
+                wasteEl.onclick = () => { if (wasteTop) { sel = sel && sel.from === 'waste' ? null : { from: 'waste' }; render(); } };
+                wasteEl.ondblclick = () => { if (wasteTop) { sel = { from: 'waste' }; tryMove({ kind: 'found', col: wasteTop.s }); render(); } };
+                top.append(wasteEl, el('div', 'flex:1;'));
+                found.forEach((f, fi) => {
+                    const fe = cardEl(f[f.length - 1] || null, { selected: sel && sel.from === 'found' && sel.col === fi });
+                    if (!f.length) fe.append(el('span', 'color:rgba(255,255,255,.65);font-size:20px;', SUITS[fi]));
+                    fe.onclick = () => { if (sel && !(sel.from === 'found' && sel.col === fi)) { if (tryMove({ kind: 'found', col: fi })) { render(); return; } } sel = f.length ? { from: 'found', col: fi } : null; render(); };
+                    top.append(fe);
+                });
+                table.append(top);
+                const cols = el('div', 'display:flex;gap:10px;align-items:flex-start;');
+                tab.forEach((colCards, ci) => {
+                    const col = el('div', 'position:relative;width:64px;min-height:90px;flex:none;');
+                    if (!colCards.length) {
+                        const ph = cardEl(null);
+                        ph.onclick = () => { if (sel) { tryMove({ kind: 'tab', col: ci }); render(); } };
+                        col.append(ph);
+                    }
+                    colCards.forEach((card, idx) => {
+                        const ce = cardEl(card, { selected: sel && sel.from === 'tab' && sel.col === ci && idx >= sel.idx, style: 'position:absolute;left:0;top:' + (idx * 26) + 'px;' });
+                        ce.onclick = () => {
+                            if (!card.up) return;
+                            if (sel && !(sel.from === 'tab' && sel.col === ci)) { if (tryMove({ kind: 'tab', col: ci })) { render(); return; } }
+                            sel = sel && sel.from === 'tab' && sel.col === ci && sel.idx === idx ? null : { from: 'tab', col: ci, idx };
+                            render();
+                        };
+                        ce.ondblclick = () => { if (card.up && idx === colCards.length - 1) { sel = { from: 'tab', col: ci, idx }; tryMove({ kind: 'found', col: card.s }); render(); } };
+                        col.append(ce);
+                    });
+                    col.style.height = (90 + Math.max(0, colCards.length - 1) * 26) + 'px';
+                    cols.append(col);
+                });
+                table.append(cols);
+            };
+            const start = () => {
+                const deck = [];
+                for (let s = 0; s < 4; s++) for (let r = 1; r <= 13; r++) deck.push({ r, s, up: false });
+                deck.sort(() => Math.random() - 0.5);
+                tab = Array.from({ length: 7 }, (_, i) => deck.splice(0, i + 1));
+                tab.forEach((c) => { c[c.length - 1].up = true; });
+                stock = deck; waste = []; found = [[], [], [], []]; sel = null;
+                info.textContent = '點牌堆抽牌；點一張牌選取，再點目的地移動；雙擊送到右上花色堆。';
+                render();
+            };
+            again.onclick = start; start();
+        };
+        // ---- 桌面設定 ----
+        const openSettings = () => {
+            const { body } = makeWindow('wd-settings', '🎨 桌面設定', 520, 560);
+            if (body.dataset.ready) return; body.dataset.ready = '1';
+            const wrap = el('div', 'padding:16px;overflow:auto;display:flex;flex-direction:column;gap:14px;');
+            body.append(wrap);
+            const row = (label, control, note) => { const r = el('label', 'display:flex;flex-direction:column;gap:5px;font-weight:600;'); r.append(el('span', '', label), control); if (note) r.append(el('span', 'font-size:12px;color:#57606a;font-weight:400;', note)); wrap.append(r); return r; };
+            const fontSel = el('select', 'padding:6px;border:1px solid rgba(0,0,0,.3);border-radius:4px;font:inherit;');
+            [['system-ui,"Microsoft JhengHei",sans-serif', '微軟正黑體（預設）'], ['"Microsoft JhengHei",sans-serif', '微軟正黑體'], ['MingLiU,"PMingLiU",serif', '細明體'], ['Consolas,"Microsoft JhengHei",monospace', 'Consolas 等寬'], ['Georgia,"Microsoft JhengHei",serif', 'Georgia 襯線'], ['"Segoe UI",system-ui,sans-serif', 'Segoe UI']].forEach(([v, label]) => { const o = el('option', '', label); o.value = v; fontSel.append(o); });
+            fontSel.value = S.font; if (!fontSel.value) fontSel.selectedIndex = 0;
+            fontSel.onchange = () => { S = saveCfg({ font: fontSel.value }); applySettings(); };
+            row('字體', fontSel);
+            const sizeIn = el('input', 'width:100%;'); sizeIn.type = 'range'; sizeIn.min = '11'; sizeIn.max = '20'; sizeIn.value = String(S.fontSize || 14);
+            const sizeVal = el('span', 'font-size:12px;color:#57606a;', sizeIn.value + ' px');
+            sizeIn.oninput = () => { sizeVal.textContent = sizeIn.value + ' px'; S = saveCfg({ fontSize: Number(sizeIn.value) }); applySettings(); };
+            const sizeRow = row('字體大小', sizeIn); sizeRow.append(sizeVal);
+            const colorIn = el('input', 'width:72px;height:34px;border:1px solid rgba(0,0,0,.3);border-radius:4px;padding:2px;');
+            colorIn.type = 'color'; colorIn.value = /^#[0-9a-f]{6}$/i.test(S.bgColor || '') ? S.bgColor : '#008080';
+            colorIn.oninput = () => { S = saveCfg({ bgColor: colorIn.value }); applySettings(); };
+            row('桌面底色（沒有背景圖片時）', colorIn);
+            const fileIn = el('input', 'font:inherit;'); fileIn.type = 'file'; fileIn.accept = 'image/*';
+            fileIn.onchange = () => {
+                const f = fileIn.files && fileIn.files[0]; if (!f) return;
+                if (f.size > 2500000) { setStatus('⚠ 背景圖片太大了（上限約 2.5 MB，設定要存得下）'); return; }
+                const rd = new FileReader();
+                rd.onload = () => { S = saveCfg({ wallpaper: String(rd.result || '') }); applySettings(); setStatus('背景圖片已設定'); };
+                rd.readAsDataURL(f);
+            };
+            row('背景圖片', fileIn, '從這台電腦選一張圖片，存在設定裡，下次開桌面還在。');
+            const modeSel = el('select', 'padding:6px;border:1px solid rgba(0,0,0,.3);border-radius:4px;font:inherit;');
+            [['fill', '填滿（裁切）'], ['stretch', '展開（拉伸）'], ['fit', '完整顯示（留邊）'], ['center', '置中（原尺寸）'], ['tile', '並排']].forEach(([v, label]) => { const o = el('option', '', label); o.value = v; modeSel.append(o); });
+            modeSel.value = S.wallpaperMode || 'fill';
+            modeSel.onchange = () => { S = saveCfg({ wallpaperMode: modeSel.value }); applySettings(); };
+            row('背景填滿方式', modeSel);
+            const btns = el('div', 'display:flex;gap:10px;flex-wrap:wrap;');
+            const mkBtn = (label, fn) => { const b = el('button', 'border:1px solid rgba(0,0,0,.3);background:#f0f0f0;padding:7px 16px;cursor:pointer;border-radius:4px;', label); b.type = 'button'; b.onclick = fn; btns.append(b); };
+            mkBtn('移除背景圖片', () => { S = saveCfg({ wallpaper: '' }); applySettings(); setStatus('背景圖片已移除'); });
+            mkBtn('恢復圖示位置', async () => { S = saveCfg({ iconPos: {} }); await refreshIcons(); setStatus('圖示已恢復預設位置'); });
+            wrap.append(btns);
+        };
+        // ---- 檔案總管視窗 ----
+        const iconFor = (e) => e.dir ? '📁' : /\.exe$/i.test(e.name) ? '🪟' : /\.iso$/i.test(e.name) ? '💿' : /\.dll$/i.test(e.name) ? '🧩' : /\.(png|jpe?g|gif|webp|bmp)$/i.test(e.name) ? '🖼️' : '📄';
         const fmtSize = (n) => n === undefined ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
         const entriesOf = async (loc) => {
             if (loc.kind === 'root') return [
@@ -163532,8 +163900,7 @@ ${sourceTool.handlerScript}
                 { name: '家目錄', dir: true, go: { kind: 'home', dir: '' } },
             ];
             if (loc.kind === 'c') {
-                const priv = await this._privOpen(); if (!priv || (!pf && priv.kind === 'memory')) throw new Error('C 槽目前只用記憶體，沒有保存的內容');
-                return this._wineCPart(session, priv, async (fs) => {
+                return cPart(async (fs) => {
                     const base = '/drive_c' + (loc.dir ? '/' + loc.dir : '');
                     return fs.readdirSync(base).filter((n) => n !== '.' && n !== '..').map((n) => {
                         let st = null; try { st = fs.statSync(base + '/' + n); } catch (_) { /* 讀不到就當檔案 */ }
@@ -163560,7 +163927,6 @@ ${sourceTool.handlerScript}
                 }
                 return [...seen.values()];
             }
-            // home：家目錄（/work）＋ /mnt/<資料夾>
             const fsStore = await this._ensureTerminalFsStore(session, await this._ensureBashWasmLoaded());
             if (!loc.dir) {
                 const out = [{ name: '家目錄（/work）', dir: true, go: { kind: 'home', dir: '/work' } }];
@@ -163575,89 +163941,74 @@ ${sourceTool.handlerScript}
             });
         };
         const addrOf = (loc) => loc.kind === 'root' ? '我的電腦' : loc.kind === 'c' ? 'C:\\' + loc.dir.replace(/\//g, '\\') : loc.kind === 'd' ? 'D:\\' + loc.dir.replace(/\//g, '\\') : loc.dir || '家目錄';
-        const show = async (loc) => {
-            cur = loc; pane.style.display = 'flex'; addrText.textContent = addrOf(loc);
-            list.textContent = '讀取中…';
-            try {
-                const es = (await entriesOf(loc)).sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
-                list.textContent = '';
-                if (!es.length) list.append(el('div', 'padding:12px;color:#57606a;', '（空的）'));
-                for (const e of es) {
-                    const row = el('div', 'display:flex;gap:10px;align-items:center;padding:6px 8px;border-radius:4px;cursor:pointer;user-select:none;');
-                    row.append(el('span', 'font-size:18px;', iconFor(e)), el('span', 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', e.name), el('span', 'color:#57606a;font-size:12px;', fmtSize(e.size)));
-                    row.onmouseenter = () => { row.style.background = '#e8f0fe'; }; row.onmouseleave = () => { row.style.background = ''; };
-                    row.ondblclick = () => { openEntry(loc, e).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
-                    list.append(row);
-                }
-            } catch (err) { list.textContent = ''; list.append(el('div', 'padding:12px;color:#b42318;', String((err && err.message) || err))); }
-        };
-        upBtn.onclick = () => {
-            if (cur.kind === 'root') return;
-            if (!cur.dir || cur.dir === '/work' || /^\/mnt\/[^/]+$/.test(cur.dir)) return show(cur.kind === 'home' && cur.dir ? { kind: 'home', dir: '' } : { kind: 'root', dir: '' });
-            const dir = cur.dir.slice(0, cur.dir.lastIndexOf('/'));
-            show({ kind: cur.kind, dir: cur.kind === 'home' && !dir ? '' : dir });
-        };
         const progressBox = (title) => {
-            const wrap = el('div', 'position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);width:min(440px,90%);background:#fff;color:#1f2328;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.4);padding:16px;');
+            const wrap = el('div', 'position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);width:min(440px,90%);background:#fff;color:#1f2328;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.4);padding:16px;z-index:7000;');
             const head = el('div', 'font-weight:600;margin-bottom:8px;', title);
             const track = el('div', 'height:16px;background:#e5e7eb;border-radius:4px;overflow:hidden;');
             const fill = el('div', 'height:100%;width:0%;background:#2563eb;transition:width .2s;');
             track.append(fill);
             const log = el('div', 'margin-top:10px;font-size:12px;color:#57606a;max-height:120px;overflow-y:auto;white-space:pre-wrap;');
             const ok = el('button', 'margin-top:12px;border:1px solid rgba(0,0,0,.25);background:#f0f0f0;border-radius:4px;padding:5px 18px;cursor:pointer;display:none;', '完成');
-            ok.onclick = () => wrap.remove();
-            wrap.append(head, track, log, ok); box.append(wrap);
+            ok.type = 'button'; ok.onclick = () => wrap.remove();
+            wrap.append(head, track, log, ok); surface.append(wrap);
             return {
                 say: (s) => { log.textContent += s + '\n'; log.scrollTop = log.scrollHeight; const m = /(\d+)%/.exec(s); if (m) fill.style.width = m[1] + '%'; },
                 done: (s) => { fill.style.width = '100%'; if (s) log.textContent += s + '\n'; ok.style.display = ''; },
             };
         };
-        const refreshIcons = async () => {
-            icons.textContent = '';
-            const mkIcon = (glyph, label, fn, imgUrl) => {
-                const b = el('button', 'border:0;background:transparent;color:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;font:12px system-ui,"Microsoft JhengHei",sans-serif;padding:6px 2px;border-radius:6px;');
-                if (imgUrl) { const im = el('img', 'width:40px;height:40px;image-rendering:pixelated;'); im.src = imgUrl; im.alt = ''; b.append(im); }
-                else b.append(el('span', 'font-size:30px;line-height:1;', glyph));
-                b.append(el('span', 'text-shadow:0 1px 2px rgba(0,0,0,.6);word-break:break-all;', label));
-                b.ondblclick = () => { fn().catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
-                icons.append(b);
-            };
-            mkIcon('🖥️', '我的電腦', async () => show({ kind: 'root', dir: '' }));
-            mkIcon('🗂️', '檔案總管', async () => show({ kind: 'home', dir: '' }));
-            mkIcon('💿', '光碟 D:', async () => show({ kind: 'd', dir: '' }));
-            try {
-                const priv = await this._privOpen();
-                if (priv && (pf || priv.kind !== 'memory')) {
-                    const found = await this._wineCPart(session, priv, async (fs) => {
-                        const out = [], walk = (dir, depth) => { let names = []; try { names = fs.readdirSync(dir); } catch (_) { return; } for (const n of names) { if (n === '.' || n === '..') continue; const p = dir + '/' + n; let st = null; try { st = fs.statSync(p); } catch (_) { continue; } if ((st.mode & 0o170000) === 0o040000) { if (depth < 3) walk(p, depth + 1); } else if (n === 'install-record.json') { try { out.push(JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, p)))); } catch (_) { /* 略 */ } } } };
-                        walk('/drive_c/Program Files', 0); return out;
-                    });
-                    for (const r of found) {
-                        let imgUrl = null;
-                        try {
-                            const dir = '/drive_c/Program Files/' + [r.company, r.app].filter(Boolean).join('/');
-                            imgUrl = await this._wineCPart(session, priv, async (fs) => {
-                                const names = fs.readdirSync(dir);
-                                const hit = names.find((n) => n.toLowerCase() === String(r.mainExe || '').split('/').pop().toLowerCase());
-                                return hit ? this._wineExeIconUrl(FaPrivFs.F.read(fs, dir + '/' + hit)) : null;
-                            });
-                        } catch (_) { /* 解不到圖示就用預設 */ }
-                        mkIcon('🎮', r.app, async () => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec); }, imgUrl);
+        let explorerSeq = 0;
+        const openExplorer = (loc0, title) => {
+            const id = 'explorer' + (++explorerSeq);
+            const { body } = makeWindow(id, title || '🗂️ 檔案總管', 700, 500);
+            let cur = loc0 || { kind: 'root', dir: '' };
+            const addr = el('div', 'display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(0,0,0,.12);flex:none;');
+            const upBtn = el('button', 'border:1px solid rgba(0,0,0,.25);background:#f0f0f0;border-radius:4px;padding:3px 10px;cursor:pointer;', '↑ 上一層');
+            upBtn.type = 'button';
+            const addrText = el('span', 'font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
+            addr.append(upBtn, addrText);
+            const list = el('div', 'flex:1;overflow-y:auto;padding:6px;');
+            body.append(addr, list);
+            const show = async (loc) => {
+                cur = loc; addrText.textContent = addrOf(loc); list.textContent = '讀取中…';
+                try {
+                    const es = (await entriesOf(loc)).sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+                    list.textContent = '';
+                    if (!es.length) list.append(el('div', 'padding:12px;color:#57606a;', '（空的）'));
+                    for (const e of es) {
+                        const row = el('div', 'display:flex;gap:10px;align-items:center;padding:6px 8px;border-radius:4px;cursor:pointer;user-select:none;');
+                        row.append(el('span', 'font-size:18px;', iconFor(e)), el('span', 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', e.name), el('span', 'color:#57606a;font-size:12px;', fmtSize(e.size)));
+                        row.onclick = () => { list.querySelectorAll('div').forEach((r) => { r.style.background = ''; }); row.style.background = 'rgba(0,120,215,.28)'; };
+                        row.onmouseenter = () => { if (!row.style.background) row.style.background = '#e8f0fe'; };
+                        row.onmouseleave = () => { if (row.style.background === 'rgb(232, 240, 254)') row.style.background = ''; };
+                        row.ondblclick = () => { openEntry(loc, e, show).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); };
+                        list.append(row);
                     }
-                }
-            } catch (_) { /* 還沒有已安裝程式 */ }
+                } catch (err) { list.textContent = ''; list.append(el('div', 'padding:12px;color:#b42318;', String((err && err.message) || err))); }
+            };
+            upBtn.onclick = () => {
+                if (cur.kind === 'root') return;
+                if (!cur.dir || cur.dir === '/work' || /^\/mnt\/[^/]+$/.test(cur.dir)) return show(cur.kind === 'home' && cur.dir ? { kind: 'home', dir: '' } : { kind: 'root', dir: '' });
+                const dir = cur.dir.slice(0, cur.dir.lastIndexOf('/'));
+                show({ kind: cur.kind, dir: cur.kind === 'home' && !dir ? '' : dir });
+            };
+            show(cur);
+            return show;
         };
-        const openEntry = async (loc, e) => {
+        const openEntry = async (loc, e, show) => {
             if (e.go) return show(e.go);
+            if (/\.(txt|md|log|ini|json|cfg)$/i.test(e.name)) {
+                if (loc.kind === 'c') return openNotepad({ kind: 'c', rel: e.rel });
+                if (e.abs) return openNotepad({ kind: 'home', abs: e.abs });
+                setStatus(e.name + '：光碟上的文字檔先複製出來再開'); return;
+            }
             if (/\.iso$/i.test(e.name) && e.abs) {
                 setStatus('掛載 ' + e.name + ' 到 D:…');
                 await this._terminalWineMount(session, [e.abs, '--no-autorun'], guiTimeoutSec);
                 dCache = null; setStatus('D: 已掛載 ' + e.abs + '（雙擊 SETUP.EXE 安裝）');
                 return show({ kind: 'd', dir: '' });
             }
-            if (!/\.exe$/i.test(e.name)) { setStatus(e.name + '：雙擊 .exe 執行、.iso 掛載光碟'); return; }
+            if (!/\.exe$/i.test(e.name)) { setStatus(e.name + '：雙擊 .exe 執行、.iso 掛載光碟、文字檔用記事本開'); return; }
             if (loc.kind === 'd') {
-                // 光碟上的安裝程式：看得到進度的安裝；一般程式直接執行（D: 照舊掛著）
                 const files = (dCache && dCache.files) || [], byLower = new Map(files.map((f) => [f.rel.toLowerCase(), f]));
                 const dir = e.rel.includes('/') ? e.rel.slice(0, e.rel.lastIndexOf('/') + 1) : '';
                 const isSetup = /^(setup|install|_setup|_inst32i)/i.test(e.name) && byLower.has((dir + 'data.tag').toLowerCase()) && byLower.has((dir + 'setup.ins').toLowerCase());
@@ -163677,8 +164028,148 @@ ${sourceTool.handlerScript}
             }
             if (e.abs) { setStatus('執行 ' + e.abs + '…'); return this._terminalWine(session, this._shQuote(e.abs), guiTimeoutSec); }
         };
+        // ---- 圖示 ----
+        let selectedIcon = null;
+        const selectIcon = (b) => {
+            if (selectedIcon) { selectedIcon.style.background = ''; selectedIcon.style.outline = ''; }
+            selectedIcon = b;
+            if (b) { b.style.background = 'rgba(0,120,215,.45)'; b.style.outline = '1px dotted rgba(255,255,255,.9)'; }
+        };
+        let installedApps = [];
+        const refreshIcons = async () => {
+            iconLayer.textContent = ''; selectedIcon = null;
+            const defs = [
+                { id: 'computer', glyph: '🖥️', label: '我的電腦', fn: async () => openExplorer({ kind: 'root', dir: '' }, '🖥️ 我的電腦') },
+                { id: 'explorer', glyph: '🗂️', label: '檔案總管', fn: async () => openExplorer({ kind: 'home', dir: '' }) },
+                { id: 'cdrom', glyph: '💿', label: '光碟 D:', fn: async () => openExplorer({ kind: 'd', dir: '' }, '💿 光碟 D:') },
+                { id: 'winecfg', glyph: '⚙️', label: 'winecfg', fn: async () => { this._terminalWineCfg(session, []); } },
+                { id: 'regedit', glyph: '🧾', label: 'regedit', fn: openRegedit },
+                { id: 'notepad', glyph: '📝', label: '記事本', fn: async () => openNotepad(null) },
+                { id: 'settings', glyph: '🎨', label: '桌面設定', fn: async () => openSettings() },
+            ];
+            installedApps = [];
+            try {
+                const priv = await this._privOpen();
+                if (priv && (pf || priv.kind !== 'memory')) {
+                    const found = await this._wineCPart(session, priv, async (fs) => {
+                        const out = [], walk = (dir, depth) => { let names = []; try { names = fs.readdirSync(dir); } catch (_) { return; } for (const n of names) { if (n === '.' || n === '..') continue; const p = dir + '/' + n; let st = null; try { st = fs.statSync(p); } catch (_) { continue; } if ((st.mode & 0o170000) === 0o040000) { if (depth < 3) walk(p, depth + 1); } else if (n === 'install-record.json') { try { out.push(JSON.parse(new TextDecoder().decode(FaPrivFs.F.read(fs, p)))); } catch (_) { /* 略 */ } } } };
+                        walk('/drive_c/Program Files', 0); return out;
+                    });
+                    for (const r of found) {
+                        let imgUrl = null;
+                        try {
+                            const dir = '/drive_c/Program Files/' + [r.company, r.app].filter(Boolean).join('/');
+                            imgUrl = await this._wineCPart(session, priv, async (fs) => {
+                                const names = fs.readdirSync(dir);
+                                const hit = names.find((n) => n.toLowerCase() === String(r.mainExe || '').split('/').pop().toLowerCase());
+                                return hit ? this._wineExeIconUrl(FaPrivFs.F.read(fs, dir + '/' + hit)) : null;
+                            });
+                        } catch (_) { /* 解不到圖示就用預設 */ }
+                        installedApps.push(r);
+                        defs.push({ id: 'app:' + r.app, glyph: '🎮', label: r.app, imgUrl, fn: async () => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec); } });
+                    }
+                    // C 槽桌面檔案也上桌面
+                    try {
+                        const names = await this._wineCPart(session, priv, async (fs) => { try { return fs.readdirSync('/drive_c/' + DESKTOP_DIR); } catch (_) { return []; } });
+                        for (const n of names) {
+                            if (n === '.' || n === '..') continue;
+                            defs.push({ id: 'file:' + n, glyph: iconFor({ name: n, dir: false }), label: n, fn: async () => {
+                                if (/\.(txt|md|log|ini|json|cfg)$/i.test(n)) return openNotepad({ kind: 'c', rel: DESKTOP_DIR + '/' + n });
+                                setStatus(n + ' 在 C:\\' + DESKTOP_DIR.replace(/\//g, '\\') + '（文字檔雙擊用記事本開）');
+                            } });
+                        }
+                    } catch (_) { /* 桌面資料夾還不存在 */ }
+                }
+            } catch (_) { /* 還沒有已安裝程式 */ }
+            const sr = surface.getBoundingClientRect();
+            const rows = Math.max(3, Math.floor((sr.height - 16) / 98));
+            defs.forEach((d, i) => {
+                const b = el('button', 'position:absolute;width:88px;border:0;background:transparent;color:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;font:inherit;font-size:12px;padding:7px 2px;border-radius:6px;touch-action:none;');
+                b.type = 'button'; b.dataset.iconId = d.id;
+                if (d.imgUrl) { const im = el('img', 'width:40px;height:40px;image-rendering:pixelated;pointer-events:none;'); im.src = d.imgUrl; im.alt = ''; b.append(im); }
+                else b.append(el('span', 'font-size:32px;line-height:1;pointer-events:none;', d.glyph));
+                b.append(el('span', 'text-shadow:0 1px 2px rgba(0,0,0,.65);word-break:break-all;pointer-events:none;max-height:32px;overflow:hidden;', d.label));
+                const saved = S.iconPos && S.iconPos[d.id];
+                const dx = 12 + Math.floor(i / rows) * 96, dy = 12 + (i % rows) * 98;
+                b.style.left = (saved ? saved[0] : dx) + 'px'; b.style.top = (saved ? saved[1] : dy) + 'px';
+                b.addEventListener('click', () => selectIcon(b));
+                b.addEventListener('dblclick', () => { Promise.resolve(d.fn()).catch((err) => setStatus('⚠ ' + String((err && err.message) || err))); });
+                b.addEventListener('contextmenu', (e) => {
+                    e.preventDefault(); e.stopPropagation(); selectIcon(b);
+                    const r = surface.getBoundingClientRect();
+                    showMenu(e.clientX - r.left, e.clientY - r.top, [
+                        { label: '開啟', glyph: '▶️', fn: d.fn },
+                        { sep: true },
+                        { label: '恢復這個圖示位置', fn: async () => { const pos = Object.assign({}, S.iconPos); delete pos[d.id]; S = saveCfg({ iconPos: pos }); await refreshIcons(); } },
+                    ]);
+                });
+                b.addEventListener('pointerdown', (e) => {
+                    if (e.button !== 0) return;
+                    const sx = e.clientX - b.offsetLeft, sy = e.clientY - b.offsetTop; let moved = false;
+                    const move = (ev) => {
+                        const nx = ev.clientX - sx, ny = ev.clientY - sy;
+                        if (Math.abs(nx - b.offsetLeft) + Math.abs(ny - b.offsetTop) > 4) moved = true;
+                        if (!moved) return;
+                        const r = surface.getBoundingClientRect();
+                        b.style.left = Math.max(0, Math.min(nx, r.width - 88)) + 'px';
+                        b.style.top = Math.max(0, Math.min(ny, r.height - 84)) + 'px';
+                        b.style.zIndex = 5;
+                    };
+                    const up = () => {
+                        document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+                        if (moved) { const pos = Object.assign({}, S.iconPos, { [d.id]: [b.offsetLeft, b.offsetTop] }); S = saveCfg({ iconPos: pos }); }
+                        b.style.zIndex = '';
+                    };
+                    document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+                });
+                iconLayer.append(b);
+            });
+        };
+        // ---- 桌面右鍵選單 ----
+        surface.addEventListener('contextmenu', (e) => {
+            if (e.target.closest('.fa-wd-menu') || e.target.closest('button') && e.target.closest('[data-icon-id]')) return;
+            if (e.target !== surface && e.target !== iconLayer) return;
+            e.preventDefault();
+            const r = surface.getBoundingClientRect();
+            showMenu(e.clientX - r.left, e.clientY - r.top, [
+                { head: '新增' },
+                { label: '文字文件', glyph: '📄', fn: async () => { const n = await newDesktopFile('新增文字文件', '.txt', ''); await openNotepad({ kind: 'c', rel: DESKTOP_DIR + '/' + n }); } },
+                { label: '記事本（空白）', glyph: '📝', fn: async () => openNotepad(null) },
+                { sep: true },
+                { label: '重新整理圖示', glyph: '🔄', fn: refreshIcons },
+                { label: '恢復圖示位置', glyph: '🧲', fn: async () => { S = saveCfg({ iconPos: {} }); await refreshIcons(); setStatus('圖示已恢復預設位置'); } },
+                { sep: true },
+                { label: '桌面設定（字體／背景）', glyph: '🎨', fn: async () => openSettings() },
+                { label: 'winecfg', glyph: '⚙️', fn: async () => { this._terminalWineCfg(session, []); } },
+            ]);
+        });
+        // ---- 開始功能表 ----
+        startBtn.onclick = () => {
+            const existing = surface.querySelector('.fa-wd-menu');
+            if (existing) { closeMenus(); return; }
+            const items = [
+                { head: '附屬應用程式' },
+                { label: '記事本', glyph: '📝', fn: async () => openNotepad(null) },
+                { label: '檔案總管', glyph: '🗂️', fn: async () => openExplorer({ kind: 'home', dir: '' }) },
+                { label: '我的電腦', glyph: '🖥️', fn: async () => openExplorer({ kind: 'root', dir: '' }, '🖥️ 我的電腦') },
+                { label: 'regedit（登錄編輯程式）', glyph: '🧾', fn: openRegedit },
+                { label: 'winecfg（Wine 設定）', glyph: '⚙️', fn: async () => { this._terminalWineCfg(session, []); } },
+                { label: '桌面設定', glyph: '🎨', fn: async () => openSettings() },
+                { head: '遊樂場' },
+                { label: '踩地雷', glyph: '💣', fn: async () => openMines() },
+                { label: '接龍', glyph: '🃏', fn: async () => openSolitaire() },
+            ];
+            if (installedApps.length) {
+                items.push({ head: '已安裝程式' });
+                for (const r of installedApps) items.push({ label: r.app, glyph: '🎮', fn: async () => { setStatus('啟動 ' + r.app + '…'); await this._terminalWineInstalled(session, [r.app], guiTimeoutSec); } });
+            }
+            items.push({ sep: true }, { label: '關閉虛擬桌面', glyph: '⏻', fn: async () => { clearInterval(clockTimer); box.remove(); } });
+            const menu = showMenu(8, 0, items, 5000);
+            menu.style.top = Math.max(4, surface.clientHeight - menu.offsetHeight - 6) + 'px';
+            menu.style.left = '8px'; menu.style.minWidth = '250px';
+        };
         await refreshIcons();
-        say('已開啟 Wine 虛擬桌面（雙擊圖示：我的電腦／檔案總管／光碟 D:；雙擊 .iso 掛載、SETUP.EXE 安裝）');
+        say('已開啟 Wine 虛擬桌面（開始功能表有附屬應用程式與遊樂場；圖示可拖曳、右鍵新增檔案、桌面設定換字體與背景）');
         this._terminalSetExit(session, 0); return 0;
     }
     // winecfg：我們自己的設定視窗（不是 Wine 原本那個程式，那個的設定大多對這裡沒有作用）。帶參數時直接改，不開視窗
