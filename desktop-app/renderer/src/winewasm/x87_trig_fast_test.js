@@ -19,6 +19,12 @@ for (const [name, gen] of Object.entries(groups)) {
     for (const cos of [false, true]) { const rc = i & 3; n++; const q = X.trigFast(x, cos, rc); if (!q) continue; hit++;
       const e = X.trigExact(x, cos, rc); if (!same(q, e)) { if (b++ < 5) console.log('不同', name, cos ? 'fcos' : 'fsin', 'rc', rc, ex, m.toString(16), q, e); } }
   }
+  let th = 0, tn = 0, tb = 0;
+  for (let i = 0; i < N; i++) {
+    const [neg, ex, m] = gen(), x = X.dec80((neg ? 0x8000 : 0) | ex, m), rc = i & 3; tn++; const q = X.tanFast(x, rc); if (!q) continue; th++;
+    const e = X.tanExact(x, rc); if (!same(q, e)) { if (tb++ < 5) console.log('不同', name, 'fptan', 'rc', rc, ex, m.toString(16), q, e); }
+  }
+  bad += tb; console.log(`${name}（fptan）：${tn} 筆，快速路徑接手 ${(th / tn * 100).toFixed(1)}%，不同 ${tb}`);
   bad += b; console.log(`${name}：${n} 筆，快速路徑接手 ${(hit / n * 100).toFixed(1)}%，不同 ${b}`);
 }
 console.log(bad ? 'FAIL' : 'ok'); process.exit(bad ? 1 : 0);

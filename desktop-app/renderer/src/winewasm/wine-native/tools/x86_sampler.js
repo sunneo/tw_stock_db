@@ -781,7 +781,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
 
   // 沙箱（與 web/node_vm_test.js 相同的全域清單，另加 __wineX86Probe）
   const out = []; const timeline = []; const surfaces = new Map(); const fileOut = [];
-  const inputEvents = []; const shots = []; const audioLog = [];
+  const inputEvents = []; const shots = []; const audioLog = []; const audioPer10 = [];   // 每 10 秒收到幾秒的聲音（跟得上實際時間應接近 10）
   // §2.348 overlay 跨 session 驗證 knob（預設全關，零行為差）：SAMPLER_OVERLAY_PERSIST=1
   // 讓 worker 結束 post overlay_export；SAMPLER_OVERLAY_EXPORT=<檔> 另把 bundle 存檔；
   // SAMPLER_OVERLAY_IMPORT=<檔> 啟動把存好的 bundle 以 msg.overlayImport 帶回還原。
@@ -818,10 +818,11 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
   const pcmChunks = []; // {t,id,pcm}，寫 wav 時依時間戳分路混音補零（2.191）
   // §2.158：cd_audio 出口統計（queue 的 base64 PCM 解回 s16le 算 RMS/peak/nonzero）
   const cdAudio = { events: [], chunks: 0, bytes: 0, samples: 0, sumSq: 0, peak: 0, nonzero: 0, firstT: null, lastT: null };
-  const noteAudioLog = (text) => { for (const line of String(text).split(/\r?\n/)) if (/CD_AUDIO|PCM_AUDIO|waveOut|DirectSound|dsound|MCI/i.test(line) && line.trim()) audioLog.push({ t: +at().toFixed(2), line: line.trim().slice(0, 300) }); };
+  const noteAudioLog = (text) => { for (const m of String(text).matchAll(/PCM_AUDIO stream=(\d+)[^\n]*audioSec=([\d.]+)/g)) { const k = Math.floor(at() / 10), o = (audioPer10[k] = audioPer10[k] || {}); o[m[1]] = +((o[m[1]] || 0) + +m[2]).toFixed(3); } for (const line of String(text).split(/\r?\n/)) if (/CD_AUDIO|PCM_AUDIO|waveOut|DirectSound|dsound|MCI/i.test(line) && line.trim()) audioLog.push({ t: +at().toFixed(2), line: line.trim().slice(0, 300) }); };
   let auxWorker = null;   // WINE_AUDIO_WORKER=1：宿主居中 spawn 的 aux worker（worker_threads，同一份 bundle）
   const self_ = {
     postMessage: (m) => {
+      if (m.type === 'record') { if (m.bytes) fs.writeFileSync(path.join(path.dirname(process.env.SAMPLER_PNG || 'shot'), 'rlog.txt'), Buffer.from(m.bytes)); else console.log('record', JSON.stringify(m)); return; }
       if (m.type === 'gui_window') { timeline.push({ t: at(), k: 'win', hwnd: m.hwnd, x: m.x, y: m.y, w: m.w, h: m.h, gone: !!m.gone }); if (m.gone) surfaces.delete(m.hwnd); /* destroyed window: drop stale surface so shots/dump/hash do not retain it */ }
       else if (m.type === 'gui_frame') {
         if (stFrames && m.rgba) stFrames.push(stHash(m)); if (LS.frames && (m.rgba || m.bitmap)) lsFrame();
@@ -983,6 +984,7 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       const ev = item.ev || {};
       inputEvents.push({ scheduledMs: item.at, t: +at().toFixed(2), label: item.label || ev.label || null, ev });
       if (ev.t === 'shot') { takeShot(ev.label || item.label || 'shot', item.at); return; }
+      if (ev.t === 'rlog') { self_.onmessage({ data: { type: 'record', op: ev.op, level: ev.level } }); return; }   // 執行紀錄：{t:'rlog',op:'start'|'stop',level}，停止時寫到截圖資料夾的 rlog.txt
       if (ev.t === 'key' && !ev.up && ev.vk === SPLIT_VK && (!SPLIT_LABEL || item.label === SPLIT_LABEL)) splitNow();
       self_.onmessage({ data: { type: 'input', ev } });
     };
@@ -1433,7 +1435,8 @@ if (process.env.SAMPLER_BATCH_COMPILE) cpu.batchCompile = 1;   // §2.560 batch 
       compileLog, stats, pattern, mods: mods.map((m) => ({ name: m.name, base: '0x' + (m.base >>> 0).toString(16), size: m.size })),
       top: rows.slice(0, TOP_N), escapes, escTotal, escByReason, failedByReason, failedSamples, gui: timeline.filter((e) => e.k === 'win').length,
       // GUI frame 計數與首末時間（§2.110：demo 幀率基準；frame＝gui_frame 訊息）
-      guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null }; })(),
+      audioPer10,
+      guiFrames: (() => { const fr = timeline.filter((e) => e.k === 'frame'); return { n: fr.length, firstT: fr.length ? +fr[0].t.toFixed(2) : null, lastT: fr.length ? +fr[fr.length - 1].t.toFixed(2) : null, perSec: fr.reduce((a, e) => { const i = Math.floor(e.t); while (a.length <= i) a.push(0); a[i]++; return a; }, []) }; })(),
       // §2.158 實玩驗證輸出：實際注入秒數、階段截圖、逐幀秒數與間隔分布、cd_audio PCM
       inputEvents, shots, recFrames, memscan, surfscan, audioLog: audioLog.slice(0, 100),
       presentStats: (typeof sandbox !== 'undefined' && sandbox.__winePresentStats) || globalThis.__winePresentStats || null,   // §2.466 worker_entry BGRA->RGBA convert timing

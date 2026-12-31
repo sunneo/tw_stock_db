@@ -1103,7 +1103,10 @@ function LIBC(w) {
         const coopWaitStart = Date.now(); pipeWaitStart = coopWaitStart;   // §2.163 協作式執行緒阻塞讓出計時
         // §2.234 Atomics.wait 在 Windows 粒度約 15.6ms（實測 1/3/5/10ms 全睡 15-16ms），
         // 小睡改忙等才準（env WINE_HOST_SLEEP_BUSY_MS，預設 0=不變，A/B 量測用）。
-        const sleepMs = (ms) => { if (ms <= (+(process.env.WINE_HOST_SLEEP_BUSY_MS || 0))) { const t1 = performance.now() + ms; while (performance.now() < t1) { /* 忙等 */ } } else if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
+        // 程式有背景執行緒（音樂解碼等）時短睡眠改忙等：睡 1 毫秒實際睡約 15.6 毫秒，整個行程停住，背景執行緒沒跑到、
+        // 主執行緒的節拍也過頭（天地劫開音樂 9 → 25 張/秒）。單執行緒的閒置程式照舊睡覺，不多吃處理器。
+        const spinMs = () => (process.env.WINE_HOST_SLEEP_BUSY_MS !== undefined ? +process.env.WINE_HOST_SLEEP_BUSY_MS : typeof __wineCoopAlive === 'function' && __wineCoopAlive() ? 16 : 0);
+        const sleepMs = (ms) => { if (ms <= spinMs()) { const t1 = performance.now() + ms; while (performance.now() < t1) { /* 忙等 */ } } else if (sab) Atomics.wait(sab, 0, 0, ms); else { const t1 = Date.now() + ms; while (Date.now() < t1) { /* 忙等 */ } } };
         let coopSpin = 0;   // §2.199 連續「coop 有進展不睡 timer」圈數（有界防餓死）
         let stallLastTrace = 0;   // §2.200 WINE_STALL_TRACE 長等待窗口取樣節流
         if (!globalThis.__wineT0) globalThis.__wineT0 = Date.now();

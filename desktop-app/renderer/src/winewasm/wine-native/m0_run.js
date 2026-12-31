@@ -1210,6 +1210,7 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
           });
           globalThis.__wineAuxManager = auxManager;
         }
+        globalThis.__wineCoopAlive = () => coopThreads.some((t) => t.state === 'new' || t.state === 'runnable');
         globalThis.__wineCoopNextWake = () => {
           if (auxManager) { const aw = auxManager.nextWakeMs(); if (aw === 0) return 0; }
           if ((unix.ctx.coopPending || []).length) return 0;
