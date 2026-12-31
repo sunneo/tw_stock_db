@@ -38,7 +38,7 @@ function createTcache(opts = {}) {
   const maxEntries = programBytes
     ? Math.min(globalMaxEntries, Math.max(1024, Math.ceil(programBytes / 2048)))
     : globalMaxEntries;
-  const preloadMaxBytes = Math.min(budgetBytes, opts.preloadMaxBytes || 64 * 1024 * 1024);
+  const preloadMaxBytes = Math.min(budgetBytes, opts.preloadMaxBytes || 128 * 1024 * 1024);   // Diablo II 一個城鎮場景的翻譯結果就約 130 MB；64 MB 放不下的部分下次啟動要重翻
   const preloadHotBytes = Math.min(preloadMaxBytes, opts.preloadHotBytes || 16 * 1024 * 1024);
   const normApp = (a) => (typeof a === 'string' && a ? a.toLowerCase().slice(0, 128) : null);
   const appId = normApp(opts.appId);   // 目前遊戲/應用（worker_entry 以 exeName 傳入）；null＝未知，退回逐條 LRU
@@ -53,9 +53,9 @@ function createTcache(opts = {}) {
   const noteEvicted = (k) => { evictedKeys.add(k); if (evictedKeys.size > maxEntries) evictedKeys.delete(evictedKeys.values().next().value); };
   const map = new Map();   // key -> {bytes, escRecs, reexec, lastUsed, app}；插入序＝LRU 序（舊→新）
   const entryIndex = new Map();   // v878 (app|entry) -> key：同 entry 去重 O(1)；舊版每 put 全表掃描+spread，13.5k 條目時每 put 約 2ms、累計十餘秒
-  const idxKey = (app, entry) => (app || '') + '|' + (entry >>> 0);
-  const idxAdd = (key, rec) => { if (rec && rec.entry != null) entryIndex.set(idxKey(rec.app, rec.entry), key); };
-  const idxRemove = (key, rec) => { if (rec && rec.entry != null && entryIndex.get(idxKey(rec.app, rec.entry)) === key) entryIndex.delete(idxKey(rec.app, rec.entry)); };
+  const idxKey = (app, entry, tier) => (app || '') + '|' + (entry >>> 0) + '|' + (tier || '');   // 快速版與最佳化版是兩份翻譯：只留一份會互相蓋掉，下次啟動兩次都沒命中
+  const idxAdd = (key, rec) => { if (rec && rec.entry != null) entryIndex.set(idxKey(rec.app, rec.entry, rec.tier), key); };
+  const idxRemove = (key, rec) => { if (rec && rec.entry != null && entryIndex.get(idxKey(rec.app, rec.entry, rec.tier)) === key) entryIndex.delete(idxKey(rec.app, rec.entry, rec.tier)); };
   let totalBytes = 0;
   const agg = new Map();   // §2.300 app -> {entries, bytes, lastUsed} 增量聚合（evict 不掃全表；lastUsed 只增不減，刪條目後偏新＝保守保留）
   const aggAdd = (ent) => { if (!ent.app) return; const g = agg.get(ent.app) || { entries: 0, bytes: 0, lastUsed: 0 };
@@ -189,13 +189,13 @@ function createTcache(opts = {}) {
     const bytes = ent.bytes instanceof Uint8Array ? ent.bytes : new Uint8Array(ent.bytes);
     if (bytes.length > maxBytes) return false;   // 單條大於預算永遠放不下，不淘汰全表陪葬
     const appTag = normApp(ent.app) || (tagCurrent ? appId : null);
-    if (ent.entry != null) { const pk = entryIndex.get(idxKey(appTag, ent.entry));   // 同 entry 只留一份（baseline/optimizing 去重），O(1)
+    if (ent.entry != null) { const pk = entryIndex.get(idxKey(appTag, ent.entry, ent.tier));   // 同 entry 同版本只留一份，O(1)
       if (pk !== undefined && pk !== key) { const v = map.get(pk); if (v) { idxRemove(pk, v); aggRemove(v); totalBytes -= v.bytes.length; map.delete(pk); stats.deduped++; stats.dedupBytes += v.bytes.length; if (writeBackend) backendDel(pk); } } }
     const old = map.get(key);
     if (old) { idxRemove(key, old); aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
     otherRemove(key);   // 這條現在載入記憶體了，不再算未載入的其他 app
     coldRemove(key);
-    const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, entry: ent.entry != null ? ent.entry >>> 0 : null, lastUsed: ent.lastUsed || now(),
+    const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, entry: ent.entry != null ? ent.entry >>> 0 : null, tier: ent.tier || '', lastUsed: ent.lastUsed || now(),
       mod: (typeof WebAssembly !== 'undefined' && ent.mod instanceof WebAssembly.Module) ? ent.mod : null,   // §2.460 預編 Module 只留記憶體，不入後端/bundle
       app: appTag };   // §2.300 put/import 標目前 app；preload 保留後端標籤（legacy 無標籤＝null）
     map.set(key, rec); idxAdd(key, rec);

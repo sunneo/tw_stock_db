@@ -483,3 +483,12 @@ test('worker_entry 真的把 translationCache 交給執行器（不在註解裡�
   const lines = require('fs').readFileSync(require('path').join(__dirname, 'web', 'worker_entry.js'), 'utf8').split('\n');
   assert.ok(lines.some((l) => /translationCache: tcache/.test(l.split('//')[0])));
 });
+
+test('同一入口的快速版與最佳化版分開保存，同版本才取代', () => {
+  const tc = createTcache({ version: 1 });
+  const put = (key, tier) => tc.put(key, Object.assign(ent(10), { entry: 0x401000, tier }));
+  put('tc1-base', 'baseline'); put('tc1-opt', 'optimizing');
+  assert.ok(tc.get('tc1-base') && tc.get('tc1-opt'));
+  put('tc1-opt2', 'optimizing');
+  assert.ok(tc.get('tc1-base') && tc.get('tc1-opt2') && !tc.get('tc1-opt'));
+});
