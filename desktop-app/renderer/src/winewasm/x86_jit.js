@@ -7024,7 +7024,7 @@
         else live.push(ent);
       }
       if (!live.length) return out;
-      if (cpu.blocks && cpu.blocks.size >= (cpu.maxCompiled || 8192)) cpu.flushCache('maxCompiled');
+      if (cpu.blocks && cpu.blocks.size >= (cpu.maxCompiled || 16384)) cpu.evictCapacity();   // 和單段路徑一樣只淘汰最舊的，不整個清空
       const cp = cpu.stats.compileParts || (cpu.stats.compileParts = { genMs: 0, modMs: 0, instMs: 0, bytes: 0, cblocks: 0, collectMs: 0, setupMs: 0, liveMs: 0, emitMs: 0 });
       const publish = (ent, fn) => {
         applyMeta(cpu, ent.eip, fn, ent.meta, ent.chain);

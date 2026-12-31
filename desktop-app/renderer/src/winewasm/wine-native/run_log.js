@@ -17,6 +17,7 @@ function start(cpu, o = {}) {
   const level = ['light', 'pattern', 'trace'].includes(o.level) ? o.level : 'light', sample = level !== 'light',
     now = o.now || (() => performance.now()), max = level === 'trace' ? (o.maxCalls || 60000) : 0, S = cpu.S, t0 = now(), T = new Float64Array(max * 2), A = new Uint32Array(max * W);
   const frames = o.frames || (() => 0), io = o.io || (() => 0), queue = o.queue || (() => ({})), st = cpu.stats || {};
+  const cache0 = { compiled: st.compiled || 0, ev: st.capacityEvicted || 0, fl: st.flushes || 0 };
   const kinds = new Map(), names = [], sums = [], secs = [], hot = new Map(), page = new Map(), guestByTid = new Map(); let n = 0, calls = 0, samples = 0, lastS = 0, cut = false;
   const heurNow = () => { try { return Object.assign({}, (cpu.stats && cpu.stats.jitBfs && cpu.stats.jitBfs.heuristic) || {}); } catch (_) { return {}; } }, heur0 = heurNow();
   const kindOf = (vec, op) => {
@@ -71,6 +72,8 @@ function start(cpu, o = {}) {
     [...guestByTid].sort((a, b) => b[1] - a[1]).forEach(([tid, v]) => out.push([tid.toString(16), f1(v)].join('\t')));
     out.push('', '## 呼叫排行（依花的時間；等待也算在內）', '名稱\t次數\t總毫秒\t平均微秒\t最長毫秒');
     names.map((nm, i) => [nm, sums[i]]).sort((a, b) => b[1].ms - a[1].ms).slice(0, 60).forEach(([nm, s]) => out.push([nm, s.n, f1(s.ms), Math.round(s.ms * 1000 / (s.n || 1)), f1(s.max)].join('\t')));
+    { const c = cpu.stats || {}; let again = 0; if (cpu.compileCount) for (const v of cpu.compileCount.values()) if (v > 1) again++;
+      out.push('', '## 翻譯快取', '目前區塊數 ' + (cpu.blocks ? cpu.blocks.size : 0) + '／上限 ' + (cpu.maxCompiled || 8192) + '，翻譯過兩次以上的位置 ' + again, '錄製期間：新翻譯 ' + ((c.compiled || 0) - cache0.compiled) + ' 段，因容量滿而淘汰 ' + ((c.capacityEvicted || 0) - cache0.ev) + ' 段，整個清空 ' + ((c.flushes || 0) - cache0.fl) + ' 次'); }
     if (level !== 'light') { const h0 = heur0, h1 = heurNow(); out.push('', '## Pattern 家族命中／近失（錄製期間增量，compile-time 計數）', '家族\t命中\t近失');
       [['fill', 'matched', 'declineShape'], ['palette16', 'matchedPalette16', 'declinePalette16'], ['alpha50', 'matchedAlpha', 'declineAlpha'], ['colorkey', 'matchedColorkey', 'declineColorkey']].forEach(([nm, a, b]) => out.push([nm, (h1[a] || 0) - (h0[a] || 0), (h1[b] || 0) - (h0[b] || 0)].join('\t'))); }
     if (level !== 'light') {

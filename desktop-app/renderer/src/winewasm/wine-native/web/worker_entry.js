@@ -460,6 +460,7 @@ async function runConsole(msg, post) {
   globalThis.__faPcmStreams = createPcmStreams({ post: audioPost, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => (audioPull ? null : pageFlow) });
   globalThis.__faPcmSink = globalThis.__faPcmStreams.push;
   if (msg.env && msg.env.WINE_AUDIO_LATENCY_MS) process.env.WINE_AUDIO_LATENCY_MS = String(msg.env.WINE_AUDIO_LATENCY_MS); else delete process.env.WINE_AUDIO_LATENCY_MS;
+  if (msg.env && msg.env.WINE_JIT_CACHE) process.env.WINE_JIT_CACHE = String(msg.env.WINE_JIT_CACHE); else delete process.env.WINE_JIT_CACHE;
   // 宿主暫存區：兩個 wasm 模組與前綴登錄檔（wsrv_host／unix_host 以 os.tmpdir()＝/tmp 為根）
   fs.mkdirSync('/tmp/wineprefix/drive_c/windows/system32', { recursive: true });   // C: 磁碟的實體目錄（nt_to_unix_file_name 需要它存在；system32 的內容由覆蓋層提供）
   // 使用者設定檔目錄（wineboot 建立；user.reg 的 Shell Folders 指到 C:\users\user\…）。SHGetFolderPath 不加 CSIDL_FLAG_CREATE 時目錄必須存在，

@@ -572,7 +572,9 @@
       // 翻譯快取（複合區塊）上限；超過就清空重來（全清會讓熱區塊重編＋重新累積 threshold，成本很高）。
       // §2.106 量測：Notepad++ 啟動 uniqueEips 約 3,816，2048 上限 flush 2 次、重編 866 次；
       // 8192 則 flush 0、主視窗 31.45→30.27s、compileMs 3,855→3,284。8192 區塊約 41MB wasm bytes，仍有界。
-      this.maxCompiled = opts.maxCompiled || 8192;
+      // Diablo II 站在城鎮裡就超過 8192：淘汰再重翻一直循環，翻譯占約 14%；16384 快約 8%、記憶體峰值多約 35MB，
+      // 32768 沒有更快、多吃更多。
+      this.maxCompiled = opts.maxCompiled || 16384;
       this.maxCompilesPerEip = opts.maxCompilesPerEip || 4; // 同一進入點最多翻幾次（自我修改碼不會造成無限重翻）
       this.buf = this.memory.buffer;
       // 宿主傳入已共享的 memory 卻沒給 shared 旗標時（m0_run 音訊 worker 地基即如此），以實際 buffer 為準：
