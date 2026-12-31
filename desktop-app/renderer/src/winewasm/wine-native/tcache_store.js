@@ -617,8 +617,20 @@ function createIndexedDbBackend(opts = {}) {
     return new Promise((resolve, reject) => {
       const t = db.transaction(storeName, 'readonly');
       const store = t.objectStore(storeName);
-      const req = keyOnly && store.openKeyCursor ? store.openKeyCursor(range) : store.openCursor(range);
       const out = []; let lastKey = null;
+      // 整段一次取回（getAll／getAllKeys）：cursor 每一筆都要等事件迴圈輪到一次，客體在跑時一筆約十幾毫秒，
+      // 八千筆的掃描要兩分鐘，預載永遠趕不上暖機。
+      const all = keyOnly ? store.getAllKeys : store.getAll;
+      if (all) {
+        const r = all.call(store, range, limit);
+        r.onsuccess = () => { for (const v of r.result) out.push(v); if (out.length) lastKey = keyOnly ? out[out.length - 1] : out[out.length - 1].key; };
+        r.onerror = () => reject(r.error);
+        t.oncomplete = () => resolve({ rows: out, lastKey, exhausted: out.length < limit });
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error || new Error('idb abort'));
+        return;
+      }
+      const req = keyOnly && store.openKeyCursor ? store.openKeyCursor(range) : store.openCursor(range);
       req.onsuccess = () => {
         const cur = req.result;
         if (!cur) return;
@@ -656,7 +668,16 @@ function createIndexedDbBackend(opts = {}) {
         range = IDBKeyRange.bound(lastKey, prefix + '\uffff', true, false);
       }
     },
-    loadMetaEach: (fn, prefix) => cursorEach(openMeta, 'meta', fn, prefixRange(prefix), false),
+    loadMetaEach: async (fn, prefix) => {
+      if (typeof IDBKeyRange === 'undefined' || !prefix) return cursorEach(openMeta, 'meta', fn, prefixRange(prefix), false);
+      let range = prefixRange(prefix);
+      for (;;) {
+        const { rows, lastKey, exhausted } = await cursorChunk(openMeta, 'meta', range, 2048, false);
+        for (const r of rows) { try { fn(r); } catch (_) { /* 單條壞掉不擋其餘 */ } }
+        if (exhausted || lastKey == null) return;
+        range = IDBKeyRange.bound(lastKey, prefix + '\uffff', true, false);
+      }
+    },
     loadOne: async (key) => (await tx(openBytes, 'tcache', 'readonly', (s) => s.get(key))) || null,
     loadMany: async (keys) => { const reqs = await tx(openBytes, 'tcache', 'readonly', (s) => keys.map((k) => s.get(k))); return (reqs || []).map((r) => (r && r.result) || null); },
     counts: async (prefix) => {

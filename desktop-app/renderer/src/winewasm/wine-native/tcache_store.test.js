@@ -146,7 +146,8 @@ function fakeIndexedDb() {
             const t = {};
             const done = () => queueMicrotask(() => t.oncomplete && t.oncomplete());
             t.objectStore = () => ({
-              getAll: () => { const r = { result: [...m.values()] }; done(); return r; },
+              getAll: (range, limit) => { const r = { result: [...m.values()].sort((a, b) => (a.key < b.key ? -1 : 1)).filter((v) => inRange(v.key, range)).slice(0, limit || undefined) }; queueMicrotask(() => { if (r.onsuccess) r.onsuccess(); done(); }); return r; },
+              getAllKeys: (range, limit) => { const r = { result: [...m.keys()].sort().filter((k) => inRange(k, range)).slice(0, limit || undefined) }; queueMicrotask(() => { if (r.onsuccess) r.onsuccess(); done(); }); return r; },
               get: (k) => { const r = { result: m.get(k) }; done(); return r; },
               count: () => { const r = { result: m.size }; done(); return r; },
               openCursor: (range) => { const vals = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : 1)).filter((v) => inRange(v.key, range)); let i = 0; const r = {}; const step = () => { let cont = false; r.result = i < vals.length ? { value: vals[i], key: vals[i].key, continue: () => { cont = true; i++; queueMicrotask(step); } } : null; if (r.onsuccess) r.onsuccess(); if (!r.result) done(); else queueMicrotask(() => { if (!cont) done(); }); }; queueMicrotask(step); return r; },
@@ -476,3 +477,9 @@ test('v878 entryIndex：預算淘汰後同 entry 新 key put 不誤刪、index �
   for (const [name, fn] of tests) { await fn(); passed++; console.log('ok -', name); }
   console.log(`tcache_store.test: ${passed} passed`);
 })().catch((e) => { console.error(e); process.exit(1); });
+
+// 產品路徑曾把 translationCache 寫在同一行的 // 註解後面，持久化快取整個沒接上卻沒有任何測試發現
+test('worker_entry 真的把 translationCache 交給執行器（不在註解裡）', () => {
+  const lines = require('fs').readFileSync(require('path').join(__dirname, 'web', 'worker_entry.js'), 'utf8').split('\n');
+  assert.ok(lines.some((l) => /translationCache: tcache/.test(l.split('//')[0])));
+});
