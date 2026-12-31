@@ -10,11 +10,11 @@
       "rev": 31
     },
     "dsound.dll": {
-      "path": "dsound-3dd870cc1b07.dll",
-      "size": 24855,
-      "md5": "3dd870cc1b076956e06078fe92ad136d",
-      "sha256": "7343c3a43f64aa47cb0e145549975aa50d6a3549e3ed449a8ec3bc00d249f151",
-      "rev": 10
+      "path": "dsound-2b91255ec955.dll",
+      "size": 24858,
+      "md5": "2b91255ec9554c0be1bd70af1bede4ad",
+      "sha256": "c4929cb56bed942ba086bf4378988d0e0105d558cf3b76f68038a7d40c57a154",
+      "rev": 11
     },
     "d3d8.dll": {
       "path": "d3d8-75f5215ee2c5.dll",
