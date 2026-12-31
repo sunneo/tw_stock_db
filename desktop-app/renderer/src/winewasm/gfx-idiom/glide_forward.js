@@ -218,6 +218,7 @@ function createGlideForward(glSource, opts) {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       return t;
     };
+    sent = {};
     R = { prog, quad, U, QU, vao, vbo, emptyVao,
       palTex: mk(2, gl.RGBA8, 256, PAL_ROWS, gl.NEAREST),
       fogTex: mk(3, gl.R8, 256, 1, gl.LINEAR),
@@ -430,8 +431,18 @@ function createGlideForward(glSource, opts) {
     return [x, G.origin ? G.h - c[3] : c[1], w, h];
   }
 
+  /* 著色器參數只在值變了才送：每換一張貼圖都要套一次狀態（Diablo II 每格約 180 次），其中大多沒變。
+   * 這些參數只有 applyState 會設；換新的 GL 物件（initGL）時清掉紀錄。 */
+  let sent = {};
+  function u1(n, v) { if (sent[n] !== v) { sent[n] = v; gl.uniform1i(R.U[n], v); } }
+  function f1(n, v) { if (sent[n] !== v) { sent[n] = v; gl.uniform1f(R.U[n], v); } }
+  function un(n, set, a, b, c, d) {
+    const o = sent[n];
+    if (o && o[0] === a && o[1] === b && o[2] === c && o[3] === d) return;
+    sent[n] = [a, b, c, d]; set.call(gl, R.U[n], a, b, c, d);
+  }
+
   function applyState() {
-    const U = R.U;
     gl.useProgram(R.prog);
     bindTarget(renderToBack());
     gl.enable(gl.SCISSOR_TEST); gl.scissor(...scissorRect());
@@ -440,23 +451,23 @@ function createGlideForward(glSource, opts) {
     const dm = get(S.DEPTHMODE, [0])[0];
     if (dm) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.NEVER + get(S.DEPTHFUNC, [1])[0]); gl.depthMask(!!get(S.DEPTHMASK, [1])[0]); }
     else gl.disable(gl.DEPTH_TEST);
-    gl.uniform1i(U.wbuf, dm === 2 || dm === 4 ? 1 : 0);
-    gl.uniform1f(U.depthBias, (get(S.DEPTHBIAS, [0])[0] | 0) / 65535);
+    u1('wbuf', dm === 2 || dm === 4 ? 1 : 0);
+    f1('depthBias', (get(S.DEPTHBIAS, [0])[0] | 0) / 65535);
     const bl = get(S.ALPHABLEND, [4, 0, 4, 0]);
     if (bl[0] === 4 && bl[1] === 0) gl.disable(gl.BLEND);
     else { gl.enable(gl.BLEND); gl.blendFuncSeparate(blendMap(bl[0], true), blendMap(bl[1], false), bl[2] === 4 ? gl.ONE : gl.ZERO, bl[3] === 4 ? gl.ONE : gl.ZERO); }
     const cc = get(S.COLORCOMBINE, [1, 0, 0, 0, 0]), ac = get(S.ALPHACOMBINE, [1, 0, 0, 0, 0]);
-    gl.uniform4i(U.cc, cc[0], cc[1], cc[2], cc[3]);
-    gl.uniform4i(U.ac, ac[0], ac[1], ac[2], ac[3]);
-    gl.uniform2i(U.inv, cc[4] ? 1 : 0, ac[4] ? 1 : 0);
-    gl.uniform4fv(U.constColor, color4(get(S.CONSTCOLOR, [0xffffffff])[0]));
-    gl.uniform1i(U.chromaOn, get(S.CHROMAMODE, [0])[0]);
-    gl.uniform3fv(U.chromaKey, color4(get(S.CHROMAVALUE, [0])[0]).slice(0, 3));
-    gl.uniform1i(U.alphaFunc, get(S.ALPHATESTFN, [7])[0]);
-    gl.uniform1f(U.alphaRef, get(S.ALPHATESTREF, [0])[0]);
+    un('cc', gl.uniform4i, cc[0], cc[1], cc[2], cc[3]);
+    un('ac', gl.uniform4i, ac[0], ac[1], ac[2], ac[3]);
+    un('inv', gl.uniform2i, cc[4] ? 1 : 0, ac[4] ? 1 : 0);
+    const k = color4(get(S.CONSTCOLOR, [0xffffffff])[0]); un('constColor', gl.uniform4f, k[0], k[1], k[2], k[3]);
+    u1('chromaOn', get(S.CHROMAMODE, [0])[0]);
+    const ck = color4(get(S.CHROMAVALUE, [0])[0]); un('chromaKey', gl.uniform3f, ck[0], ck[1], ck[2]);
+    u1('alphaFunc', get(S.ALPHATESTFN, [7])[0]);
+    f1('alphaRef', get(S.ALPHATESTREF, [0])[0]);
     const fm = get(S.FOGMODE, [0])[0] & 0xff;
-    gl.uniform1i(U.fogMode, fm === 0 ? 0 : fm <= 2 ? 1 : 2);
-    gl.uniform3fv(U.fogColor, color4(get(S.FOGCOLOR, [0])[0]).slice(0, 3));
+    u1('fogMode', fm === 0 ? 0 : fm <= 2 ? 1 : 2);
+    const fc = color4(get(S.FOGCOLOR, [0])[0]); un('fogColor', gl.uniform3f, fc[0], fc[1], fc[2]);
 
     // 紋理單元：只有組合式用得到貼圖時才取樣
     const needs = cc[3] === 1 || ac[3] === 1 || (cc[1] & 7) === 4 || (cc[1] & 7) === 5 || (ac[1] & 7) === 4;
@@ -465,9 +476,9 @@ function createGlideForward(glSource, opts) {
     for (let i = 0; i < 2; i++) {
       const t = G.tmu[i];
       const tc = t.combine;
-      gl.uniform4i(i ? U.tc1 : U.tc0, tc[0], tc[1], tc[2], tc[3]);
-      gl.uniform2i(i ? U.tinv1 : U.tinv0, tc[4] ? 1 : 0, tc[5] ? 1 : 0);
-      gl.uniform2i(i ? U.texWrap1 : U.texWrap0, t.clamp[0], t.clamp[1]);
+      un(i ? 'tc1' : 'tc0', gl.uniform4i, tc[0], tc[1], tc[2], tc[3]);
+      un(i ? 'tinv1' : 'tinv0', gl.uniform2i, tc[4] ? 1 : 0, tc[5] ? 1 : 0);
+      un(i ? 'texWrap1' : 'texWrap0', gl.uniform2i, t.clamp[0], t.clamp[1]);
       // TMU1 只有在 TMU0 的組合式參考上游時才需要
       const usesUp = G.tmu[0].combine[0] >= 3 && G.tmu[0].combine[0] !== 9 || G.tmu[0].combine[2] >= 3 && G.tmu[0].combine[2] !== 9
         || (G.tmu[0].combine[1] & 7) === 2 || (G.tmu[0].combine[3] & 7) === 2;
@@ -479,17 +490,22 @@ function createGlideForward(glSource, opts) {
       gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, e.tex);
       const magf = !e.pal && t.filter[1] ? gl.LINEAR : gl.NEAREST;
       const minf = e.mips > 1 ? (magf === gl.LINEAR ? gl.LINEAR_MIPMAP_NEAREST : gl.NEAREST_MIPMAP_NEAREST) : (!e.pal && t.filter[0] ? gl.LINEAR : gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magf);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minf);
-      const wrap = (m) => (m === 1 ? gl.CLAMP_TO_EDGE : m === 2 ? gl.MIRRORED_REPEAT : gl.REPEAT);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap(t.clamp[0]));
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap(t.clamp[1]));
+      // 取樣參數記在貼圖物件上：同一張沒變就不重設
+      const pk = magf + ':' + minf + ':' + t.clamp[0] + ':' + t.clamp[1];
+      if (e.params !== pk) {
+        e.params = pk;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magf);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minf);
+        const wrap = (m) => (m === 1 ? gl.CLAMP_TO_EDGE : m === 2 ? gl.MIRRORED_REPEAT : gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap(t.clamp[0]));
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap(t.clamp[1]));
+      }
       const a = t.source.aspect;
       cur.scale[i] = a >= 0 ? [256, 256 >> a] : [256 >> -a, 256];
       cur.tex[i] = e;
     }
-    gl.uniform2i(U.texMode, mode[0], mode[1]);
-    gl.uniform2i(U.texLin, lin[0], lin[1]);
+    un('texMode', gl.uniform2i, mode[0], mode[1]);
+    un('texLin', gl.uniform2i, lin[0], lin[1]);
     G.dirty = false;
   }
 
