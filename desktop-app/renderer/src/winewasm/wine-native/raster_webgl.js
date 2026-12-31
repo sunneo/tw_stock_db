@@ -15,12 +15,13 @@ const VS = `
 precision highp float;
 layout(location=0) in vec4 aPos; layout(location=1) in vec4 aColor; layout(location=2) in vec4 aSpec; layout(location=3) in vec2 aUV;
 uniform vec2 uSize;
-out vec4 vColor; out vec3 vSpec; out vec2 vUV; noperspective out float vZ;
+out vec4 vColor; out vec3 vSpec; out vec2 vUV; out float vZw; out float vW;
 invariant gl_Position;
 /* aPos.w＝iw（rhw＝1/w）：gl_Position.w=1/iw 讓硬體對顏色／鏡面／貼圖座標做透視校正內插（同軟體逐像素相除）；
- * 深度 z 是螢幕空間量：位置 z 同乘 w 使硬體深度線性內插，vZ 用 noperspective。iw 全相同時與舊畫法等價。 */
-void main(){ vColor=aColor.bgra*255.0; vSpec=aSpec.bgr*255.0; vUV=aUV; vZ=aPos.z;
+ * 深度 z 是螢幕空間量：位置 z 同乘 w 使硬體深度線性內插，vZ 用「z×w 與 w 各自透視內插後相除」得到螢幕線性值（WebGL2 沒有 noperspective）。iw 全相同時與舊畫法等價。 */
+void main(){ vColor=aColor.bgra*255.0; vSpec=aSpec.bgr*255.0; vUV=aUV;
   float w=1.0/aPos.w;
+  vZw=aPos.z*w; vW=w;
 #ifdef ZPOS
   float z=(aPos.z*2.0-1.0)*w;
 #else
@@ -32,7 +33,8 @@ const STATE_NAMES = ['uKind', 'uClampU', 'uClampV', 'uLinear', 'uUseTex', 'uAMod
 
 const FS = `
 precision highp float; precision highp int; precision highp usampler2D; precision highp sampler2D;
-in vec4 vColor; in vec3 vSpec; in vec2 vUV; noperspective in float vZ;
+in vec4 vColor; in vec3 vSpec; in vec2 vUV; in float vZw; in float vW;
+#define vZ (vZw/vW)
 #ifdef HWTEX
 uniform sampler2D uTex;
 /* 軟體在環繞邊緣是夾住取樣（不混到對面），所以自己取小數部分、取樣器一律夾邊 */
@@ -308,7 +310,7 @@ function createRenderer(opts) {
     if (pi) {
       /* cs 非空＝上次 submit 後沒人改過 GL 狀態（改狀態的路徑都 invalidateGlState），VAO／緩衝綁定還在，不重綁 */
       if (!cs) { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); }
-      gl.bufferData(gl.ARRAY_BUFFER, vdata, gl.STREAM_DRAW, 0, pv * 32);
+      gl.bufferData(gl.ARRAY_BUFFER, vu, gl.STREAM_DRAW, 0, pv * 8);   // 要傳型別化陣列（ArrayBuffer 沒有 offset／length 形式）
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata, gl.STREAM_DRAW, 0, pi);
     }
     let prevBlit = false, segCount = 0;
