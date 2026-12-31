@@ -60,6 +60,24 @@ function run(cpu, st) {
   return { out, mem, regs: Array.from(cpu.S.subarray(0, 8), (v) => v >>> 0) };
 }
 
+// 查表形狀：movzx idx,byte[src+d]; mov r8,[idx+table]（兩種暫存器順序）; mov [dst+d],r8，混著改寫表暫存器、索引高位元組、帶位移與 32 位元查表
+function lutCode() {
+  const code = [], idx = pick([0, 2]), src = 1, dst = 3, tab = 6, len = 3 + rnd(10);
+  for (let k = 0; k < len; k++) {
+    const d = rnd(48);
+    code.push(0x0f, 0xb6, 0x40 | (idx << 3) | src, d);                                  // movzx idx, byte [ecx+d]
+    const sib = rnd(2) ? (tab << 3) | idx : (idx << 3) | tab;
+    switch (rnd(8)) {
+      case 0: code.push(0x8b, 0x44 | (7 << 3), sib, rnd(4) * 4); break;                  // mov edi, [idx+tab+d]
+      case 1: code.push(0x8a, 0x04 | (idx << 3), sib, 0xb4 | 0, rnd(256)); break;       // mov dl,[..]; mov ah, imm8
+      case 2: code.push(0x0f, 0xb6, 0x04 | (tab << 3), sib); break;                      // 改寫表暫存器
+      default: code.push(0x8a, 0x04 | (idx << 3), sib); break;                           // mov idx8, [idx+tab]
+    }
+    code.push(0x88, 0x40 | (idx << 3) | dst, rnd(48));                                    // mov [ebx+d], idx8
+    if (rnd(12) === 0) code.push(0x83, 0xc0 | src, rnd(64));
+  }
+  return code;
+}
 const interp = mk('interp'), on = mk('on'), off = mk('off');
 const N = Number(process.argv[2] || 6000);
 let faults = 0;
@@ -67,11 +85,13 @@ for (let n = 0; n < N; n++) {
   const at = seed, base = pick(BASES), code = [];
   const len = 3 + rnd(12);
   for (let k = 0; k < len; k++) code.push(...insn(base));
+  const lut = rnd(3) === 0; if (lut) { code.length = 0; code.push(...lutCode()); }
   code.push(0xc3);
   const regs = [1, 2, 3, 4, 0, 6, 0, 0];
   regs[6] = pick(BASEVALS) >>> 0; regs[7] = pick(BASEVALS) >>> 0;
   regs[4] = base === 4 ? pick([ESP0, ESP0 + 0x1000 - 40, ESP0 - 0x2000 + 24, ESP0 - 0x2000 + 4]) : ESP0;
-  const init = new Uint8Array(0x2000); for (let k = 0; k < init.length; k += 97) init[k] = k & 0xff;
+  if (lut) { regs[1] = pick(BASEVALS) >>> 0; regs[3] = pick(BASEVALS) >>> 0; regs[0] = seed >>> 0; regs[2] = rnd(2) ? rnd(256) : seed >>> 0; }
+  const init = new Uint8Array(0x2000); for (let k = 0; k < init.length; k += (lut ? 7 : 97)) init[k] = (k * 37) & 0xff;
   const st = { code, regs, init };
   const a = run(interp, st), b = run(on, st), c = run(off, st);
   const where = () => '案例 ' + n + ' 種子 ' + at + ' regs ' + regs.map((v) => v.toString(16)) + ' code ' + code.map((v) => v.toString(16)).join(' ');

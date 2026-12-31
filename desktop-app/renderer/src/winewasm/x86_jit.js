@@ -613,53 +613,72 @@
       };
       nullBad(PB, sz, need, needBad, protBad, lazy);
     };
-    // op.guard_merge：同一直線段裡以同一基底暫存器（不含索引、段覆寫）做的多次存取，合併成一次範圍檢查。
-    // 只認白名單指令（load／store／push／pop／movi／movrr／gx mov／movx），其他一律結束該段；基底被改寫就結束。
+    // op.guard_merge：同一直線段裡的多次存取，合併成每個基底暫存器一次範圍檢查。
+    // 只認白名單指令（load／store／push／pop／movi／movrr／gx mov／movx），其他一律結束該段；任一個範圍檢查用的暫存器被改寫就結束。
+    // 查表（[基底+索引]，例如調色盤／亮度表）：其中一個暫存器在段內已由零擴充的位元組載入設定（值 0..255，之後只寫低位元組），
+    // 存取一定落在另一個暫存器起的 256+長度-1 個位元組內，一次檢查整張表。
     const mergeOn = !jitOff('guardmerge') && !jitOff('inlineguard') && (!o.opt || o.opt.enabled('op.guard_merge'));
+    const mergeTable = mergeOn && !jitOff('guardmergeidx');
     let mgMember = false, mgRun = null;
-    const MG_SPAN = 256, MG_MIN = 3;
-    // 回傳 {base 用到的暫存器, acc: null|{disp,sz,need}, wr: 被寫的暫存器|-1, espAdj}；不認得的指令回 null
+    const MG_SPAN = 256, MG_MIN = 3, MG_RANGES = 4;
+    // 回傳 {acc: null|{base,index,disp,sz,need}, wr: 被寫的暫存器|-1, esp, byteZx: 寫入值確定 0..255, low8: 只寫最低位元組}；不認得的指令回 null
     const mgInfo = (ins) => {
-      const plain = (m) => m && m.k === 'm' && m.index < 0 && !m.gs && !m.fs && m.base >= 0;
+      const mem = (m) => m && m.k === 'm' && !m.gs && !m.fs && m.base >= 0 && (m.index < 0 || (mergeTable && (m.scale | 0) === 1));
+      const acc = (m, sz, need) => ({ base: m.base, index: m.index < 0 ? -1 : m.index, disp: m.disp | 0, sz, need });
       switch (ins.op) {
-        case 'load': return { base: ins.base, acc: { disp: 0, sz: 4, need: 1 }, wr: ins.d };
-        case 'store': return { base: ins.base, acc: { disp: 0, sz: 4, need: 2 }, wr: -1 };
-        case 'push': return { base: 4, acc: { disp: -4, sz: 4, need: 2 }, wr: -1, esp: -4 };
-        case 'pop': return { base: -1, acc: null, wr: ins.d, esp: 4 };
-        case 'movi': case 'movrr': return { base: -1, acc: null, wr: ins.d };
+        case 'load': return { acc: { base: ins.base, index: -1, disp: 0, sz: 4, need: 1 }, wr: ins.d };
+        case 'store': return { acc: { base: ins.base, index: -1, disp: 0, sz: 4, need: 2 }, wr: -1 };
+        case 'push': return { acc: { base: 4, index: -1, disp: -4, sz: 4, need: 2 }, wr: -1, esp: -4 };
+        case 'pop': return { acc: null, wr: ins.d, esp: 4 };
+        case 'movi': case 'movrr': return { acc: null, wr: ins.d };
         case 'gx': break;
         default: return null;
       }
       if (ins.k === 'movx') {
-        const m = ins.src, wr = ins.d;
-        if (m && m.k === 'm') return plain(m) && ins.size !== 16 ? { base: m.base, acc: { disp: m.disp | 0, sz: 1, need: 1 }, wr } : null;
-        return { base: -1, acc: null, wr };
+        const m = ins.src, wr = ins.d, byteZx = !ins.signed;   // k='movx' 只有位元組來源（16 位元來源是 movx16）
+        if (m && m.k === 'm') return mem(m) && ins.size !== 16 ? { acc: acc(m, 1, 1), wr, byteZx } : null;
+        return { acc: null, wr };
       }
       if (ins.k !== 'mov' || ins.size === 16) return null;
       const d = ins.dst, src = ins.src, sz = ins.size === 8 ? 1 : 4;
-      if (d.k === 'm') return plain(d) && src.k !== 'm' ? { base: d.base, acc: { disp: d.disp | 0, sz, need: 2 }, wr: -1 } : null;
+      if (d.k === 'm') return mem(d) && src.k !== 'm' ? { acc: acc(d, sz, 2), wr: -1 } : null;
       const wr = d.k === 'r' ? d.r : d.k === 'r8' ? d.r & 3 : -2;
       if (wr === -2) return null;
-      if (src.k === 'm') return plain(src) ? { base: src.base, acc: { disp: src.disp | 0, sz, need: 1 }, wr } : null;
-      return { base: -1, acc: null, wr };
+      const low8 = d.k === 'r8' && d.r < 4;
+      if (src.k === 'm') return mem(src) ? { acc: acc(src, sz, 1), wr, low8 } : null;
+      return { acc: null, wr, low8 };
     };
     const mgPlan = (instrs, p, end) => {
       const first = mgInfo(instrs[p]);
       if (!first || !first.acc) return null;
-      const base = first.base, members = new Set();
-      let esp = 0, lo = 1e9, hi = -1e9, need = 0;
+      const members = new Set(), ranges = new Map(), bytes = new Set(), written = new Set();   // ranges: 暫存器 -> {lo, hi, need}；bytes: 值確定 0..255 的暫存器；written: 段內改寫過的暫存器（預檢在段頭讀值，不能拿它們當範圍基底）
+      let esp = 0;
       for (let q = p; q < end; q++) {
         const f = mgInfo(instrs[q]);
         if (!f) break;
-        if (f.acc && f.base === base) {
-          const at = (base === 4 ? esp : 0) + f.acc.disp, nlo = Math.min(lo, at), nhi = Math.max(hi, at + f.acc.sz);
-          if (nhi - nlo > MG_SPAN) break;
-          lo = nlo; hi = nhi; need |= f.acc.need; members.add(q);
+        const a = f.acc;
+        if (a) {
+          let reg = a.base, width = a.sz;
+          if (a.index >= 0) {
+            reg = bytes.has(a.index) ? a.base : bytes.has(a.base) ? a.index : -1;
+            width = a.sz + 255;
+          }
+          if (reg >= 0 && !(a.index >= 0 && (reg === 4 || bytes.has(reg)))) {
+            const at = (reg === 4 ? esp : 0) + a.disp, r = ranges.get(reg);
+            const lo = r ? Math.min(r.lo, at) : at, hi = r ? Math.max(r.hi, at + width) : at + width;
+            if (hi - lo > (a.index >= 0 ? 2 * MG_SPAN : MG_SPAN) && !(r && r.hi - r.lo >= hi - lo)) break;
+            if (!r && (ranges.size >= MG_RANGES || written.has(reg))) break;
+            ranges.set(reg, { lo, hi, need: (r ? r.need : 0) | a.need }); members.add(q);
+          } else if (a.index >= 0) break;
         }
-        if (base === 4 && f.esp) esp += f.esp;
-        if (f.wr === base) break;   // pop／push 只以位移追蹤 esp；直接寫基底（含 pop esp）就停
+        if (f.esp) esp += f.esp;
+        if (f.wr >= 0) {
+          written.add(f.wr);
+          if (f.byteZx) bytes.add(f.wr); else if (!(f.low8 && bytes.has(f.wr))) bytes.delete(f.wr);
+          if (ranges.has(f.wr)) break;   // pop／push 只以位移追蹤 esp；直接改寫範圍用的暫存器（含 pop esp）就停
+        }
       }
-      return members.size >= MG_MIN ? { base, lo, span: hi - lo, need, members, start: p, last: Math.max(...members) } : null;
+      return members.size >= MG_MIN && members.size >= 2 * ranges.size ? { ranges, members, start: p, last: Math.max(...members) } : null;
     };
     // 在每條指令翻譯前呼叫：需要時開一段（吐整段預檢），並標記本指令是否是段內成員
     const mgStep = (instrs, q, end) => {
@@ -670,8 +689,13 @@
         const plan = mgPlan(instrs, q, end);
         if (!plan) return;
         mgRun = { instrs, plan };
-        emit(op.local_get(plan.base)); if (plan.lo) { emit(op.i32_const(plan.lo)); emit(op.i32_add); }
-        guardBad(plan.span, plan.need, true); emit(op.i32_eqz); emit(op.local_set(FPATH));
+        let n = 0;
+        for (const [reg, r] of plan.ranges) {
+          emit(op.local_get(reg)); if (r.lo) { emit(op.i32_const(r.lo)); emit(op.i32_add); }
+          guardBad(r.hi - r.lo, r.need, true);
+          if (n++) emit(op.i32_or);
+        }
+        emit(op.i32_eqz); emit(op.local_set(FPATH));
         if (o.stats) { o.stats.guardMerge = (o.stats.guardMerge || 0) + 1; o.stats.guardMerged = (o.stats.guardMerged || 0) + plan.members.size; }
         if (o.opt) o.opt.hit('op.guard_merge', 1, 0);
       }
