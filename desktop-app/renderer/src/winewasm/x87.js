@@ -9,7 +9,7 @@
 // 狀態（cpu.fpu）：cw（控制字）、sw（狀態字，TOP 在 bit 11..13）、tw（標籤字，每個實體暫存器 2 位元）、
 // regs（8 個實體暫存器，每個 {se, m}）、fip／fdp（環境用，未模擬真正的指令指標）。ST(i) ＝ regs[(top+i)&7]。
 //
-// 尚未實作：超越函數（fsin、fcos、fptan、fpatan、f2xm1、fyl2x、fyl2xp1、fsincos）與 fbld／fbstp（BCD）。
+// 超越函數用 400 位元定點算（另有雙倍長度快速路徑，結果逐位元相同）。
 // 遇到會丟出 unsupported 錯誤（不是靜默錯誤）。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.WineX87 = factory(); }
@@ -588,6 +588,101 @@
     if ((TLO & 0x7ff) === 0) { S[84 + p2] = (THI << 21) | (TLO >>> 11); S[85 + p2] = (TNEG ? 0x80000000 : 0) | ((TOP + 1023) << 20) | ((THI >>> 11) & 0xfffff); S[100] |= bit; } else S[100] &= ~bit;
     return st;
   }
+  /* ---- 其餘超越函數的快速路徑：f2xm1、fyl2x、fyl2xp1、fpatan、fsincos ----
+   * 和 sin／cos／tan 同一個原則：雙倍長度（約 100 位元）算，捨入到 64 位元尾數；離捨入邊界太近（含結果剛好能整除的
+   * 情況）就回 0，交回上面的定點算法，所以結果與旗標逐位元相同（x87_math_fast_test.js）。 */
+  const ddAdd = (a, b) => { const s = a[0] + b[0], v = s - a[0], e = (a[0] - (s - v)) + (b[0] - v) + a[1] + b[1], h = s + e; return [h, e - (h - s)]; };
+  const ddSub = (a, b) => ddAdd(a, [-b[0], -b[1]]);
+  const ddMul = (a, b) => { twoProd(a[0], b[0]); const p = R[0], e = R[1] + a[0] * b[1] + a[1] * b[0], h = p + e; return [h, e - (h - p)]; };
+  const ddDiv = (a, b) => { const q1 = a[0] / b[0]; let r = ddSub(a, ddMul(b, [q1, 0])); const q2 = r[0] / b[0]; r = ddSub(r, ddMul(b, [q2, 0])); return ddAdd(ddAdd([q1, 0], [q2, 0]), [r[0] / b[0], 0]); };
+  const fixedDD = (V) => { const neg = V < 0n, a = neg ? -V : V, h = Number(a) * pow2(-400), l = Number(a - BigInt(h * pow2(400))) * pow2(-400); return neg ? [-h, -l] : [h, l]; };
+  const DD_LN2 = fixedDD(LN2_F), DD_INVLN2 = fixedDD(INV_LN2_F), DD_PI = fixedDD(PI_F), DD_HPI = fixedDD(HALF_PI_F);
+  const DD_ODD = []; for (let n = 0; n < 24; n++) DD_ODD.push(ddDiv([1, 0], [2 * n + 1, 0]));
+  const DD_FACT = [[1, 0]]; for (let n = 1; n < 20; n++) DD_FACT.push(ddDiv(DD_FACT[n - 1], [n, 0]));
+  const DD_ATAN = []; for (let i = 0; i <= 16; i++) DD_ATAN.push(fixedDD(atanSmallF(FX_ONE * BigInt(i) / 16n)));
+  // 尾數 (hi:lo)×2^-63（1 ≤ m < 2）→ 雙倍長度
+  const mantDD = (hi, lo) => [(hi * 4294967296 + ((lo & 0xfffff800) >>> 0)) * pow2(-63), (lo & 0x7ff) * pow2(-63)];
+  // 2·atanh(s)＝ln((1+s)/(1−s))，|s| ≤ 0.172
+  function ddAtanh2(s) { const z = ddMul(s, s); let p = DD_ODD[21]; for (let n = 20; n >= 0; n--) p = ddAdd(ddMul(p, z), DD_ODD[n]); const r = ddMul(s, p); return [2 * r[0], 2 * r[1]]; }
+  const roundSigned = (v) => { if (!(Math.abs(v[0]) > 1e-250 && Math.abs(v[0]) < 1e250)) return 0; const neg = v[0] < 0; return roundDD(neg ? -v[0] : v[0], neg ? -v[1] : v[1], neg, curRc, -1, 4e-6); };
+  let curRc = 0, NOFAST = false;
+  // 運算元：{neg, hi, lo, e}＝±(hi:lo)×2^(e−63)，最高位為 1
+  function log2Core(x, plus1) {
+    let m = mantDD(x.hi, x.lo), k = x.e;
+    if (plus1) {   // log2(1+x)，只接小的 |x|
+      if (x.e > -2 || x.e < -900) return null; const sc = pow2(x.e), v = x.neg ? [-m[0] * sc, -m[1] * sc] : [m[0] * sc, m[1] * sc];
+      return ddMul(ddAtanh2(ddDiv(v, ddAdd([2, 0], v))), DD_INVLN2);
+    }
+    if (x.neg) return null;
+    if (m[0] > 1.4142135623730951) { m = [m[0] / 2, m[1] / 2]; k++; }
+    const d = ddSub(m, [1, 0]); if (d[0] === 0) return null;   // 2 的整數次方：結果是整數，交給定點算法
+    const ln = ddAtanh2(ddDiv(d, ddAdd(m, [1, 0])));
+    return ddAdd([k, 0], ddMul(ln, DD_INVLN2));
+  }
+  function fyl2xCore(x, y, rc, plus1) {   // y·log2(x) 或 y·log2(x+1)
+    const L = log2Core(x, plus1); if (!L || y.e < -600 || y.e > 600) return 0;
+    const m = mantDD(y.hi, y.lo), sc = y.neg ? -pow2(y.e) : pow2(y.e);
+    curRc = rc; return roundSigned(ddMul(L, [m[0] * sc, m[1] * sc]));
+  }
+  function f2xm1Core(x, rc) {   // 2^x − 1，|x| < 2
+    if (x.e > 0 || x.e < -100) return 0;
+    const m = mantDD(x.hi, x.lo), sc = x.neg ? -pow2(x.e) : pow2(x.e), t = ddMul([m[0] * sc, m[1] * sc], DD_LN2), r = [t[0] / 64, t[1] / 64];
+    let p = DD_FACT[16]; for (let n = 15; n >= 1; n--) p = ddAdd(ddMul(p, r), DD_FACT[n]);
+    let e = ddMul(p, r); for (let i = 0; i < 6; i++) e = ddMul(e, ddAdd([2, 0], e));   // expm1(2r)＝e(2+e)
+    curRc = rc; return roundSigned(e);
+  }
+  function atanCore(x, y, rc) {   // atan2(y, x)
+    const yBig = y.e > x.e || (y.e === x.e && (y.hi > x.hi || (y.hi === x.hi && y.lo > x.lo)));
+    const s = yBig ? x : y, b = yBig ? y : x, de = s.e - b.e; if (de < -40) return 0;
+    const sm = mantDD(s.hi, s.lo), u = ddDiv([sm[0] * pow2(de), sm[1] * pow2(de)], mantDD(b.hi, b.lo));
+    const i = Math.round(u[0] * 16), c = i / 16, t = i ? ddDiv(ddSub(u, [c, 0]), ddAdd([1, 0], ddMul(u, [c, 0]))) : u, z = ddMul(t, t);
+    let p = [-DD_ODD[13][0], -DD_ODD[13][1]]; for (let n = 12; n >= 0; n--) p = ddAdd(ddMul(p, z), n & 1 ? [-DD_ODD[n][0], -DD_ODD[n][1]] : DD_ODD[n]);
+    let a = ddAdd(DD_ATAN[i], ddMul(t, p));
+    if (yBig) a = ddSub(DD_HPI, a);
+    if (x.neg) a = ddSub(DD_PI, a);
+    if (y.neg) a = [-a[0], -a[1]];
+    curRc = rc; return roundSigned(a);
+  }
+  // 內部數值（有限非零）→ 上面的運算元格式
+  function opOf(v) { const sh = 64 - bitlen(v.sig); if (sh < 0) return null; const m = v.sig << BigInt(sh); return { neg: v.neg, hi: Number(m >> 32n), lo: Number(m & 0xffffffffn), e: v.e - sh + 63 }; }
+  const lastOut = (s) => ({ r: { se: (TNEG ? 0x8000 : 0) | (TOP + 16383), m: (BigInt(THI) << 32n) | BigInt(TLO) }, flags: { pe: true, up: s === 3 } });
+  const normal = (v) => v.k === 'f' && v.sig !== 0n;
+  /* name：f2xm1／fyl2x／fyl2xp1／fpatan；x＝ST0、y＝ST1。回 { r, flags } 或 null */
+  function mathFast(name, x, y, rc) {
+    if (NOFAST) return null;
+    if (!normal(x) || (y && !normal(y))) return null;
+    const a = opOf(x), b = y ? opOf(y) : null; if (!a || (y && !b)) return null;
+    const s = name === 'f2xm1' ? f2xm1Core(a, rc) : name === 'fpatan' ? atanCore(a, b, rc) : fyl2xCore(a, b, rc, name === 'fyl2xp1');
+    return s ? lastOut(s) : null;
+  }
+  /* 翻譯碼用：就地在狀態區鏡像上做。fn：0＝f2xm1（改 p）、1＝fyl2x、2＝fyl2xp1、3＝fpatan（讀 p、p+1，寫 p+1，呼叫端彈出）、
+   * 4＝fsincos（p 換成 sin，p−1 寫 cos，呼叫端壓入）。回 0＝交給直譯器、1＝算好、3＝算好且 C1＝1 */
+  function readMirror(S, p) {
+    const p2 = 2 * p, se = S[69 + p2], ex = se & 0x7fff, mant = S[68 + p2]; let hi, lo;
+    if (mant === 0 || ex === 0 || ex === 0x7fff || ((S[66] >> p2) & 3) === 3) return null;
+    if ((S[100] >> p) & 1) { const b = S[85 + p2], a = S[84 + p2]; hi = (((b & 0xfffff) | 0x100000) << 11 | a >>> 21) >>> 0; lo = (a << 11) >>> 0; }
+    else if (mant > 0) { hi = (mant << 8) >>> 0; lo = 0; } else { lo = S[101 + p2] >>> 0; hi = S[102 + p2] >>> 0; }
+    if (hi < 0x80000000) return null;
+    return { neg: (se & 0x8000) !== 0, hi, lo, e: ex - 16383 };
+  }
+  function writeMirror(S, p) {   // 把剛捨入好的 TNEG／TOP／THI／TLO 寫進實體暫存器 p
+    const p2 = 2 * p, bit = 1 << p;
+    S[69 + p2] = (TNEG ? 0x8000 : 0) | (TOP + 16383); S[68 + p2] = TLO === 0 && (THI & 0xff) === 0 ? THI >>> 8 : -1;
+    S[101 + p2] = TLO; S[102 + p2] = THI; S[66] &= ~(3 << p2);
+    if ((TLO & 0x7ff) === 0) { S[84 + p2] = (THI << 21) | (TLO >>> 11); S[85 + p2] = (TNEG ? 0x80000000 : 0) | ((TOP + 1023) << 20) | ((THI >>> 11) & 0xfffff); S[100] |= bit; } else S[100] &= ~bit;
+  }
+  function mathMirror(S, p, fn, rc, st1) {
+    const a = readMirror(S, p); if (!a) return 0;
+    if (fn === 0) { const s = f2xm1Core(a, rc); if (s) writeMirror(S, p); return s; }
+    if (fn === 4) {
+      const sc = trigCore(a.neg, a.hi, a.lo, a.e, true, rc); if (!sc) return 0; const cn = TNEG, ce = TOP, ch = THI, cl = TLO;
+      if (!trigCore(a.neg, a.hi, a.lo, a.e, false, rc)) return 0; writeMirror(S, p);
+      TNEG = cn; TOP = ce; THI = ch; TLO = cl; writeMirror(S, (p + 7) & 7);
+      return sc;   // C1 跟直譯器一樣取後壓入的餘弦
+    }
+    const q = st1, b = readMirror(S, q); if (!b) return 0;
+    const s = fn === 3 ? atanCore(a, b, rc) : fyl2xCore(a, b, rc, fn === 2); if (s) writeMirror(S, q); return s;
+  }
   function trans(f, name) {
     const rc = rcOf(f.cw);
     f.sw &= ~(SW_C1 | SW_C2);
@@ -625,6 +720,7 @@
 
     if (name === 'f2xm1') {
       const x = getST(f, 0);
+      const q = mathFast(name, x, null, rc); if (q) { putST(f, 0, put(q)); return; }
       if (x.k === 'n') { putST(f, 0, nan(x, x)); return; }
       if (x.k === 'i') { if (x.neg) { putST(f, 0, { se: 0xbfff, m: 0x8000000000000000n }); } else putST(f, 0, INF80(false)); return; }
       if (x.sig === 0n) { putST(f, 0, ZERO80(x.neg)); return; }
@@ -636,6 +732,7 @@
 
     if (name === 'fyl2x' || name === 'fyl2xp1') {
       const x = getST(f, 0), y = getST(f, 1);
+      const q = mathFast(name, x, y, rc); if (q) { pop(f); putST(f, 0, put(q)); return; }
       let res;
       const yZero = y.k === 'f' && y.sig === 0n;
       if (x.k === 'n' || y.k === 'n') res = { r: nan(x, y), flags: {} };
@@ -682,6 +779,7 @@
     if (name === 'fpatan') {
       const x = getST(f, 0), y = getST(f, 1);
       if (x.k === 'n' || y.k === 'n') { pop(f); putST(f, 0, put({ r: nan(x, y), flags: {} })); return; }
+      const q = mathFast(name, x, y, rc); if (q) { pop(f); putST(f, 0, put(q)); return; }
       const yZero = y.k === 'f' && y.sig === 0n, xZero = x.k === 'f' && x.sig === 0n;
       let V;
       if (yZero) V = x.neg ? PI_F : 0n;
@@ -1183,6 +1281,7 @@
       }
       case 0xdf: {
         if (reg === 4 && i === 0) { S[0] = (S[0] & ~0xffff) | fswTop(f); break; }   // fnstsw ax
+        if (reg === 0) { f.tw |= TAG_EMPTY << (2 * phys(f, i)); pop(f); break; }   // ffreep（未列在手冊，部分編譯器會用）
         if (reg === 5 || reg === 6) { setFlagsFromRel(S, compare(f, getST(f, 0), getST(f, i), reg === 5)); pop(f); break; }   // fucomip／fcomip
         return unsup();
       }
@@ -1303,7 +1402,7 @@
 
   return {
     execX87, fxState,
-    trigMirror, trigFast, tanFast, tanExact: (x, rc) => { const [sv, cv] = sinCosAbs(fixedAbs(x)); return fixedOut(divF(x.neg ? -sv : sv, cv), rc); }, trigExact: (x, cos, rc) => { const [s, c] = sinCosAbs(fixedAbs(x)); return fixedOut(cos ? c : x.neg ? -s : s, rc); },   // 測試用：兩條算法比對
+    trigMirror, mathMirror, mathFast, mathExact: (name, x, y, rc) => { const f = newState(); f.cw = 0x037f | (rc << 10); if (y) push(f, y); else push(f, ZERO80(false)); push(f, x); NOFAST = true; try { f.sw &= ~SW_PE; trans(f, name); } finally { NOFAST = false; } return { r: getRaw(f, 0), flags: { pe: !!(f.sw & SW_PE), up: !!(f.sw & SW_C1) } }; }, trigFast, tanFast, tanExact: (x, rc) => { const [sv, cv] = sinCosAbs(fixedAbs(x)); return fixedOut(divF(x.neg ? -sv : sv, cv), rc); }, trigExact: (x, cos, rc) => { const [s, c] = sinCosAbs(fixedAbs(x)); return fixedOut(cos ? c : x.neg ? -s : s, rc); },   // 測試用：兩條算法比對
     newState, dec80, dec32, dec64, roundToInt, toF32, toF64, addOp, mulOp, divOp, sqrtOp, cmp, packF, fromBigInt,
     tagOf, bitlen, isqrt, INF80, ZERO80, DEF_NAN,
     SW_IE, SW_DE, SW_ZE, SW_OE, SW_UE, SW_PE, SW_SF, SW_ES, SW_C0, SW_C1, SW_C2, SW_C3, CW_DEFAULT,
