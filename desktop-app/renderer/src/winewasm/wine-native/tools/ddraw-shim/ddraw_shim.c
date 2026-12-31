@@ -2821,8 +2821,12 @@ static int dev_batch(Dev*d,Surface*s,DWORD t,int tl,BYTE*v,int stride,int coff,i
     int bad=0;
     if(g_rp[8]&&toff>=0){ DWORD tw=g_rp[9],th=g_rp[10],fl=(g_rp[76]>>8)==(TEXWRAP_MAGIC>>8)?g_rp[76]&7:0;
       float lim=(fl&3)?(float)(16000-(tw>th?tw:th)):16000.0f; DWORD vi;
-      for(vi=0;vi<count;vi++){ float u=*(float*)(v+vi*stride+toff)*(float)tw, vv=*(float*)(v+vi*stride+toff+4)*(float)th;
-        if(!(u>-lim&&u<lim&&vv>-lim&&vv<lim)){ bad=1; break; } } }
+      /* |u*tw|<lim 改成比較浮點數的位元（去掉符號位，NaN／無限大一定超過）：逐頂點只剩整數載入與比較，
+       * 不走 x87。門檻乘 0.99999 往保守方向取，邊界上寧可走通用路徑。 */
+      union{ float f; DWORD u; } lu,lv; const BYTE*p=v+toff;
+      lu.f=lim>0.0f?lim/(float)tw*0.99999f:0.0f; lv.f=lim>0.0f?lim/(float)th*0.99999f:0.0f;
+      for(vi=0;vi<count;vi++,p+=stride)
+        if((((const DWORD*)p)[0]&0x7FFFFFFFu)>=lu.u||(((const DWORD*)p)[1]&0x7FFFFFFFu)>=lv.u){ bad=1; break; } }
     if(!bad){
       DWORD need=count*(DWORD)stride+(idx?n*2:0)+(tl?0:192);   /* 已轉換頂點不用矩陣，省每批 192 位元組 arena 複製 */
       DWORD *e=ring_entry(1,need);
