@@ -77,6 +77,7 @@
       case 'alu': return { reads: (ins.alu === 'adc' || ins.alu === 'sbb') ? FC : 0, writes: FALL };
       case 'incdec': return { reads: 0, writes: FZ | FS | FO | FP };
       case 'shift': {
+        if (ins.kind === 'rcl' || ins.kind === 'rcr') return { reads: FC | FO, writes: FC | FO };   // 連 CF 一起旋轉（翻譯時交給直譯器）
         const rot = ins.kind === 'rol' || ins.kind === 'ror';
         const w = rot ? (FC | FO) : FALL;
         if (ins.cnt.cl) return { reads: w, writes: w };   // 次數可能是 0：旗標保持原樣，所以也算「讀」
@@ -94,7 +95,7 @@
       case 'setcc': case 'cmov': return { reads: condFlags(ins.cc), writes: 0 };
       case 'bt': return { reads: 0, writes: FC };                   // 只寫 CF（bts／btr／btc 也只寫 CF）
       case 'sse':   // comis／ucomis 寫 ZF、PF、CF 並清 SF、OF；其餘 SSE 保守讀全部旗標（可能逃脫）
-        if (ins.b2 === 0x2e || ins.b2 === 0x2f) return { reads: 0, writes: FALL };
+        if (!ins.map && (ins.b2 === 0x2e || ins.b2 === 0x2f)) return { reads: 0, writes: FALL };
         return { reads: FALL, writes: 0 };
       case 'xadd': case 'cmpxchg': case 'cmpxchg8b': return { reads: 0, writes: FALL };   // 等同 add／cmp 的全部旗標
       case 'pushf': return { reads: FALL, writes: 0 };   // 讀全部旗標（PF 也要是最新的）
@@ -2763,7 +2764,13 @@
     // 寫 XMM 是寫狀態區記憶體：memWrite=true，避免越界重跑時 paddd／pxor 這類非冪等指令被執行兩次。
     const sseGx = (ins) => {
       const b2 = ins.b2, pfx = ins.pfx, reg = ins.reg, rm = ins.rm;
-      const xA = (r, i) => S + 4 * (32 + 4 * r + i);
+      // 0F 38／0F 3A／3DNow! 與用到 MM 暫存器的形式交給直譯器（這裡只翻譯 XMM 形式）
+      const usesMm = (pfx === '' && ((b2 >= 0x60 && b2 <= 0x7f) || b2 === 0xc4 || b2 === 0xc5 || b2 >= 0xd1))
+        || ((b2 === 0x2a || b2 === 0x2c || b2 === 0x2d) && (pfx === '' || pfx === '66')) || (b2 === 0xd6 && pfx !== '66');
+      // MMX 的四種搬移（movq 6f／7f、movd 6e／7e）照樣翻譯，只是暫存器換到 MM0..7（slot 128 起）
+      const mmMove = pfx === '' && (b2 === 0x6f || b2 === 0x7f || b2 === 0x6e || b2 === 0x7e);
+      if (ins.map || (usesMm && !mmMove)) throw new Error('translate: unsupported general op sse');
+      const xA = (r, i) => S + 4 * ((usesMm ? 128 : 32) + 4 * r + i);
       const loadX = (r, i) => { emit(op.i32_const(xA(r, i))); emit(op.i32_load(0)); };
       const storeX = (r, i, valFn) => { emit(op.i32_const(xA(r, i))); valFn(); emit(op.i32_store(0)); };
       const zero = () => emit(op.i32_const(0));
@@ -2863,7 +2870,8 @@
       else if (b2 === 0x70 && pfx === '66') lanes = [['s', imm & 3], ['s', (imm >> 2) & 3], ['s', (imm >> 4) & 3], ['s', (imm >> 6) & 3]];
       else if (b2 === 0x12 && pfx === 'f3') lanes = [['s', 0], ['s', 0], ['s', 2], ['s', 2]];
       else if (b2 === 0x16 && pfx === 'f3') lanes = [['s', 1], ['s', 1], ['s', 3], ['s', 3]];
-      else if (b2 === 0x12 && (pfx === '66' || pfx === 'f2')) { lanes = [['s', 0], ['s', 1], ['s', 0], ['s', 1]]; srcSz = 8; }
+      else if (b2 === 0x12 && pfx === 'f2') { lanes = [['s', 0], ['s', 1], ['s', 0], ['s', 1]]; srcSz = 8; }   // movddup
+      else if (b2 === 0x12 && pfx === '66') { lanes = [['s', 0], ['s', 1], ['d', 2], ['d', 3]]; srcSz = 8; }   // movlpd：高半不動
       else if (b2 === 0x12 && pfx === '') { lanes = rm.k === 'r' ? [['s', 2], ['s', 3], ['d', 2], ['d', 3]] : [['s', 0], ['s', 1], ['d', 2], ['d', 3]]; srcSz = 8; }
       else if (b2 === 0x16 && pfx === '') { lanes = [['d', 0], ['d', 1], ['s', 0], ['s', 1]]; srcSz = 8; }
       if (lanes) {
@@ -5763,6 +5771,9 @@
       reloadRegs();
     };
     // 翻譯失敗（結構性的 translate: 錯誤，在輸出寫入前就丟出）的指令改走逃脫；寫入到一半的輸出要截斷回原長度。
+    // 含 BCD 調整指令的翻譯單元整個交給直譯器：它們讀 AF，只有直譯器追蹤
+    let bcdUnit = false;
+    for (const sc of blocks.values()) if (sc.instrs.some((i) => i.op === 'gx' && i.k === 'bcd')) bcdUnit = true;
     const emitSafe = (ins, need) => {
       eaInstrSeq++;
       if (eaCross) eaArmed = true;   // §2.296 跨指令：全 arm、不重置（失效靠 base/index/EA 寫入攔截＋下方白名單 carry）
@@ -5773,7 +5784,7 @@
       }
       if (ins.op !== 'x87') fxFlush();   // §2.327 非 x87 前物化（gx/str/escape/fault 出口皆 identity）
       const mark = blen;
-      try { emitInstr(ins, need); }
+      try { if (bcdUnit && ins.op !== 'jcc' && ins.op !== 'call' && ins.op !== 'calli' && ins.op !== 'jmpi' && ins.op !== 'ret' && ins.op !== 'int' && ins.op !== 'hlt') throw new Error('translate: bcd unit'); emitInstr(ins, need); }
       catch (e) {
         if (!/^translate:/.test(String(e && e.message))) throw e;
         blen = mark; eaCacheKey = null; zFusedPending = false;   // §2.379 producer 逃脫：ZF 由直譯器物化，jcc 回讀 ZF   // 截斷寫到一半的輸出（buf 內容不需清，游標退回即可）
@@ -6773,7 +6784,7 @@
   // 同 binary 同位址同 bytes 命中；SMC patch／不同 binary 自然 miss）。後端由宿主注入
   // （sampler 檔案目錄；瀏覽器 IndexedDB 需先非同步預載進記憶體 Map 再注入）。
   // codegen 語意變更時必須 bump TCACHE_VERSION，否則舊 bytes 會被誤用。
-  const TCACHE_CODEGEN = 51;   // v51 超越函數與堆疊指令 inline；v50 fptan inline；v49 fsin／fcos 改用與直譯器相同的正確捨入；v48 版本併入程式碼指紋、登錄表的 loop 項目全數入鍵；   // v47 返回快取索引混高位元；v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
+  const TCACHE_CODEGEN = 52;   // v52 MMX 用獨立暫存器（不再翻譯，交給直譯器）、狀態區 640 位元組；v51 超越函數與堆疊指令 inline；v50 fptan inline；v49 fsin／fcos 改用與直譯器相同的正確捨入；v48 版本併入程式碼指紋、登錄表的 loop 項目全數入鍵；   // v47 返回快取索引混高位元；v46 x87 區段版本；v45 線性搜尋迴圈改寫；v44 v44 §2.466 tcacheKey per-block hash 快取（key 值變更，舊條目不誤用）；v43 §2.406 pgo 間接 guard codegen（jitEnable=pgo＋indirectProfile）；   // v42 §2.379 lazyflags Z 融合 codegen（jitEnable=lazyflags）；v41 §2.327 fxch rename codegen（jitEnable=heuristic）；v40   // v40 §2.314 blocklto MultiSite 成本模型 sites×total<=128（jitEnable=blocklto）；v39 §2.313 blocklto partial defer claim 順序（jitEnable=blocklto）；v38 §2.312 blocklto partial collect root（jitEnable=blocklto）；v37 §2.311 blocklto chain-external side-exit codegen（jitEnable=blocklto）；v36 §2.310 blocklto cycle loop inline＋展開/MultiSite knob codegen（jitEnable=blocklto）；v35 §2.307 blocklto seg mem 放行 codegen（jitEnable=blocklto）；v34 §2.306 blocklto esp-neutral 白名單（x87/str/sse/muldiv 等）codegen（jitEnable=blocklto）；v33 §2.304 blocklto 巢狀 call inline codegen（jitEnable=blocklto）；   // v32 §2.303 blocklto cond multi-exit inline codegen (jitEnable=blocklto); v31 §2.302 blocklto ret-imm inline codegen（jitEnable=blocklto）；   // v30 §2.299 blocklto multi-block chain inline codegen（jitEnable=blocklto）；v29 §2.297 pgo hot-first codegen（jitEnable=pgo）；   // v28 §2.292 PF popcnt codegen（預設路徑＋lazy 物化）；v27 §2.291 blocklto call-ret inline codegen（jitEnable=blocklto）；v26 §2.290 heuristic 形狀評分 fill codegen（jitEnable=heuristic）；v25 §2.289 pgo 加權分派 layout codegen（jitEnable=pgo）；v24 §2.288 regpromo EA CSE codegen（jitEnable=regpromo）；v23 §2.287 superblock 拉直 codegen（jitEnable=superblock）；v22 §2.285 lazyflags PF 延遲物化（jitEnable=lazyflags codegen 變更，骨架期快取不得誤用）；v21 §2.273 gx flags need-gating（jitDisable=gxflags 入 key）；v20 was:   // v20 z-span idiom; v19 was:   // v19：§2.271 byte-xor80 idiom codegen（jitDisable=xoridiom 字串已入 key，A/B 不串味）   // v18：§2.242 inline guard codegen（jitDisable=inlineguard 字串已入 key，A/B 不串味）；v17：§2.241 二元分派樹 codegen（jitDisable=lindispatch 字串已入 key，A/B 不串味）   // v14：§2.240 byte-copy idiom codegen（jitDisable 字串已入 key，copyidiom A/B 不串味）   // v13：§2.215 exact PC64 fiArith/ficom（FPATH=3）gate/body codegen 變更（v12 exact fsqrt；舊條目不誤用）
   // 版本＝手動代號（高 8 位）＋翻譯器三個模組原始碼的雜湊（低 24 位）：產生碼的程式一改，版本就變，
   // 舊條目查不到，預載時也會被刪；不靠人記得改代號。代價是改註解也會讓快取整批重來。
   const TCACHE_VERSION = (() => {

@@ -1071,9 +1071,9 @@
               }
               const v = toF32(getST(f, 0), rcOf(f.cw), {}); dv.setUint32(wrRd(4), v, true); if (reg === 3) pop(f); break;
             }
-            case 4: fldenv(cpu, f, a); break;
+            case 4: fldenv(cpu, f, a, ins.o16); break;
             case 5: f.cw = dv.getUint16(rdRd(2), true); break;
-            case 6: fnstenv(cpu, f, a); break;
+            case 6: fnstenv(cpu, f, a, ins.o16); break;
             case 7: dv.setUint16(wrRd(2), f.cw, true); break;
             default: return unsup();
           }
@@ -1100,8 +1100,8 @@
               dv.setUint32(o, v.lo >>> 0, true); dv.setUint32(o + 4, v.hi >>> 0, true);
               if (reg === 3) pop(f); break;
             }
-            case 4: frstor(cpu, f, a); break;
-            case 6: fnsave(cpu, f, a); break;
+            case 4: frstor(cpu, f, a, ins.o16); break;
+            case 6: fnsave(cpu, f, a, ins.o16); break;
             case 7: dv.setUint16(wrRd(2), fswTop(f), true); break;
             default: return unsup();
           }
@@ -1237,6 +1237,7 @@
           if (cond) setRaw(f, phys(f, 0), getRaw(f, i));
           break;
         }
+        if (reg === 4 && (i === 0 || i === 1 || i === 4)) break;   // fneni／fndisi／fnsetpm：8087／287 遺留指令，之後的處理器當作空指令
         if (reg === 4 && i === 2) { f.sw &= ~0x80ff; break; }                    // fnclex
         if (reg === 4 && i === 3) { ninit(f); break; }                          // fninit
         if (reg === 5 || reg === 6) {                                           // fucomi／fcomi
@@ -1327,31 +1328,36 @@
   function fswTop(f) { return f.sw & 0xffff; }
   function ninit(f) { f.cw = CW_DEFAULT; f.sw = 0; f.tw = 0xffff; }
   // 環境（32 位元保護模式，fnstenv 28 位元組）
-  function fnstenv(cpu, f, a) {
-    const o = cpu.checkSpan(a >>> 0, 28, NEED_W), dv = cpu.dv;
-    dv.setUint16(o, f.cw, true); dv.setUint16(o + 4, f.sw & 0xffff, true); dv.setUint16(o + 8, f.tw, true);
-    dv.setUint32(o + 12, f.fip >>> 0, true); dv.setUint32(o + 16, 0, true); dv.setUint32(o + 20, f.fdp >>> 0, true); dv.setUint32(o + 24, 0, true);
+  function fnstenv(cpu, f, a, o16) {
+    const o = cpu.checkSpan(a >>> 0, o16 ? 14 : 28, NEED_W), dv = cpu.dv;
+    if (o16) { dv.setUint16(o, f.cw, true); dv.setUint16(o + 2, f.sw & 0xffff, true); dv.setUint16(o + 4, f.tw, true); dv.setUint16(o + 6, f.fip & 0xffff, true); dv.setUint16(o + 8, 0, true); dv.setUint16(o + 10, f.fdp & 0xffff, true); dv.setUint16(o + 12, 0, true); }
+    else {
+      dv.setUint16(o, f.cw, true); dv.setUint16(o + 4, f.sw & 0xffff, true); dv.setUint16(o + 8, f.tw, true);
+      dv.setUint32(o + 12, f.fip >>> 0, true); dv.setUint32(o + 16, 0, true); dv.setUint32(o + 20, f.fdp >>> 0, true); dv.setUint32(o + 24, 0, true);
+    }
     f.cw |= 0x3f;   // 存完後遮罩所有例外（FNSTENV 的行為）
   }
-  function fldenv(cpu, f, a) {
-    const o = cpu.checkSpan(a >>> 0, 28, NEED_R), dv = cpu.dv;
-    f.cw = dv.getUint16(o, true); f.sw = dv.getUint16(o + 4, true); f.tw = dv.getUint16(o + 8, true);
-    f.fip = dv.getUint32(o + 12, true); f.fdp = dv.getUint32(o + 20, true);
+  function fldenv(cpu, f, a, o16) {
+    const o = cpu.checkSpan(a >>> 0, o16 ? 14 : 28, NEED_R), dv = cpu.dv;
+    if (o16) { f.cw = dv.getUint16(o, true); f.sw = dv.getUint16(o + 2, true); f.tw = dv.getUint16(o + 4, true); f.fip = dv.getUint16(o + 6, true); f.fdp = dv.getUint16(o + 10, true); }
+    else { f.cw = dv.getUint16(o, true); f.sw = dv.getUint16(o + 4, true); f.tw = dv.getUint16(o + 8, true); f.fip = dv.getUint32(o + 12, true); f.fdp = dv.getUint32(o + 20, true); }
   }
-  function fnsave(cpu, f, a) {
-    fnstenv(cpu, f, a);
-    const o = cpu.checkSpan(a >>> 0, 108, NEED_W), dv = cpu.dv;
+  function fnsave(cpu, f, a, o16) {
+    const base = o16 ? 14 : 28;
+    fnstenv(cpu, f, a, o16);
+    const o = cpu.checkSpan(a >>> 0, base + 80, NEED_W), dv = cpu.dv;
     for (let k = 0; k < 8; k++) {
-      const r = getRaw(f, k), p = o + 28 + 10 * k;
+      const r = getRaw(f, k), p = o + base + 10 * k;
       dv.setUint32(p, Number(r.m & 0xffffffffn), true); dv.setUint32(p + 4, Number(r.m >> 32n), true); dv.setUint16(p + 8, r.se, true);
     }
     ninit(f);
   }
-  function frstor(cpu, f, a) {
-    fldenv(cpu, f, a);
-    const o = cpu.checkSpan(a >>> 0, 108, NEED_R), dv = cpu.dv;
+  function frstor(cpu, f, a, o16) {
+    const base = o16 ? 14 : 28;
+    fldenv(cpu, f, a, o16);
+    const o = cpu.checkSpan(a >>> 0, base + 80, NEED_R), dv = cpu.dv;
     for (let k = 0; k < 8; k++) {
-      const p = o + 28 + 10 * k;
+      const p = o + base + 10 * k;
       setRaw(f, phys(f, k), { se: dv.getUint16(p + 8, true), m: (BigInt(dv.getUint32(p + 4, true)) << 32n) | BigInt(dv.getUint32(p, true)) });
     }
   }
