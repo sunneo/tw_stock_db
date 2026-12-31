@@ -2555,30 +2555,31 @@ static void dev_tri(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c){
         next[m++]=rvtx_lerp(cur,nxt,t); } }
     n=m; for(j=0;j<n;j++)poly[j]=next[j]; }
   for(j=1;j+1<n;j++)dev_tri_raw(d,s,poly[0],poly[j],poly[j+1]); }
+static void dev_tri_raw(Dev*d,Surface*s,RVtx a,RVtx b,RVtx c);
+/* 一像素寬的線＝兩個三角形，走和三角形相同的路徑（顯示卡批次）。
+ * 逐點畫要先把整張畫面讀回客體記憶體，每畫一條線就停一次顯示卡。
+ * 主軸方向每一格剛好蓋到一個像素中心，兩端點都畫（與原本逐點畫相同）。 */
+/* 次軸偏一點點（比任何斜率的最小間隔小）：沒有左上填色規則的軟體路徑上，像素中心剛好落在兩條長邊時只算一邊 */
+#define LINE_NUDGE (1.0f/8192.0f)
 static void dev_line_raw(Dev*d,Surface*s,RVtx a,RVtx b){
-  gpu_sync_all();
+  float dx,dy,adx,ady; RVtx a0,a1,b0,b1; DWORD cull;
   rvtx_unwrap(d,&a,&b,&b); /* 線段只 unwrap b（第二次呼叫同指標、已在 0.5 內不動） */
-  float dx=b.x-a.x,dy=b.y-a.y; int steps,i;
   if(!a.ok||!b.ok)return;
-  float adx=dx<0?-dx:dx,ady=dy<0?-dy:dy;
-  steps=(int)(adx>ady?adx:ady); if(steps<1)steps=1;
-  for(i=0;i<=steps;i++){ float t=(float)i/(float)steps;
-    DWORD r=(DWORD)(((a.c>>16)&255)+t*((int)((b.c>>16)&255)-(int)((a.c>>16)&255)));
-    DWORD g=(DWORD)(((a.c>>8)&255)+t*((int)((b.c>>8)&255)-(int)((a.c>>8)&255)));
-    DWORD bl=(DWORD)((a.c&255)+t*((int)(b.c&255)-(int)(a.c&255)));
-    { float ai=d->rs[4]?sane_iw(a.iw):1.0f,bi=d->rs[4]?sane_iw(b.iw):1.0f,inv=1.0f/((1.0f-t)*ai+t*bi);
-#define L_AT(VA,VB) (((1.0f-t)*(VA)*ai+t*(VB)*bi)*inv)
-      DWORD al=(DWORD)L_AT((float)(a.c>>24),(float)(b.c>>24));
-      float tu[8],tv[8]; int k;
-      r=(DWORD)L_AT((float)((a.c>>16)&255),(float)((b.c>>16)&255));
-      g=(DWORD)L_AT((float)((a.c>>8)&255),(float)((b.c>>8)&255));
-      bl=(DWORD)L_AT((float)(a.c&255),(float)(b.c&255));
-      for(k=0;k<8;k++){ tu[k]=L_AT(a.tu[k],b.tu[k]); tv[k]=L_AT(a.tv[k],b.tv[k]); }
-      dev_put(d,s,(int)(a.x+dx*t),(int)(a.y+dy*t),a.z+(b.z-a.z)*t,
-        dev_shade(d,(al<<24)|(r<<16)|(g<<8)|bl,tu,tv),
-        L_AT(a.ff,b.ff));
-#undef L_AT
-    } } }
+  dx=b.x-a.x; dy=b.y-a.y; adx=dx<0?-dx:dx; ady=dy<0?-dy:dy;
+  a0=a; b0=b;
+  if(adx>=ady){
+    a0.x=(float)(int)a.x+(dx<0?1.0f:0.0f); b0.x=(float)(int)b.x+(dx<0?0.0f:1.0f);
+    a0.y=(float)(int)a.y+LINE_NUDGE; b0.y=(float)(int)b.y+LINE_NUDGE;
+    a1=a0; b1=b0; a1.y+=1.0f; b1.y+=1.0f;
+  }else{
+    a0.y=(float)(int)a.y+(dy<0?1.0f:0.0f); b0.y=(float)(int)b.y+(dy<0?0.0f:1.0f);
+    a0.x=(float)(int)a.x+LINE_NUDGE; b0.x=(float)(int)b.x+LINE_NUDGE;
+    a1=a0; b1=b0; a1.x+=1.0f; b1.x+=1.0f;
+  }
+  cull=d->rs[22]; d->rs[22]=1;   /* 線沒有正反面 */
+  dev_tri_raw(d,s,a0,b0,b1); dev_tri_raw(d,s,a0,b1,a1);
+  d->rs[22]=cull;
+}
 static void dev_line(Dev*d,Surface*s,RVtx a,RVtx b){
   int i;
   if(dev_clip_any(d))for(i=0;i<6;i++){
