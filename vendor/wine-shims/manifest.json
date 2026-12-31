@@ -3,18 +3,18 @@
   "note": "Own-built Wine host shim DLLs (sources: desktop-app/renderer/src/winewasm/wine-native/tools/*-shim, MIT)",
   "files": {
     "ddraw.dll": {
-      "path": "ddraw-4e62e7c5040e.dll",
-      "size": 159767,
-      "md5": "4e62e7c5040e6caef98234692919c9ac",
-      "sha256": "110712f23bb3ffa23b6641ede7910151e8ee1867ade991da8244996b23b6405b",
-      "rev": 25
+      "path": "ddraw-f400233c1330.dll",
+      "size": 162339,
+      "md5": "f400233c13301f6ca195a156bfb191f2",
+      "sha256": "9be0a09c7d363d90680d096bd79d8ed1a073c4b09ca45943bd31f5b0244e76ab",
+      "rev": 31
     },
     "dsound.dll": {
-      "path": "dsound-86b7ba444837.dll",
-      "size": 21950,
-      "md5": "86b7ba444837902e83cdc319ccbfc093",
-      "sha256": "a9584f3d1182aa6407310e3da793318331f61affbbf9ad18a553fc4ab433b9ba",
-      "rev": 6
+      "path": "dsound-3dd870cc1b07.dll",
+      "size": 24855,
+      "md5": "3dd870cc1b076956e06078fe92ad136d",
+      "sha256": "7343c3a43f64aa47cb0e145549975aa50d6a3549e3ed449a8ec3bc00d249f151",
+      "rev": 10
     },
     "d3d8.dll": {
       "path": "d3d8-75f5215ee2c5.dll",
