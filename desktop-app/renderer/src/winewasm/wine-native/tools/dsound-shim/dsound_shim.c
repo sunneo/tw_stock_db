@@ -85,6 +85,7 @@ static HANDLE pcm_open(void){
   if(st>=0 && h) g_pcmFile=h;
   return g_pcmFile;
 }
+#define PCM_CHUNK 8192
 static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*pcm,DWORD bytes){ /* stream arg = reserved word */
   if(!bytes || !pcm) return;
   HANDLE h=pcm_open(); if(!h) return;
@@ -95,9 +96,11 @@ static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*
    * advance_emit) makes a re-entrant poll/refill send the next span,
    * never the same one twice -- no critical section, whose wait in
    * cooperative threading starved the refill thread (v852 repeat). */
-  BYTE rec[20+2048]; /* small frame: no __chkstk in freestanding link */
+  /* 堆積配置：堆疊框超過 4KB 要 __chkstk（獨立連結沒有）；共用的靜態區會被另一條執行緒蓋掉。
+   * 22kHz 立體聲一秒 88KB，上限 2KB 時每條聲音每秒 43 次系統呼叫。 */
+  BYTE *rec=alloc(20+PCM_CHUNK); if(!rec) return;
   while(bytes){
-    DWORD chunk=bytes>2048?2048:bytes;
+    DWORD chunk=bytes>PCM_CHUNK?PCM_CHUNK:bytes;
     struct { char magic[4]; DWORD rate; WORD channels; WORD bits; DWORD bytes; DWORD reserved; } hdr;
     hdr.magic[0]='W'; hdr.magic[1]='A'; hdr.magic[2]='P'; hdr.magic[3]='1';
     hdr.rate=rate; hdr.channels=channels; hdr.bits=bits; hdr.bytes=chunk; hdr.reserved=stream;
@@ -106,6 +109,7 @@ static void pcm_send(DWORD stream,DWORD rate,WORD channels,WORD bits,const BYTE*
     if(NtWriteFile(h,NULL,NULL,NULL,&iosb,rec,sizeof(hdr)+chunk,NULL,NULL)<0) break;
     pcm+=chunk; bytes-=chunk;
   }
+  free_(rec);
 }
 
 static void pcm_end(DWORD stream,WORD reason){
@@ -253,6 +257,9 @@ static void send_ring(Buffer*b,DWORD off,DWORD remain){
  * played silence for that time: skip the same amount, stay in sync. */
 #define LEAD_MS 400
 #define HOLD_MS 2000
+/* 遊戲每查一次播放位置游標就前進一點點；每次都送，一秒要上百個小封包（各一次系統呼叫
+ * ＋宿主端轉換）。已經預先送了 LEAD_MS，累積到 EMIT_MIN_MS 再送不影響出聲時間。 */
+#define EMIT_MIN_MS 80
 /* A stalled guest stops refilling while the tick count goes on. Once the
  * cursor passes the end of the written sound, the ring ahead of it is the
  * previous lap: a real card replays it, and so did we (Diablo II title: a
@@ -297,6 +304,8 @@ static void emit_lead(Buffer*b){
   if(lead>valid) lead=valid;
   if((LONG)(p+lead-b->emitAbs)<=0) return;
   n=p+lead-b->emitAbs;
+  /* 後面還有資料才等；送到已寫入的尾端就立刻送，聲音結尾不會少一截 */
+  if(n<byte_rate(b)/1000*EMIT_MIN_MS && !(b->kind==1 && p+lead==b->fillAbs)) return;
   { DWORD at=b->emitAbs; b->emitAbs+=n; send_ring(b,at%b->size,n); } /* claim first: re-entrant emit sends the next span */
 }
 static int ring_has_sound(Buffer*b){

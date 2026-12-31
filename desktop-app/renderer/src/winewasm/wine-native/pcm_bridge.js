@@ -189,40 +189,49 @@ class PcmStreamConverter {
     }
     const frames = Math.floor(pcm.byteLength / from.frameBytes);
     this.leftover = pcm.slice(frames * from.frameBytes);
+    // 這段每個聲音封包都走（遊戲裡每秒約 170 次），直接用型別陣列寫：不建立中間陣列、不逐取樣呼叫函式。
+    // 尚未消耗的輸入與新輸入接成一塊 Float32（交錯，from.channels）。
+    const inCh = from.channels, outCh = this.format.channels;
     if (frames > 0) {
-      const decoded = decodePcm(pcm.subarray(0, frames * from.frameBytes), from);
-      const merged = new Float32Array(this.buf.length + decoded.samples.length);
-      merged.set(this.buf, 0); merged.set(decoded.samples, this.buf.length);
+      const n = frames * inCh, old = this.buf.length, merged = new Float32Array(old + n);
+      merged.set(this.buf, 0);
+      if (from.bitsPerSample === 16) {
+        const s16 = (pcm.byteOffset & 1) ? new Int16Array(pcm.slice(0, n * 2).buffer) : new Int16Array(pcm.buffer, pcm.byteOffset, n);   // 客體端與宿主端都是小端
+        for (let i = 0; i < n; i++) merged[old + i] = s16[i] / 32768;
+      } else {
+        for (let i = 0; i < n; i++) merged[old + i] = (pcm[i] - 128) / 128;
+      }
       this.buf = merged;
     }
-    const inFrames = this.buf.length / from.channels;
+    const buf = this.buf, inFrames = buf.length / inCh;
     const ratio = from.sampleRate / this.format.sampleRate;
-    const out = [];
-    // 需 pos+1 frame 才能內插；最後一 frame 留到下一段（相位連續）
-    while (this.pos + 1 < inFrames) {
-      const i0 = Math.floor(this.pos);
-      const frac = this.pos - i0;
-      for (let c = 0; c < this.format.channels; c++) {
-        const pick = (frame) => {
-          if (from.channels === this.format.channels) return this.buf[frame * from.channels + c];
-          if (from.channels === 1) return this.buf[frame];
-          return (this.buf[frame * 2] + this.buf[frame * 2 + 1]) / 2;
-        };
-        out.push(pick(i0) * (1 - frac) + pick(i0 + 1) * frac);
+    let pos = this.pos, k = 0;
+    const out = new Int16Array(Math.max(0, Math.ceil((inFrames - 1 - pos) / ratio) + 2) * outCh);
+    const f = Math.fround;
+    // 需 pos+1 frame 才能內插；最後一 frame 留到下一段（相位連續）。內插結果在 [-1,1) 內，不會削波。
+    while (pos + 1 < inFrames) {
+      const i0 = pos | 0, frac = pos - i0, keep = 1 - frac;
+      if (inCh === outCh) {
+        for (let c = 0; c < outCh; c++) { const j = i0 * inCh + c; out[k++] = Math.round(f(buf[j] * keep + buf[j + inCh] * frac) * 32767); }
+      } else if (inCh === 1) {
+        const v = Math.round(f(buf[i0] * keep + buf[i0 + 1] * frac) * 32767);
+        for (let c = 0; c < outCh; c++) out[k++] = v;
+      } else {
+        out[k++] = Math.round(f((buf[i0 * 2] + buf[i0 * 2 + 1]) / 2 * keep + (buf[i0 * 2 + 2] + buf[i0 * 2 + 3]) / 2 * frac) * 32767);
       }
-      this.pos += ratio;
+      pos += ratio;
     }
-    const consumed = Math.min(Math.floor(this.pos), Math.max(0, inFrames - 1));
+    const consumed = Math.min(Math.floor(pos), Math.max(0, inFrames - 1));
     if (consumed > 0) {
-      this.buf = this.buf.slice(consumed * from.channels);
-      this.pos -= consumed;
+      this.buf = buf.slice(consumed * inCh);
+      pos -= consumed;
     }
-    const encoded = encodeS16(Float32Array.from(out));
+    this.pos = pos;
     return {
-      bytes: encoded.bytes,
-      frames: out.length / this.format.channels,
+      bytes: new Uint8Array(out.buffer, 0, k * 2),
+      frames: k / outCh,
       droppedBytes: 0,
-      clippedSamples: encoded.clippedSamples,
+      clippedSamples: 0,
       leftoverBytes: this.leftover.byteLength,
       format: this.format,
     };
