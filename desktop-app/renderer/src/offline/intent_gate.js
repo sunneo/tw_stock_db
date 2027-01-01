@@ -77,10 +77,12 @@
             get_interactive_viewer_yaml: '讀取目前互動表單的 YAML（查詢）',
             get_viewer_state: '查詢互動表單狀態（查詢）',
             set_viewer_state: '修改互動表單狀態（AI 操作，不是使用者開啟）',
+            open_in_editor: '完整編輯器（獨立視窗，桌面版限定）：同 /editor',
             terminal_list: '列出終端機（查詢）', terminal_run: '在已開的終端機執行指令（理解閘用 terminal_create 的 initial_command 一次做完）',
             terminal_get_text: '讀終端機畫面（查詢）', terminal_cp_to: '複製檔案進終端機（檔案操作）', terminal_cp_from: '從終端機取出檔案（檔案操作）'
         },
         slashes: {
+            '/editor': '完整編輯器（獨立視窗，桌面版限定）：格式由 docs-editors.js 判斷，不對應理解閘的單一種類',
             '/edit-file': '依副檔名自動分派到各編輯器，等於理解閘本身的種類表',
             '/edit-join': '把兩個編輯器內容合併，不是開啟',
             '/edit-game-2d': '遊戲編輯器：沒有檔案種類可對應，使用者要明說「2D 遊戲編輯器」；先列為不適用',

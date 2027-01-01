@@ -36,3 +36,5 @@ __pycache__/
 *.swp
 
 .muse-bridge/
+# 公開前清理用的字詞表（公司與內部名稱），只留在本機
+scripts/docs-editors-clean.private.json

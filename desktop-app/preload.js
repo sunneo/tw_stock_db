@@ -172,6 +172,19 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   codingTools: {
     edit: (cwdAbs, opts) => ipcRenderer.invoke("fa:codingtools:edit", { cwdAbs, ...(opts || {}) }),
     script: (cwdAbs, opts) => ipcRenderer.invoke("fa:codingtools:script", { cwdAbs, ...(opts || {}) }),
+    tree: (cwdAbs) => ipcRenderer.invoke("fa:codingtools:tree", { cwdAbs }),
+    read: (cwdAbs, path) => ipcRenderer.invoke("fa:codingtools:read", { cwdAbs, path }),
+    trial: (cwdAbs, opts) => ipcRenderer.invoke("fa:codingtools:trial", { ...(opts || {}), cwdAbs }),
+    trialEnd: (session) => ipcRenderer.invoke("fa:codingtools:trialEnd", { session }),
+    apply: (cwdAbs, opts) => ipcRenderer.invoke("fa:codingtools:apply", { ...(opts || {}), cwdAbs }),
+  },
+  docsEditors: {
+    status: () => ipcRenderer.invoke("fa:docsEditors:status"),
+    supports: (name) => ipcRenderer.invoke("fa:docsEditors:supports", { name }),
+    open: (path, mode) => ipcRenderer.invoke("fa:docsEditors:open", { path, mode }),
+    openBytes: (name, bytes, token) => ipcRenderer.invoke("fa:docsEditors:openBytes", { name, bytes, token }),
+    aiReply: (id, result) => ipcRenderer.invoke("fa:docsEditors:aiReply", { id, result }),
+    onEvent: (cb) => { const h = (_e, m) => { try { cb(m); } catch (_) { /* */ } }; ipcRenderer.on("fa:docsEditors:event", h); return () => ipcRenderer.removeListener("fa:docsEditors:event", h); },
   },
   git: {
     applyPatch: (cwdAbs, patch, opts) => ipcRenderer.invoke("fa:git:applyPatch", { cwdAbs, patch, ...(opts || {}) }),

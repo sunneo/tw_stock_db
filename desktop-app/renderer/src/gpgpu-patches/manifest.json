@@ -1,0 +1,8 @@
+{
+  "patches": {
+    "core/kir_webgpu.js": {
+      "base": "9a2a65fc536afffa2e25273faae413156974158883324037b9a8a117994afacc",
+      "why": "drawPoints 多一個 slot：同一幀的每次點繪各有自己的畫布（共用一張只看得到最後一次）；上游收進去後刪掉這份"
+    }
+  }
+}

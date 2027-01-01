@@ -578,20 +578,67 @@
         // 一幀的 OpenGL：每個 glBegin／glEnd 批次上傳成一個緩衝區（x y z r g b），用 flat 程式畫。QUADS／TRIANGLE_FAN 先拆成三角形。
         // 一幀最多畫的 glBegin／glEnd 批次數（DESIGN.webgpu-cuda.md §13 階段 9）。超過的批次不畫，並在 console 警告（不靜默丟棄）。
         const GL_MAX_BATCHES_PER_FRAME = 1024;
+        const GL_CHUNK_BYTES = 1 << 20;   // 一個上傳緩衝區最多這麼大（橋接的一則訊息有上限）
         async function flushGl(w) {
-            const cmds = [['clear', gl.clear[0], gl.clear[1], gl.clear[2], gl.clear[3]], ['state', 'depth', gl.depth ? 1 : 0], ['use', 'flat']]; let n = 0;
+            if (w.gone) { gl.batches = []; return; }   // the window was closed: its frames are dropped (the program ends on SDL_QUIT)
+            const cmds = [['clear', gl.clear[0], gl.clear[1], gl.clear[2], gl.clear[3]], ['state', 'depth', gl.depth ? 1 : 0], ['use', 'flat']];
             if (gl.batches.length > GL_MAX_BATCHES_PER_FRAME) { const over = gl.batches.length - GL_MAX_BATCHES_PER_FRAME; gl.droppedBatches = (gl.droppedBatches || 0) + over; console.warn('[llvm_host] 一幀 ' + gl.batches.length + ' 個 glBegin 批次，超過上限 ' + GL_MAX_BATCHES_PER_FRAME + '，多出的 ' + over + ' 個不畫'); }
+            const chunks = [], items = [];
             for (const b of gl.batches.slice(0, GL_MAX_BATCHES_PER_FRAME)) {
-                if (b.extern) { o.setExtern(w.id, w.nid, b.extern, b.canvas); cmds.push(['extern', b.extern]); continue; }   // 點精靈：畫布交給 GUI（setExtern），這裡只放記號
-                let v = b.verts; const N = v.length / 6, vtx = (i) => v.slice(i * 6, i * 6 + 6);
-                if (b.mode === 7) { const o = []; for (let q = 0; q + 3 < N; q += 4) for (const i of [0, 1, 2, 0, 2, 3]) o.push(...vtx(q + i)); v = o; }
-                else if (b.mode === 6) { const o = []; for (let i = 1; i + 1 < N; i++) o.push(...vtx(0), ...vtx(i), ...vtx(i + 1)); v = o; }
-                else if (b.mode === 2 && N > 1) v = v.concat(vtx(0));
-                const name = 'b' + (n++), data = new Float32Array(v), bytes = new Uint8Array(data.buffer); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-                await gui('glbuf', { id: w.id, node: w.nid, name, type: 'f32', data: btoa(s) });
-                if (b.mode === 0 && b.additive) cmds.push(['state', 'additive', 1], ['use', 'glow'], ['uf', 'mvp'].concat(b.mvp), ['uf', 'size', b.size], ['uf', 'ref', b.ref], ['uf', 'gain', b.gain], ['attr', 'pos', name, 3, 24, 0, 0], ['attr', 'col', name, 3, 24, 12, 0], ['draw', 'points', 0, v.length / 6, 1], ['state', 'additive', 0], ['use', 'flat']);
-                else if (b.mode === 0) cmds.push(['use', 'points'], ['uf', 'mvp'].concat(b.mvp), ['uf', 'size', b.size], ['uf', 'tint', 1, 1, 1], ['attr', 'pos', name, 3, 24, 0, 0], ['attr', 'col', name, 3, 24, 12, 0], ['draw', 'points', 0, v.length / 6, 1], ['use', 'flat']);
-                else cmds.push(['uf', 'mvp'].concat(b.mvp), ['attr', 'pos', name, 3, 24, 0, 0], ['attr', 'col', name, 3, 24, 12, 0], ['draw', GL_MODE[b.mode] || 'triangles', 0, v.length / 6, 1]);
+                if (b.extern) { items.push({ b }); continue; }   // 點精靈：畫布交給 GUI（setExtern），這裡只放記號
+                // which vertices of the batch go into the buffer, and how many: quads and fans become triangles, a loop is closed
+                const N = b.verts.length / 6, mode = b.mode;
+                const count = mode === 7 ? Math.floor(N / 4) * 6 : mode === 6 ? Math.max(0, N - 2) * 3 : mode === 2 && N > 1 ? N + 1 : N;
+                const size = count * 24;
+                let cur = chunks[chunks.length - 1];
+                if (!cur || (cur.bytes > 0 && cur.bytes + size > GL_CHUNK_BYTES)) { cur = { id: chunks.length, parts: [], bytes: 0 }; chunks.push(cur); }
+                const item = { b, count, chunk: cur.id, off: cur.bytes };
+                items.push(item); cur.parts.push(item); cur.bytes += size;
+            }
+            for (const c of chunks) {
+                // written straight into the buffer: an array cut and spread for every vertex was most of a frame's time
+                const all = new Float32Array(c.bytes / 4); let at = 0;
+                for (const { b: batch } of c.parts) {
+                    const v = batch.verts, N = v.length / 6, mode = batch.mode;
+                    const put = (i) => { for (let k = i * 6, end = k + 6; k < end; k++) all[at++] = v[k]; };
+                    if (mode === 7) { for (let q = 0; q + 3 < N; q += 4) { put(q); put(q + 1); put(q + 2); put(q); put(q + 2); put(q + 3); } }
+                    else if (mode === 6) { for (let i = 1; i + 1 < N; i++) { put(0); put(i); put(i + 1); } }
+                    else { for (let k = 0; k < v.length; k++) all[at++] = v[k]; if (mode === 2 && N > 1) put(0); }
+                }
+                const bytes = new Uint8Array(all.buffer); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                await gui('glbuf', { id: w.id, node: w.nid, name: 'frame' + c.id, type: 'f32', data: btoa(s) });
+            }
+            // Commands: the flat program is bound once per buffer (attributes at offset 0, first = the batch's vertex index), so a batch is
+            // one draw, plus the mvp uniform only when it changed. The bridge allows 256 commands per frame (AI limits), so this keeps a
+            // HUD of many small batches under it. Switching to the points or glow program resets what the flat program has bound.
+            const st = { prog: 'flat', attrs: null, mvp: null };
+            let lastDraw = null;   // the last draw command pushed, while it is still the last command (see the merge below)
+            const mvpKey = (m) => JSON.stringify(m);
+            for (const it of items) {
+                if (it.b.extern) { o.setExtern(w.id, w.nid, it.b.extern, it.b.canvas); cmds.push(['extern', it.b.extern]); continue; }
+                const b = it.b, name = 'frame' + it.chunk, first = it.off / 24;
+                if (b.mode === 0) {
+                    const glow = !!b.additive;
+                    if (glow) cmds.push(['state', 'additive', 1], ['use', 'glow'], ['uf', 'mvp'].concat(b.mvp), ['uf', 'size', b.size], ['uf', 'ref', b.ref], ['uf', 'gain', b.gain]);
+                    else cmds.push(['use', 'points'], ['uf', 'mvp'].concat(b.mvp), ['uf', 'size', b.size], ['uf', 'tint', 1, 1, 1]);
+                    cmds.push(['attr', 'pos', name, 3, 24, 0, 0], ['attr', 'col', name, 3, 24, 12, 0], ['draw', 'points', first, it.count, 1]);
+                    if (glow) cmds.push(['state', 'additive', 0]);
+                    cmds.push(['use', 'flat']);
+                    st.prog = 'flat'; st.attrs = null; st.mvp = null;
+                    continue;
+                }
+                if (st.prog !== 'flat') { cmds.push(['use', 'flat']); st.prog = 'flat'; st.attrs = null; st.mvp = null; }
+                if (st.attrs !== name) { cmds.push(['attr', 'pos', name, 3, 24, 0, 0], ['attr', 'col', name, 3, 24, 12, 0]); st.attrs = name; }
+                const key = mvpKey(b.mvp);
+                if (st.mvp !== key) { cmds.push(['uf', 'mvp'].concat(b.mvp)); st.mvp = key; }
+                // Triangle batches that follow each other in the buffer, with the same attributes and mvp (no command in between), are one
+                // draw: the vertices are contiguous, so the draw just grows. Strips and line loops are never joined (their batches do not
+                // continue each other), so the draw list stays correct.
+                const m = GL_MODE[b.mode] || 'triangles';
+                if (m === 'triangles' && lastDraw && cmds[cmds.length - 1] === lastDraw && lastDraw[2] + lastDraw[3] === first) { lastDraw[3] += it.count; continue; }
+                lastDraw = ['draw', m, first, it.count, 1];
+                cmds.push(lastDraw);
+                if (m !== 'triangles') lastDraw = null;
             }
             await gui('glframe', { id: w.id, node: w.nid, cmds });
             gl.batches = [];
@@ -641,10 +688,12 @@
             glFastEligible = () => !o.noInterop && !!kirDev && !!kirDev.drawPoints && kirDevKind === 'webgpu' && !!gl.win && !!o.setExtern;
             glFastPoints = (b, vp, stride, first, count) => {
                 if (!glFastEligible() || gl.otherAttr || !(gl.blend && gl.blendAdd) || b.pend.glBuf !== b) return false;
+                // 一幀裡每次直接畫各有自己的畫布（共用一張的話只看得到最後一次）；橋接一幀收四張，再多的走讀回
+                const slot = gl.batches.filter((x) => x.extern).length; if (slot >= 4) return false;
                 try {
                     const m = b.pend, dev = ensureDev(m); if (!dev) return false; const win = gl.win, c = gl.color;
-                    const canvas = kirDev.drawPoints({ xyz: dev, stride: stride / 4, base: vp.ptr / 4 + first * (stride / 4) }, count, { mvp: Array.from(mul4(top('P'), top('MV'))), offset: [0, 0, 0], scale: 1, sizePx: gl.pointSize, ref: gl.atten > 0 ? 1 / Math.sqrt(gl.atten) : 0, gain: gl.alpha, colors: Array.from({ length: 10 }, () => [c[0], c[1], c[2]]), width: win.w, height: win.h, makeCanvas: o.makeCanvas });
-                    gl.batches.push({ extern: 'clpts', canvas }); return true;
+                    const canvas = kirDev.drawPoints({ xyz: dev, stride: stride / 4, base: vp.ptr / 4 + first * (stride / 4) }, count, { mvp: Array.from(mul4(top('P'), top('MV'))), offset: [0, 0, 0], scale: 1, sizePx: gl.pointSize, ref: gl.atten > 0 ? 1 / Math.sqrt(gl.atten) : 0, gain: gl.alpha, colors: Array.from({ length: 10 }, () => [c[0], c[1], c[2]]), width: win.w, height: win.h, makeCanvas: o.makeCanvas, slot });
+                    gl.batches.push({ extern: 'clpts' + slot, canvas }); return true;
                 } catch (e) { warn('OpenCL／GL 互通：裝置直接畫點失敗，退回讀回：' + e.message + '\n'); return false; }
             };
             Object.assign(impls, {

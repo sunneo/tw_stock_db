@@ -116,6 +116,9 @@
         if (!st.ext.prog) { return; }
         var eDepth = gl2.isEnabled(gl2.DEPTH_TEST), eBlend = gl2.isEnabled(gl2.BLEND), eCull = gl2.isEnabled(gl2.CULL_FACE);
         gl2.disable(gl2.DEPTH_TEST); gl2.disable(gl2.BLEND); gl2.disable(gl2.CULL_FACE);
+        // points drawn on the GPU are glowing dots on black: added to what is there, not laid over it
+        var ePoints = /^clpts\d*$/.test(c[1]), eFrom = ePoints ? [gl2.getParameter(gl2.BLEND_SRC_RGB), gl2.getParameter(gl2.BLEND_DST_RGB)] : null;
+        if (ePoints) { gl2.enable(gl2.BLEND); gl2.blendFunc(gl2.ONE, gl2.ONE); }
         gl2.activeTexture(gl2.TEXTURE0); gl2.bindTexture(gl2.TEXTURE_2D, st.ext.tex);
         gl2.pixelStorei(gl2.UNPACK_FLIP_Y_WEBGL, true);
         try { gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA, gl2.RGBA, gl2.UNSIGNED_BYTE, src); } catch (e) { gl2.pixelStorei(gl2.UNPACK_FLIP_Y_WEBGL, false); if (onError) { onError('extern picture "' + c[1] + '": ' + e.message); } return; }
@@ -124,6 +127,7 @@
         gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_WRAP_S, gl2.CLAMP_TO_EDGE); gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_WRAP_T, gl2.CLAMP_TO_EDGE);
         gl2.useProgram(st.ext.prog); gl2.drawArrays(gl2.TRIANGLES, 0, 3);
         gl2.bindTexture(gl2.TEXTURE_2D, null);
+        if (ePoints) { gl2.blendFunc(eFrom[0], eFrom[1]); gl2.disable(gl2.BLEND); }
         if (eDepth) { gl2.enable(gl2.DEPTH_TEST); } if (eBlend) { gl2.enable(gl2.BLEND); } if (eCull) { gl2.enable(gl2.CULL_FACE); }
         if (cur && cur.prog) { gl2.useProgram(cur.prog); }
       }

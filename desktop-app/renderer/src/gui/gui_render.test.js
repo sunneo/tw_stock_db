@@ -500,6 +500,9 @@ assert.strictEqual(violations.length, 0); ok();
   R.paintGl(el, node, (m) => errs.push(m), (name) => (name === 'clpts' ? src : null));
   assert.deepStrictEqual(errs, [], 'errs: ' + JSON.stringify(errs)); ok();
   assert.ok(calls.indexOf('texImage2D') >= 0 && calls.lastIndexOf('drawArrays') > calls.indexOf('texImage2D')); ok();
+  // GPU 畫的點（clpts、clpts0…3）疊加在場景上，不能蓋掉它；其他外部圖片照常蓋上
+  assert.ok(calls.includes('blendFunc')); ok();
+  for (const [name, blend] of [['clpts0', true], ['clpts3', true], ['video', false]]) { calls.length = 0; R.paintGl(el, { glbufs: {}, glprogs: {}, glframe: [['clear', 0, 0, 0, 1], ['extern', name]] }, (m) => errs.push(m), () => src); assert.strictEqual(calls.includes('blendFunc'), blend, name); ok(); }
   calls.length = 0; R.paintGl(el, node, (m) => errs.push(m), () => null);
   assert.ok(calls.indexOf('texImage2D') < 0 && calls.indexOf('drawArrays') < 0); ok();
   calls.length = 0; R.paintGl(el, node, (m) => errs.push(m));   // no lookup at all

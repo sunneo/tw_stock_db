@@ -921,6 +921,16 @@ if (crlf) src = src.replace(/\n/g, '\r\n');
     src = src.slice(0, aK) + '/* KTUNE-BEGIN */\nconst FA_KERNEL_TUNE_SRC = ' + lit(sK) + ';\n' + src.slice(bK);
     console.log('已更新 FA_KERNEL_TUNE_SRC（' + sK.length + ' 字元）');
 }
+// 程式語意與修改提案（renderer/src/codemeaning；vendor 由 scripts/sync-code-meaning.js 從 WebServices 同步）：原始碼字串，第一次用到才執行
+{
+    const dir = path.join(root, 'renderer/src/codemeaning'), all = {};
+    for (const d of ['vendor/ir', 'vendor/javascripts', 'vendor/change', '.']) for (const f of fs.readdirSync(path.join(dir, d)).sort()) if (f.endsWith('.js') && f !== 'bundle.js') all[f.slice(0, -3)] = fs.readFileSync(path.join(dir, d, f), 'utf8').replace(/\r\n/g, '\n');
+    all.coding_edit = fs.readFileSync(path.join(root, 'coding-edit.js'), 'utf8').replace(/\r\n/g, '\n');
+    const a = src.indexOf('/* CODEMEANING-BEGIN */'), b = src.indexOf('/* CODEMEANING-END */'); if (a < 0 || b < 0) throw new Error('找不到 CODEMEANING 標記');
+    const text = JSON.stringify(all).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029').replace(/<\/script/gi, '<\\/script');
+    src = src.slice(0, a) + '/* CODEMEANING-BEGIN */\nconst FA_CODEMEANING_FILES = ' + text + ';\n' + src.slice(b); console.log('已更新 FA_CODEMEANING_FILES（' + Object.keys(all).length + ' 份，' + text.length + ' 字元）');
+}
+embedLiveModule('CODEMEANINGB', 'FaCodeMeaningBundle', 'renderer/src/codemeaning/bundle.js');
 // 閉包檢查：每個嵌入區塊內的 require 都必須能在區塊內解析；缺一個就讓建置失敗，不寫出產物（2026-11-29 mm_geom、kernel_gen 事故）
 {
     const cr = require('./embed-closure-check.js').checkEmbeddedClosures(src);

@@ -210,7 +210,7 @@
     "FA_STUDIO_HOST_FILES"
    ],
    "size": 1905569,
-   "md5": "bdba66151a88549e4d2f19d0566d5263"
+   "md5": "07aaa20f60a023e27bf0e44c4d0508ad"
   },
   "studioview": {
    "file": "chunks/studioview.js",
@@ -1263,8 +1263,8 @@
    "names": [
     "FaLlvmHost"
    ],
-   "size": 59725,
-   "md5": "dffd7ba26b8afc1eb16a492d615a621d"
+   "size": 60608,
+   "md5": "add37bf35fa387baa07ff47d251f6f85"
   },
   "trans": {
    "file": "chunks/trans.js",
@@ -2127,8 +2127,8 @@
    "names": [
     "FaIntentGate"
    ],
-   "size": 30803,
-   "md5": "a240bef32f25a28535de8de0b768b52c"
+   "size": 31021,
+   "md5": "a04ef53f419580884a0bf411d612999a"
   },
   "dialogue": {
    "file": "chunks/dialogue.js",
@@ -2394,6 +2394,22 @@
    "size": 56314,
    "md5": "2bd073ed5c0f000e5e1e401296058ded"
   },
+  "codemeaning": {
+   "file": "chunks/codemeaning.js",
+   "names": [
+    "FA_CODEMEANING_FILES"
+   ],
+   "size": 1623045,
+   "md5": "c4ac1427cd581eff2b01cef23b24ef82"
+  },
+  "dispatchauth": {
+   "file": "chunks/dispatchauth.js",
+   "names": [
+    "FaDispatchAuth"
+   ],
+   "size": 2802,
+   "md5": "d81dc3bf116299aeabd798d567a23fbc"
+  },
   "biginput": {
    "file": "chunks/biginput.js",
    "names": [
@@ -2404,7 +2420,7 @@
   }
  },
  "core": {
-  "size": 7631481,
-  "md5": "2f9c848557eeb01f114d5026383d3325"
+  "size": 7654015,
+  "md5": "77e3bf4413df58de952cb6ea1a491555"
  }
 }
