@@ -187,7 +187,9 @@ async function main() {
 // floating-assistant.js／.min.js是這支腳本自己剛用LF寫出來的，正規化是
 // no-op，不影響既有行為。
 function _normalizeLineEndingsForHash(buf) {
-  return Buffer.from(buf.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+  // 二進位檔（wasm 等）不能動：當文字轉過一次，檢查碼就跟實際檔案不同，更新後會一直顯示「有更新」。文字用 latin1 逐位元組轉，跟 main-ext.js 的 md5Either 同一種算法
+  if (buf.includes(0)) return buf;
+  return Buffer.from(buf.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
 }
 function writeUpdateManifest() {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));

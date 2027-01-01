@@ -37,6 +37,7 @@ const suites = [
     ['編輯器包公開前清理（只留用得到的、改掉公司字樣、掃描會拆壓縮檔）', 'scripts/docs-editors-clean.test.js'],
     ['資產包與完整編輯器主機（切片、合併、核對、伺服器、AI 轉接）', 'scripts/docs-packs.test.js'],
     ['派工防偽（金鑰、偽造派工行改標成資料）', 'renderer/src/agent/dispatch_auth.test.js'],
+    ['熱更新清單的檢查碼等於實際檔案（二進位檔不做換行轉換；套用後不再顯示有更新）', 'scripts/update-manifest-bytes.test.js'],
     ['選測工具（依相依只測改動與受影響功能）', 'scripts/test-affected.test.js'],
     ['主行程模組閉包與建置檢查（子目錄 require 必須擋下、扁平檔名、build.files 涵蓋；v629 事故回歸）', 'scripts/live-patch-closure.test.js'],
     ['啟動外部程式必須帶 windowsHide: true（棘輪：既有違規不得增加）', 'scripts/windowshide-scan.test.js'],
