@@ -156,7 +156,7 @@ declare i32 @clFinish(ptr)
         check('C：加法混合的 GL_POINTS：讀回次數為 0（download／upload 都是 0）', st.download === 0 && st.upload === 0, st);
         check('C：drawPoints 被呼叫一次，收到共享緩衝區的 xyz（stride 3、base 9、6 點）', st.draw.length === 1 && st.draw[0].n === 6 && st.draw[0].pos.xyz && st.draw[0].pos.stride === 3 && st.draw[0].pos.base === 9, st.draw.map((d) => [d.n, d.pos.stride, d.pos.base]));
         check('C：緩衝區內容是核心的輸出（裝置端）', same(Array.from(st.draw[0].pos.xyz.v), expect));
-        check('C：本幀批次是 extern 記號、點大小與顏色傳到', bt.length === 1 && bt[0].extern === 'clpts' && st.draw[0].q.sizePx === 4 && st.draw[0].q.colors[0][2] === 1 && st.draw[0].q.colors.length === 10, st.draw[0] && st.draw[0].q);
+        check('C：本幀批次是 extern 記號、點大小與顏色傳到', bt.length === 1 && bt[0].extern === 'clpts0' && st.draw[0].q.sizePx === 4 && st.draw[0].q.colors[0][2] === 1 && st.draw[0].q.colors.length === 10, st.draw[0] && st.draw[0].q);
         check('C：計數器 drawFast＝1、releaseDeferred＝1', host.glStats.drawFast === 1 && host.glStats.releaseDeferred === 1 && host.glStats.drawCopy === 0, host.glStats);
     }
     {   // C2：條件不吻合（非加法混合）→ 退回複製路徑：讀回一次，頂點與基準相同
@@ -172,6 +172,11 @@ declare i32 @clFinish(ptr)
         const o = await runIr(shared(DRAW(0, 0, 3), { preGl: ADD + `  call void @glEnable(i32 2896)\n` }), host);
         host.uninstall(L);
         check('C 退回：有光照 → 退回複製路徑，頂點與基準的位置相同', o.exitCode === 0 && st.draw.length === 0 && st.download === 1 && host.glStats.drawCopy === 1 && same(verts6(host.glState.batches[0]).filter((_, i) => i % 6 < 3), expect.slice(0, 9)), { st });
+    }
+    {   // 同一幀畫六次：前四次各有自己的畫布（不會互相蓋掉），其餘走讀回；一次都不會不見
+        const st = { upload: 0, download: 0, dispatch: 0, draw: [], ext: [] }; const { host } = mkC(st);
+        const o = await runIr(shared([0, 1, 2, 3, 4, 5].map(() => DRAW(0, 0, 3)).join(''), { preGl: ADD }), host); host.uninstall(L); const bt = host.glState.batches;
+        check('C：一幀多次直接畫：畫布 clpts0…3、第五次起走讀回', o.exitCode === 0 && bt.filter((b) => b.extern).map((b) => b.extern).join() === 'clpts0,clpts1,clpts2,clpts3' && st.draw.map((d) => d.q.slot).join() === '0,1,2,3' && bt.length === 6, { o, n: bt.length, e: bt.map((b) => b.extern) });
     }
     {   // C4：WebGL2（不是 WebGPU）→ 沒有 drawPoints，也不會延遲讀回
         const st = { upload: 0, download: 0, dispatch: 0, draw: [], ext: [] }; const { host } = mkC(st, { kirBackend: 'webgl2' });

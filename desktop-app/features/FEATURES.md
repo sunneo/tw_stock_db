@@ -251,6 +251,41 @@ AI 自製函式、儲存常用腳本
   - `把這份 docx 用檢視器打開看版面`
   - `/view notes.md`
 
+### 完整編輯器（文件、CAD、3D、程式專案）（`full-editor`）
+
+桌面版用獨立視窗編輯 docx／xlsx／pptx／pdf、ods／odt／odp、md、ipynb、drawio、svg、dxf／dwg、3D 場景，也能把整個資料夾當專案開：檔案樹、終端機、編譯與執行（C/C++、C#／WPF、Java、Python 等）。視窗裡的 AI 用目前設定的模型；從對話開的檔案，改過後關窗會回到對話。Java 與 .NET 執行器第一次用到才下載。
+
+- 可用平台：桌面版
+- 斜線指令：`/editor`
+- AI 工具：`open_in_editor`
+- 範例：
+  - `/editor 報價單.xlsx`
+  - `/editor /home/me/myapp project`
+  - `用編輯器打開這張 dwg`
+
+### 修改檔案與專案要先核可（`propose-change`）
+
+修改程式、專案或 ipynb 時，先確認檔案足以達成目標，改在暫存版本並試編譯，通過後出卡片讓你看差異；按下套用才寫檔，可以只套用一部分。常見的編譯錯誤能用規則修，不用模型。
+
+- 可用平台：網頁版、桌面版
+- 子代理人領域：`coding`
+- AI 工具：`propose_change`
+- 範例：
+  - `把 /home/me/myapp 的加法錯誤修好`
+  - `幫我改這份 ipynb，讓它可以從頭跑到尾`
+
+### 看懂程式的主要行為（`code-meaning`）
+
+依語法樹與資料相依說出函式的主要行為，把安全檢查與紀錄輸出分開列；同一個迴圈混了兩個演算法時能拆開；附程式範本，並能在多種語言間轉換（C 沒有的 dictionary 之類會補上實作）。不呼叫模型。
+
+- 可用平台：網頁版、桌面版
+- 子代理人領域：`coding`
+- AI 工具：`code_meaning`
+- 範例：
+  - `這個函式主要在做什麼？`
+  - `把這個迴圈裡混在一起的兩個計算拆開`
+  - `把這段 Python 轉成 C`
+
 ### 授權資料夾存取（File Access Point）（`file-access-points`）
 
 授權一個真實資料夾後，助理可以列出、讀取、搜尋、寫入修補其中的檔案。

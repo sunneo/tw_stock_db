@@ -399,6 +399,9 @@ ipcMain.handle("fa:judge:run", async (_evt, { lang, source, problem, timeoutMs }
   const needNew = (what) => ({ ok: false, error: "這個動作需要新版主程式（" + what + "）：請重新安裝最新版。" });
   try { require("./coding-tools.js").register(ipcMain, { execConfirmGate: ctx.execConfirmGate }); }
   catch (e) { console.warn("[main-ext] coding-tools 載入失敗：", e && e.message); }
+  // 完整編輯器（文件、CAD、3D、專案）：docs-editors.js；需要 dialog／shell／session
+  try { if (electron && electron.dialog && electron.session) require("./docs-editors.js").register(ipcMain, { userDataDir: electron.app.getPath("userData"), electron, getMainWindow: ctx.getMainWindow }); else ipcMain.handle("fa:docsEditors:status", async () => needNew("缺少視窗功能")); }
+  catch (e) { console.warn("[main-ext] docs-editors 載入失敗：", e && e.message); }
   try { if (ctx.dialog) require("./ci-fetch.js").register(ipcMain, { net: ctx.net, dialog: ctx.dialog, BrowserWindow: ctx.BrowserWindow }); else ipcMain.handle("fa:ci:fetch", async () => needNew("缺少對話框")); }
   catch (e) { console.warn("[main-ext] ci-fetch 載入失敗：", e && e.message); }
 

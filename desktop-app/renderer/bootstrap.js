@@ -1651,7 +1651,7 @@ function patchCloudflareWording(root) {
       "run_command", "browser_search", "fetch_web_page",
       "repo_map", "repo_ask", "repo_sql", "repo_read_doc", "repo_wiki", "explain_code", "language_explore", "programming_knowledge",
       "apply_git_patch", "git_inspect", "coding_task_state", "coding_workspace",
-      "coding_edit", "coding_patch_tool", "ci_connections", "gerrit", "github_ci", "jenkins", "ci_triage", "pipeline_inspect", "ci_guide",
+      "propose_change", "code_meaning", "open_in_editor", "coding_edit", "coding_patch_tool", "ci_connections", "gerrit", "github_ci", "jenkins", "ci_triage", "pipeline_inspect", "ci_guide",
       "uml_to_code", "design_choices", "uml_design", "uml_guide", "ask_user_card", "log_learn", "log_ask", "mix_understand", "mix_highlight", "glue_list", "glue_define", "glue_report",
     ],
     systemPrompt: fa._buildCodingSystemPrompt(Object.assign({}, codingEnv, { publishMode: fa.advancedSettings.codingPublishMode === "auto" ? "auto" : "ask" })),
