@@ -54,7 +54,7 @@ test('LRU：maxEntries＋單條超限不陪葬', async () => {
 
 test('preload：只收現行版、舊版刪後端、lastUsed 序', async () => {
   const be = fakeBackend([
-    { key: 'tc2-new', bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed: 200 },
+    { key: 'tc2-new', bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed: 2000000 },
     { key: 'tc1-old', bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed: 100 },
     { key: 'tc2-mid', bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed: 150 },
   ]);
@@ -66,6 +66,28 @@ test('preload：只收現行版、舊版刪後端、lastUsed 序', async () => {
   assert.ok(!be.m.has('tc2-mid'), '超預算冷條目自後端淘汰，不留膨脹存量');
   assert.ok(tc.get('tc2-new'));
   assert.ok(!be.m.has('tc1-old'), '舊版條目已刪');
+});
+
+test('preload：上一次執行用到的照先後順序載，超限略過最晚才用到的；更早的執行排後面', async () => {
+  const row = (key, lastUsed) => ({ key, bytes: new Uint8Array(10), escRecs: [], reexec: false, lastUsed });
+  const t = 10 * 60 * 1000;
+  const be = fakeBackend([row('tc2-older', 1), row('tc2-late', t + 3000), row('tc2-boot', t + 1000), row('tc2-mid', t + 2000)]);
+  const tc = createTcache({ version: 2, maxBytes: 20, backend: be });
+  assert.strictEqual(await tc.preload(), 2);
+  await tc.flush();
+  assert.ok(tc.get('tc2-boot') && tc.get('tc2-mid'));
+  assert.strictEqual(tc.get('tc2-late'), null);
+  assert.strictEqual(tc.get('tc2-older'), null);
+});
+
+test('命中時把使用時間寫回後端的小 metadata', async () => {
+  const be = fakeBackend(); const metas = [];
+  be.putMetaMany = async (rows) => { metas.push(...rows); };
+  let t = 100;
+  const tc = createTcache({ version: 1, backend: be, now: () => t });
+  tc.put('tc1-a', ent(10)); await tc.flush();
+  t = 900; tc.get('tc1-a'); await tc.flush();
+  assert.deepStrictEqual(metas.map((m) => [m.key, m.bytes, m.lastUsed]), [['tc1-a', 10, 900]]);
 });
 
 test('preload 背景化：不覆蓋執行期已 put 的同 key', async () => {
@@ -311,8 +333,8 @@ test('metadata preload：只 fetch 選中熱條目、冷條目淘汰、其他 ap
     rows.set(key, { key, bytes: new Uint8Array(n).fill(1), escRecs: [], reexec: false, lastUsed, app });
     metas.set(key, { key, app: app || '', bytes: n, lastUsed });
   };
-  add('tc2-hot1', 40, 300, 'game.exe');
-  add('tc2-hot2', 40, 200, 'game.exe');
+  add('tc2-hot1', 40, 300 + 1000000, 'game.exe');
+  add('tc2-hot2', 40, 200 + 1000000, 'game.exe');
   add('tc2-cold', 40, 100, 'game.exe');        // 候選 120 > 預算 100，冷條目淘汰
   add('tc2-other', 5000, 400, 'other.exe');    // 其他 app 不 fetch
   add('tc1-stale', 5000, 400, 'game.exe');     // 舊版不 fetch、清理

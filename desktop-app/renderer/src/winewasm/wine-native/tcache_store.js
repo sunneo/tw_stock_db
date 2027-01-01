@@ -24,6 +24,7 @@
 // transaction 與 preload 讀取、guest 編譯搶事件迴圈。
 
 const MAGIC = 'FATC1';
+const RUN_GAP_MS = 5 * 60 * 1000;
 
 function createTcache(opts = {}) {
   const version = opts.version | 0;
@@ -237,7 +238,8 @@ function createTcache(opts = {}) {
     // 只預編目前 app（與無標籤的共用條目）：其他遊戲的模組預編了也用不到，
     // 只占 RSS（預編 bytes 預算的約 1.5 倍）。它們留在後端，下次玩那款再預編。
     const rows = [...map.entries()].filter(([, e]) => !e.mod && !e._modPreQueued && (!appId || !e.app || e.app === appId));
-    rows.sort((a, b) => ((b[1].app === appId) - (a[1].app === appId)) || ((b[1].lastUsed || 0) - (a[1].lastUsed || 0)));
+    const ordered = rows.map((r) => ({ r, lastUsed: r[1].lastUsed || 0 })); orderByLastRun(ordered);   // 和預載同一個順序
+    ordered.forEach((o, i) => { rows[i] = o.r; });
     let n = 0;
     for (const [key, ent] of rows) {
       if (stats.modPrecompileBytes + sizeOf(ent) > modPrecompileMaxBytes) continue;
@@ -247,15 +249,25 @@ function createTcache(opts = {}) {
     stats.modPrecompileQueued += n; modPrePump(); return n;
   }
 
+  // 預載順序：上一次執行用到的條目照當時的先後（開場要用的先載，超過上限時被略過的是最晚才用到的），
+  // 更早的執行留下的條目排後面、新者優先。「上一次執行」＝從最新往回、時間間隔不超過 RUN_GAP 的那一串。
+  function orderByLastRun(c) {
+    c.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+    let n = Math.min(1, c.length);
+    while (n < c.length && (c[n - 1].lastUsed || 0) - (c[n].lastUsed || 0) <= RUN_GAP_MS) n++;
+    const run = c.slice(0, n).reverse();
+    for (let i = 0; i < n; i++) c[i] = run[i];
+  }
+
   // preload 選取＋分批載入（metadata 路徑與全量 fallback 共用）：
   // candidates 已分類為目前 app／legacy，每項 {key, bytesLen, lastUsed, app, row?}；
   // row 有值＝bytes 已 materialize（fallback），無值＝只 fetch 選中者（loadOne）。
-  // 依 lastUsed 新→舊選到 preloadMaxBytes／條數預算為止；超過 budgetBytes 的
+  // 依 orderByLastRun 的順序選到 preloadMaxBytes／條數預算為止；超過 budgetBytes 的
   // 冷條目自後端淘汰（總量有界），預算內未選者留後端記 coldMeta。
   // 熱批（preloadHotBytes）先載完才 return，其餘背景限流分批；期間 guest
   // miss 即時編譯 put 的同 key 不覆蓋（§2.277）。
   async function loadSelected(candidates) {
-    candidates.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+    orderByLastRun(candidates);
     stats.preloadCandidateEntries = candidates.length;
     stats.preloadCandidateBytes = candidates.reduce((s, c) => s + c.bytesLen, 0);
     // guest 已在背景 preload 期間編譯 put 的量占預算，選取只補剩餘額度。
@@ -365,6 +377,7 @@ function createTcache(opts = {}) {
       ent.lastUsed = now();
       if (appId && ent.app !== appId) { idxRemove(key, ent); aggRemove(ent); ent.app = appId; aggAdd(ent); idxAdd(key, ent); backendMeta(key, ent); }   // §2.300 命中 retag：共用/legacy 區塊歸目前 app，不被整包淘汰誤殺
       else if (ent.app) { const g = agg.get(ent.app); if (g && ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; }
+      else if (backend && typeof backend.putMetaMany === 'function') backendMeta(key, ent);   // 使用時間要落盤：下次預載靠它排「上次的首次使用順序」（只寫小 metadata，不重寫 bytes）
       return ent;
     },
     put(key, ent) { stats.puts++; if (evictedKeys.delete(key)) stats.rePuts++; insert(key, ent, true, true); },   // rePuts＝曾被淘汰又重編 put 回來
