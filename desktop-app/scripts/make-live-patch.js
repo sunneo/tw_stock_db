@@ -65,7 +65,7 @@ if (frozen) {
   const compat = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8')), v2files = {};
   for (const rel of FILES) {
     let buf = fs.readFileSync(path.join(root, rel));
-    if (md5(buf) !== local.files[rel] && buf.includes(13)) buf = Buffer.from(buf.toString('utf8').split(String.fromCharCode(13, 10)).join(String.fromCharCode(10)), 'utf8');
+    if (md5(buf) !== local.files[rel] && buf.includes(13) && !buf.includes(0)) buf = Buffer.from(buf.toString('latin1').split(String.fromCharCode(13, 10)).join(String.fromCharCode(10)), 'latin1');
     if (md5(buf) !== local.files[rel]) throw new Error(rel + ' 的 md5 跟 update-manifest.json 不符：先跑 node build-assistant.js');
     const c = compat.files[rel]; if (c && c.md5 === md5(buf)) { v2files[rel] = { md5: c.md5 }; continue; } // 跟凍結的互換版一樣：沿用根目錄那份
     const vp = 'v2/' + rel; fs.mkdirSync(path.dirname(path.join(out, vp)), { recursive: true }); fs.writeFileSync(path.join(out, vp), buf);
@@ -80,7 +80,7 @@ const files = {}, filesV2 = {}; let splitInfo = null;
 const willSplit = fs.statSync(path.join(root, 'renderer/floating-assistant.js')).size > SPLIT_ABOVE; // index.html 排在前面，先判斷
 for (const rel of FILES) {
   let buf = fs.readFileSync(path.join(root, rel)), full = null;
-  if (md5(buf) !== local.files[rel] && buf.includes(13)) buf = Buffer.from(buf.toString('utf8').split(String.fromCharCode(13, 10)).join(String.fromCharCode(10)), 'utf8'); // 工作目錄是 CRLF、發佈的是 LF（git 會正規化）
+  if (md5(buf) !== local.files[rel] && buf.includes(13) && !buf.includes(0)) buf = Buffer.from(buf.toString('latin1').split(String.fromCharCode(13, 10)).join(String.fromCharCode(10)), 'latin1'); // 工作目錄是 CRLF、發佈的是 LF（git 會正規化）
   if (md5(buf) !== local.files[rel]) throw new Error(rel + ' 的 md5 跟 update-manifest.json 不符：先跑 node build-assistant.js');
   full = buf; // 驗證過的完整檔案（新版用）
   // 超過舊版單檔上限的 floating-assistant.js：切兩份，第二份放進 floating-assistant.min.js，index.html 依序載入兩個 script
