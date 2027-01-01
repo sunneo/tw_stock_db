@@ -143,6 +143,7 @@ function mkCpu(bytes, jit, enable) {
   new Uint8Array(cpu.buf).set(bytes, PROG);
   cpu.S.fill(0); cpu.S[4] = ESP0; cpu.dv.setUint32(ESP0, X.HALT, true);
   if (enable) cpu.jitEnable = enable;
+  cpu.maxCblocks = 96;   // 本檔的指令佈局照上限 96 設計（預設已改 48）
   return cpu;
 }
 function seed(cpu, seedV) {

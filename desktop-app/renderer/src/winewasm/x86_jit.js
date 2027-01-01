@@ -49,7 +49,7 @@
   const NLOCALS = 51;   // i32 locals 個數（29..49 為 x87 inline 暫存，§2.147/§2.149；50=NG inline guard 位址，§2.242）
   const F0 = 58, F1 = 59;   // f64 locals（i32 51 個＋i64 7 個之後；comis 的兩個運算元、x87 PC53 暫存 F2..F5=60..63）
   const ESP = 4;
-  const MAX_CBLOCKS = 96;   // §2.136：32 時 Storm PKWARE 解壓迴圈頭（2c54a）被 BFS 擠出複合區塊，每圈回分派（2c551 入口 39 萬次/14.4s）
+  const MAX_CBLOCKS = 48;   // §2.136：32 時 Storm PKWARE 解壓迴圈頭（2c54a）被擠出複合區塊，每圈回分派；96 時進遊戲後每個新入口重複收集、翻譯大量重疊區塊（Diablo II D3D 四組配對 48 比 96 快 22～59%，進遊戲不變慢）
   const MAX_CINSTR = 4096;   // 一個複合區塊最多的指令數（超過的區塊視為區域外）
   const CHAIN_LIMIT = 200;
   const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
@@ -6832,7 +6832,7 @@
     mixStr(cpu.jitEnable || '');   // §2.284 BFS 開關入 key：tune 後 codegen 不同不得串味（骨架期 bytes 相同亦分開）
     mix(cpu.sbMultiMax == null ? 24 : cpu.sbMultiMax);   // §2.295 superblock tune knob 入 key
     mix(cpu.sbMaxDepth == null ? 8 : cpu.sbMaxDepth);   // §2.449 superblock 深度上限預設 8 入 key
-    mix(cpu.maxCblocks == null ? 96 : cpu.maxCblocks);   // §2.431 collect 上限 knob 入 key（collect 集合不同不得串味）
+    mix(cpu.maxCblocks == null ? MAX_CBLOCKS : cpu.maxCblocks);   // §2.431 collect 上限 knob 入 key（collect 集合不同不得串味）
     mix(cpu.optCapInstr == null ? 512 : cpu.optCapInstr | 0);   // S2.732/736 optimizing instr cap knob in key (default 512)
     mix(cpu.sbCondMin == null ? 16 : cpu.sbCondMin);   // §2.321 熱方向拉直門檻 knob 入 key（profile 內容不入 key：正確性不依賴預測，同 pgoWeights）
     mix(Math.round((cpu.sbCondSkew == null ? 0.9 : cpu.sbCondSkew) * 1000));
