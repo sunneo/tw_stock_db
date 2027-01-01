@@ -79,7 +79,7 @@ function createPcmStreams(o) {
         if (!conv.byteLength) return;
         const g = applyGain(conv, gain), pcm = g.bytes; stats.clipped += g.clipped;
         for (let off = 0; off < pcm.byteLength; off += CHUNK) {
-          const part = pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK)), q = { type: 'cd_audio', action: 'queue', id: s.id, data: toBase64(part) };
+          const part = pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK)), q = { type: 'cd_audio', action: 'queue', id: s.id, data: o.raw ? part.slice() : toBase64(part) };   // raw：收件人是同一執行緒的混音器，直接給位元組
           if (s.once) q.once = true;
           const f = flow(); if (f) f.pcm(q, part.byteLength); else post(q);
         }

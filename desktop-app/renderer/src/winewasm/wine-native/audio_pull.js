@@ -49,6 +49,7 @@ function toBase64(bytes) {
   return btoa(s);
 }
 function fromBase64(b64) {
+  if (typeof b64 !== 'string') return b64;   // 同一執行緒的來源直接給位元組，不繞 base64
   if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'));
   const s = atob(b64), out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);

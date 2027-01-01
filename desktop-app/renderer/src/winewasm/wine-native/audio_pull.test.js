@@ -227,3 +227,12 @@ test('live：延遲緩衝——只補到目標量；來源斷糧不送、不拉�
   const n = r.queues().length; for (let i = 0; i < 10; i++) r.tick(); assert.strictEqual(r.queues().length, n);
   q(100); r.tick(); assert.strictEqual(sentFrames(), 2646 + 882 + 100);   // 只拿到 100 就送 100
 });
+
+test('live：同一執行緒的來源直接給位元組，混出的結果和 base64 相同', () => {
+  const a = liveRig({ latencyMs: 60 }), b = liveRig({ latencyMs: 60 });
+  const bytes = s16(new Array(882 * 2).fill(900));
+  a.live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: Buffer.from(bytes).toString('base64') });
+  b.live.handle({ type: 'cd_audio', action: 'queue', id: 'a', data: bytes });
+  a.tick(); b.tick();
+  assert.deepStrictEqual(b.queues().map((m) => m.data), a.queues().map((m) => m.data));
+});

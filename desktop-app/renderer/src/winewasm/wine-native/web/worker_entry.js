@@ -392,7 +392,7 @@ async function runConsole(msg, post) {
     expectAck: !!msg.flow, ackCtl: msg.flow && msg.flow.sab ? new Int32Array(msg.flow.sab) : null,
   });
   globalThis.__faAudioPull = audioPull;
-  const audioPost = (m, opts) => { if (audioPull && audioPull.handle(m, opts)) return; post(m); };   // cd_audio 進混音器；stderr 等原樣送頁面
+  const audioPost = (m, opts) => { if (audioPull && audioPull.handle(m, opts)) return; if (m.data && typeof m.data !== 'string') m.data = Buffer.from(m.data).toString('base64'); post(m); };   // cd_audio 進混音器；stderr 等原樣送頁面
   if (msg.cdromIso || msg.cdromFiles || msg.cdromMount) {
     const cd = msg.cdromIso
       ? createVirtualCdrom({ device: new MemoryBlockDevice(msg.cdromIso, { readOnly: true, name: 'cdrom-iso' }), letter: msg.cdromLetter || 'D', audioTracks: msg.cdromAudioTracks || [] })
@@ -431,7 +431,7 @@ async function runConsole(msg, post) {
         }
         for (let off = 0; off < pcm.byteLength; off += CHUNK) {
           audioPost({ type: 'cd_audio', action: 'queue', id: 'wine-cdaudio',
-            data: Buffer.from(pcm.subarray(off, Math.min(pcm.byteLength, off + CHUNK))).toString('base64') });
+            data: pcm.slice(off, Math.min(pcm.byteLength, off + CHUNK)) });
           chunks++;
         }
         const samples = Math.floor(pcm.byteLength / 2);
@@ -457,7 +457,7 @@ async function runConsole(msg, post) {
   const audioGain = normalizeAudioGain(msg.audioGain);
   // 每個音效緩衝一條串流；開、關、上限都在 pcm_streams.js。輸出進 pull 混音器（audioPost），
   // 不再經 page_flow PCM hold 雙緩衝；只有 WINE_AUDIO_PULL=0 的舊路才用 page_flow hold。
-  globalThis.__faPcmStreams = createPcmStreams({ post: audioPost, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), flow: () => (audioPull ? null : pageFlow) });
+  globalThis.__faPcmStreams = createPcmStreams({ post: audioPost, log: audioStats, gain: audioGain, Converter: PcmStreamConverter, applyGain: applyAudioGainS16, toBase64: (b) => Buffer.from(b).toString('base64'), raw: !!audioPull, flow: () => (audioPull ? null : pageFlow) });
   globalThis.__faPcmSink = globalThis.__faPcmStreams.push;
   if (msg.env && msg.env.WINE_AUDIO_LATENCY_MS) process.env.WINE_AUDIO_LATENCY_MS = String(msg.env.WINE_AUDIO_LATENCY_MS); else delete process.env.WINE_AUDIO_LATENCY_MS;
   if (msg.env && msg.env.WINE_JIT_CACHE) process.env.WINE_JIT_CACHE = String(msg.env.WINE_JIT_CACHE); else delete process.env.WINE_JIT_CACHE;
