@@ -81,6 +81,7 @@ static int txt_draw(Surface*s,HDC dc,int x,int y,const char*str,DWORD n){
   if(x+w>(int)s->w)w=(int)s->w-x; if(y+h>(int)s->h)h=(int)s->h-y; if(w<=0||h<=0)return 1;
   g[0]=(DWORD)t->px; g[1]=t->w; g[2]=t->h; g[3]=t->id; g[4]=(DWORD)t->lut->t; g[5]=(DWORD)t->lut->n; g[6]=t->lut->id; g[7]=(DWORD)s->pixels; g[8]=s->w; g[9]=s->h; g[10]=s->pitch;
   g[11]=(DWORD)sx; g[12]=(DWORD)sy; g[13]=(DWORD)x; g[14]=(DWORD)y; g[15]=(DWORD)w; g[16]=(DWORD)h; t->lut->used=g_txt_tick;
+  ring_flush(); /* 排隊中的搬移（文字底框之類）要先畫，不然晚一步執行會把字蓋掉 */
   return HOST_CALL(TXT_MAGIC,g)==1; }
 #ifdef LAZY_VERIFY /* 驗證版：快速路徑畫完讀回，和「同一張底圖上照原路寫字」整張比對，結果印到標準輸出 */
 static DWORD lv_n,lv_bad,lv_px,lv_slow;
@@ -143,5 +144,6 @@ static int lazy_begin(Surface*s,DWORD ret){
   if(!gpu_on()||g_hook<0||s->bpp!=16||s->dc||!s->cdc)return 0;
   if(!g_hook){ lazy_install(); if(g_hook<0)return 0; }
   if(ret<g_exe||ret>=g_exe_end)return 0;
+  ring_flush(); /* 先送出排隊中的繪圖，下面問到的「顯示卡那份是否較新」才正確 */
   g_gp[0]=(DWORD)s->pixels; g_gp[1]=s->pitch*s->h; g_gp[2]=LAZY_QUERY; g_gp[3]=0; if(HOST_CALL(FLUSH_MAGIC,g_gp)!=2)return 0; /* 客體那份本來就是新的：照舊 */
   lazy_sync(); g_lazy=s; return 1; }

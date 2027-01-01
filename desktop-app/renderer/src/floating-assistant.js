@@ -127648,6 +127648,9 @@ class FloatingAssistant {
                 wineJitProfile: 'compat',
                 wineCoopSliceMs: '',
                 wineRecordLevel: 'light',
+                wineJitCache: '',
+                wineAudioLatencyMs: '',
+                wineCPrefix: '',
                 wineDesktop: null,
                 // Windows 程式直接掛載 /mnt 資料夾時的讀取快取上限（MB，1 MB 一塊，用滿丟最久沒用的）。終端機 export WINE_MOUNT=0 可改回整包載入
                 wineMountCacheMB: 256,
@@ -129129,6 +129132,10 @@ class FloatingAssistant {
             wineJitProfile: ['compat', 'balanced', 'performance'].includes(raw.wineJitProfile) ? raw.wineJitProfile : 'compat',
             wineCoopSliceMs: (raw.wineCoopSliceMs === '' || raw.wineCoopSliceMs === undefined || raw.wineCoopSliceMs === null) ? '' : (Number.isFinite(Number(raw.wineCoopSliceMs)) && Number(raw.wineCoopSliceMs) >= 0 && Number(raw.wineCoopSliceMs) <= 1000 ? (Number(raw.wineCoopSliceMs) === 6 ? '' : String(Number(raw.wineCoopSliceMs))) : ''),
             wineRecordLevel: ['light', 'pattern', 'trace'].includes(raw.wineRecordLevel) ? raw.wineRecordLevel : 'light',
+            // winecfg 寫得進來的鍵都要在這裡讀回，漏掉的下次啟動就變回預設
+            wineJitCache: Number.isInteger(Number(raw.wineJitCache)) && Number(raw.wineJitCache) >= 2048 && Number(raw.wineJitCache) <= 65536 ? String(Number(raw.wineJitCache)) : '',
+            wineAudioLatencyMs: Number(raw.wineAudioLatencyMs) >= 20 && Number(raw.wineAudioLatencyMs) <= 1000 ? String(Number(raw.wineAudioLatencyMs)) : '',
+            wineCPrefix: typeof raw.wineCPrefix === 'string' ? raw.wineCPrefix.trim().slice(0, 300) : '',
             wineDesktop: (raw.wineDesktop && typeof raw.wineDesktop === 'object' && !Array.isArray(raw.wineDesktop)) ? raw.wineDesktop : null,
             liveFap: raw.liveFap !== false,
             fsStore: ['auto', 'opfs', 'idb', 'memory'].includes(raw.fsStore) || /^fap:./.test(String(raw.fsStore || '')) ? raw.fsStore : 'auto',
