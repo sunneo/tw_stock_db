@@ -955,7 +955,9 @@ async function runEmulator(skelBytes, exeBuf, ntdllBuf, opts = {}) {
     // 內建主控台視窗（console_host.js）：程式要啟動 conhost.exe 時由宿主接手，不開第二個行程
     if (opts.console) HANDLERS.NtCreateUserProcess = (a) => { const args = Array.from({ length: 11 }, (_, i) => a(i)); return require('./console_host.js').takeConhost(unix, opts.console, cpu.dv, memory.buffer, args) || { status: unix.u.NtCreateUserProcess(...args) >>> 0 }; };
     // 輸入注入（§2.23）：opts.input 或環境變數 INPUT（JSON 事件陣列）→ 伺服端的事件佇列
-    if (opts.input || process.env.INPUT || opts.live) { unix.srv.setInput(opts.input || (process.env.INPUT ? JSON.parse(process.env.INPUT) : [])); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); unix.srv.live = opts.live; }
+    if (opts.input || process.env.INPUT || opts.live) { unix.srv.setInput(opts.input || (process.env.INPUT ? JSON.parse(process.env.INPUT) : [])); unix.srv.inputDebug = !!(opts.inputDebug || process.env.INPUTDBG); unix.srv.live = opts.live;
+      // 按鍵變動計數：0x4B（'K'）標記＋遞增值，位址見 dinput8_shim.c 的 KEY_GEN
+      cpu.dv.setUint32(0x00f011c4, 0x4B000001, true); unix.srv.onKeyChange = () => { cpu.dv.setUint32(0x00f011c4, (0x4B000000 | ((cpu.dv.getUint32(0x00f011c4, true) + 1) & 0xffffff)) >>> 0, true); }; }
     // KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)：win32u 要 PE 側（user32）回呼。與 signal_i386.c 相同：在目前客體堆疊上
     // 組 callback_stack_layout（[eip][id][args][len][..][esp][args_data]），以 KiUserCallbackDispatcher 巢狀執行到 NtCallbackReturn 為止，
     // 之後還原暫存器、回報 ret_ptr／ret_len／status。

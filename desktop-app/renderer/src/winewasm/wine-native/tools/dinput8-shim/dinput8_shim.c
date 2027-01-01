@@ -110,7 +110,16 @@ static int vkOf(int i){
   }
   return dik2vk[i];}
 /* 低位元＝上次查詢後按過：畫面很慢的程式也不會漏掉短按 */
-static void kbdRead(BYTE*k){int i;for(i=0;i<256;i++){int vk=vkOf(i);k[i]=(vk&&(GetAsyncKeyState(vk)&0x8001))?0x80:0;}}
+/* 逐鍵詢問一輪約 100 次系統呼叫，遊戲每格都做。宿主在固定位址放按鍵變動計數（最高位元組 'K'＝有提供），
+ * 沒變就沿用上一輪；變過或看到短按的那一輪之後再問一次（短按位元讀過就清掉），另外每 250 毫秒保底重問。 */
+#define KEY_GEN (*(volatile DWORD*)0x00f011c4)
+static void kbdRead(BYTE*k){
+  static BYTE c[256]; static DWORD gen,tick; static int again=1;
+  DWORD v=KEY_GEN,now=GetTickCount(); int i,tap=0;
+  if((v>>24)!=0x4B||v!=gen||again||now-tick>=250){
+    for(i=0;i<256;i++){int vk=vkOf(i); short s=vk?GetAsyncKeyState(vk):0; c[i]=(s&0x8001)?0x80:0; if((s&1)&&!(s&0x8000))tap=1;}
+    again=tap||v!=gen; gen=v; tick=now; }
+  for(i=0;i<256;i++)k[i]=c[i];}
 static LONG WINAPI devGetState(Obj*o,DWORD size,void*out){
   if(!out||!size)return E_INVALIDARG;
   if(o->devType==1){
