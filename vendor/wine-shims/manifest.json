@@ -44,10 +44,11 @@
       "sha256": "d6e2a293fbe4436dad9e0c15dd9dfe1b1566a03bae5ac6f6ce2bcead0dbe2ec4"
     },
     "dinput8.dll": {
-      "path": "dinput8-32ac61d29464.dll",
-      "size": 16621,
-      "md5": "32ac61d294644c91866b2f33164608ad",
-      "sha256": "e15a7ddc0923f041a44e8f6c8f50bd09c38c3c6dfea3982324ee8455873af145"
+      "path": "dinput8-72b3aa9e78f4.dll",
+      "size": 17905,
+      "md5": "72b3aa9e78f4f4ed88419027f1d33cad",
+      "sha256": "08cf83adbe8670ef9db90d629e28ab3b406c5ab5a29c39f42f25fdce4f2ad91a",
+      "rev": 2
     },
     "d3d10.dll": {
       "path": "d3d10-4742f5c2c271.dll",
@@ -116,10 +117,11 @@
       "sha256": "ea61faa20c66e38dda17a6a0e94775e649203ee53fa613f47401e9129cdf3d17"
     },
     "dinput.dll": {
-      "path": "dinput-64cbfa888dc7.dll",
-      "size": 18287,
-      "md5": "64cbfa888dc7c63d8b8063423c11c4c5",
-      "sha256": "0f7d63db97175f37cb7a4686ba56b61b76f81d82df212f49ed29e4dc0a2b139b"
+      "path": "dinput-ff3eb264f1da.dll",
+      "size": 19059,
+      "md5": "ff3eb264f1da872f6562484c8557fcc0",
+      "sha256": "47b31aabf0d270a911610f2dab121af5ad7f92a5b7375d4c2a55ea7748266371",
+      "rev": 2
     },
     "glide3x.dll": {
       "path": "glide3x-09fd3f8abc31.dll",
