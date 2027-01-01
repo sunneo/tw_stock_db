@@ -7227,8 +7227,9 @@
           tcKey = tcacheKey(cpu, eip, blocks, chain);
           cpu.stats.tcacheKeyMs = (cpu.stats.tcacheKeyMs || 0) + (nowMs() - tcT0);
           const hit = tc.get(tcKey);
-          if (hit && hit.bytes && hit.bytes.length) {
-            bytes = hit.bytes instanceof Uint8Array ? hit.bytes : new Uint8Array(hit.bytes);
+          const released = !!hit && !hit.bytes && hit.size > 0 && !cpu.modCacheOff && hit.mod instanceof WebAssembly.Module;   // bytes 已放掉，只剩編好的 Module
+          if (hit && (released || (hit.bytes && hit.bytes.length))) {
+            bytes = released ? { length: hit.size } : hit.bytes instanceof Uint8Array ? hit.bytes : new Uint8Array(hit.bytes);   // released 時下游只讀 length
             escRecs = hit.escRecs || []; cachedReexec = !!hit.reexec;
             tcHitEnt = hit;
             if (!cpu.modCacheOff && hit.mod instanceof WebAssembly.Module) cachedMod = hit.mod;   // §2.460 背景預編命中，跳過同步 Module
@@ -7305,7 +7306,7 @@
       if (cachedMod) cpu.stats.modCacheHits = (cpu.stats.modCacheHits || 0) + 1;
       else {
         if (tcHitEnt && !cpu.modCacheOff) cpu.stats.modCacheMisses = (cpu.stats.modCacheMisses || 0) + 1;
-        if (!cpu.modCacheOff) { try { if (tcHitEnt) tcHitEnt.mod = mod; if (tcPutEnt) tcPutEnt.mod = mod; } catch (_) {} }
+        if (!cpu.modCacheOff) { try { if (tcHitEnt) tcHitEnt.mod = mod; if (tcPutEnt) tcPutEnt.mod = mod; if (tc && tc.release) { tc.release(tcHitEnt); tc.release(tcPutEnt); } } catch (_) {} }
       }
       const t2 = nowMs();
       if (mw && !(ww && ww.late) && bytes.length >= mw.min && (tcHitEnt || tcPutEnt) && !mw.seen(mod)) {

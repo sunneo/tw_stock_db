@@ -40,3 +40,20 @@ assert.ok((c4.stats.modCacheMisses || 0) > 0, 'bogus mod counts miss');
 assert.ok([...cache.m.values()].some((e) => e.mod instanceof WebAssembly.Module), 'bogus mod overwritten');
 console.log('c4 bogus fallback ok, modMisses', c4.stats.modCacheMisses);
 console.log('modcache diff test OK');
+
+// releaseCompiledBytes：模組編好後快取放掉自己那份 bytes，第二個 CPU 仍命中並得到相同結果
+{
+  const { createTcache } = require('./wine-native/tcache_store.js');
+  const tc = createTcache({ version: J.TCACHE_VERSION, releaseCompiledBytes: true, appId: 't.exe' });
+  run(tc, false);
+  const s1 = tc.stats();
+  assert.ok(s1.released > 0 && s1.released === s1.entries, '每條都放掉 bytes: ' + s1.released + '/' + s1.entries);
+  assert.strictEqual(s1.releasedBytes, s1.bytes, '大小記帳不變');
+  const c = run(tc, false);
+  assert.ok((c.stats.tcacheHits || 0) > 0 && !(c.stats.tcacheMisses > 0) && (c.stats.modCacheHits || 0) > 0, '放掉後仍命中、不重翻');
+  assert.strictEqual(tc.exportBundle().length > 0, true);
+  const keep = createTcache({ version: J.TCACHE_VERSION });
+  run(keep, false);
+  assert.strictEqual(keep.stats().released, 0, '預設不放（匯出需要 bytes）');
+  console.log('release ok', s1.released, 'bytes', s1.releasedBytes);
+}

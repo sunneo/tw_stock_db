@@ -618,7 +618,7 @@ async function runConsole(msg, post) {
   if (msg.jit && msg.tcache !== false) {
     try {
       const version = require('../../x86_jit.js').TCACHE_VERSION || 0;
-      tcache = createTcache({ version, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined,
+      tcache = createTcache({ version, releaseCompiledBytes: !msg.tcacheExport, appId: msg.tcacheApp || msg.exeName || undefined, maxBytes: msg.tcacheMaxBytes || undefined, maxEntries: msg.tcacheMaxEntries || undefined,
         programBytes: msg.tcacheProgramBytes || progBytes, preloadHotBytes: msg.tcachePreloadHotBytes || undefined,   // 總量有界：記憶體/preload/預編不超程式總量（msg.tcacheProgramBytes 可覆寫分母做 A/B）
         modPrecompile: msg.tcachePrecompile !== false, modPrecompileConcurrency: 8,   // 讓出改 MessageChannel 後每次只輪到一批回呼，併發 4 預編慢一倍（tools/yield_loop_test/tcache_bench.js）
         modPrecompileMaxBytes: msg.tcachePrecompileBytes || 64 * 1024 * 1024,   // 256 MB 預算的 RSS 約 +384 MB，連同 512 MB 快取本體逼近 900 MB；64 MB 只預編目前遊戲最熱的模組   // 預載後背景先編好模組，命中時不必同步編譯；msg.tcachePrecompile=false 關

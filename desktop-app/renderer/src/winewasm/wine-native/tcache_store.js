@@ -59,9 +59,9 @@ function createTcache(opts = {}) {
   let totalBytes = 0;
   const agg = new Map();   // §2.300 app -> {entries, bytes, lastUsed} 增量聚合（evict 不掃全表；lastUsed 只增不減，刪條目後偏新＝保守保留）
   const aggAdd = (ent) => { if (!ent.app) return; const g = agg.get(ent.app) || { entries: 0, bytes: 0, lastUsed: 0 };
-    g.entries++; g.bytes += ent.bytes.length; if (ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; agg.set(ent.app, g); };
+    g.entries++; g.bytes += sizeOf(ent); if (ent.lastUsed > g.lastUsed) g.lastUsed = ent.lastUsed; agg.set(ent.app, g); };
   const aggRemove = (ent) => { if (!ent.app) return; const g = agg.get(ent.app); if (!g) return;
-    g.entries--; g.bytes -= ent.bytes.length; if (g.entries <= 0) agg.delete(ent.app); };
+    g.entries--; g.bytes -= sizeOf(ent); if (g.entries <= 0) agg.delete(ent.app); };
   // preload 未載入的其他 app：只記 metadata（key/大小/時間），bytes 留在後端不占 RAM；
   // 但後端總量仍受 globalMaxBytes/globalMaxEntries 約束，超量時整包淘汰價值最低者（§2.300）。
   const otherMeta = new Map();   // key -> {app, bytes, lastUsed}
@@ -74,8 +74,16 @@ function createTcache(opts = {}) {
   let coldBytes = 0;
   const coldAdd = (key, bytes, lastUsed) => { const o = coldMeta.get(key); if (o) coldBytes -= o.bytes; coldMeta.set(key, { bytes, lastUsed: lastUsed || 0 }); coldBytes += bytes; };
   const coldRemove = (key) => { const o = coldMeta.get(key); if (o) { coldBytes -= o.bytes; coldMeta.delete(key); } };
+  // 模組編好之後 V8 自己留一份 wasm bytes，我們這份就是重複的（Diablo II 啟動一分鐘約多 110 MB）。
+  // releaseCompiledBytes 開著時放掉，只記大小；命中直接用 ent.mod，不會重翻。要整包匯出時不能開（Module 取不回 bytes）。
+  const releaseOn = opts.releaseCompiledBytes === true;
+  const sizeOf = (e) => (e.bytes ? e.bytes.length : e.size);
+  const release = (e) => {
+    if (!releaseOn || !e || !e.bytes || typeof WebAssembly === 'undefined' || !(e.mod instanceof WebAssembly.Module)) return;
+    e.size = e.bytes.length; e.bytes = null; stats.released++; stats.releasedBytes += e.size;
+  };
   const pending = new Set();
-  const stats = { preloaded: 0, preloadMs: 0, puts: 0, rePuts: 0, deduped: 0, dedupBytes: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0,
+  const stats = { released: 0, releasedBytes: 0, preloaded: 0, preloadMs: 0, puts: 0, rePuts: 0, deduped: 0, dedupBytes: 0, evicted: 0, evictedGroups: 0, evictedBytes: 0, backendErrors: 0, imported: 0, exported: 0, modPrecompileQueued: 0, modPrecompiled: 0, modPrecompileErrors: 0, modPrecompileBytes: 0,
     // 總量有界量測：分母 programBytes/budgetBytes，分子為各階段實際量。
     programBytes, budgetBytes, preloadScannedEntries: 0, preloadScannedBytes: 0, preloadMaterializedBytes: 0,
     preloadStaleEntries: 0, preloadStaleBytes: 0, preloadOtherEntries: 0, preloadOtherBytes: 0,
@@ -130,14 +138,16 @@ function createTcache(opts = {}) {
     metaQueue.delete(key); delQueue.add(key); scheduleWrites(); };
   // retag 只改 app 標籤：有 metadata 後端時不重寫整條 bytes。
   const backendMeta = (key, ent) => { if (!backend) return;
-    if (typeof backend.putMetaMany !== 'function' || putQueue.has(key)) { backendPut(key, ent); return; }
-    metaQueue.set(key, { key, app: ent.app || '', bytes: ent.bytes.length, lastUsed: ent.lastUsed }); scheduleWrites(); };
+    const queued = putQueue.get(key);
+    if (queued) { queued.app = ent.app || null; queued.lastUsed = ent.lastUsed; return; }   // 還沒落盤：改佇列裡那一列即可
+    if (typeof backend.putMetaMany !== 'function') { if (ent.bytes) backendPut(key, ent); return; }
+    metaQueue.set(key, { key, app: ent.app || '', bytes: sizeOf(ent), lastUsed: ent.lastUsed }); scheduleWrites(); };
 
   function evictOne(k) {
     idxRemove(k, map.get(k));
     aggRemove(map.get(k));
-    totalBytes -= map.get(k).bytes.length;
-    stats.evictedBytes += map.get(k).bytes.length;
+    totalBytes -= sizeOf(map.get(k));
+    stats.evictedBytes += sizeOf(map.get(k));
     map.delete(k);
     stats.evicted++; noteEvicted(k);
     backendDel(k);
@@ -190,9 +200,9 @@ function createTcache(opts = {}) {
     if (bytes.length > maxBytes) return false;   // 單條大於預算永遠放不下，不淘汰全表陪葬
     const appTag = normApp(ent.app) || (tagCurrent ? appId : null);
     if (ent.entry != null) { const pk = entryIndex.get(idxKey(appTag, ent.entry, ent.tier));   // 同 entry 同版本只留一份，O(1)
-      if (pk !== undefined && pk !== key) { const v = map.get(pk); if (v) { idxRemove(pk, v); aggRemove(v); totalBytes -= v.bytes.length; map.delete(pk); stats.deduped++; stats.dedupBytes += v.bytes.length; if (writeBackend) backendDel(pk); } } }
+      if (pk !== undefined && pk !== key) { const v = map.get(pk); if (v) { idxRemove(pk, v); aggRemove(v); totalBytes -= sizeOf(v); map.delete(pk); stats.deduped++; stats.dedupBytes += sizeOf(v); if (writeBackend) backendDel(pk); } } }
     const old = map.get(key);
-    if (old) { idxRemove(key, old); aggRemove(old); totalBytes -= old.bytes.length; map.delete(key); }
+    if (old) { idxRemove(key, old); aggRemove(old); totalBytes -= sizeOf(old); map.delete(key); }
     otherRemove(key);   // 這條現在載入記憶體了，不再算未載入的其他 app
     coldRemove(key);
     const rec = { bytes, escRecs: ent.escRecs || [], reexec: !!ent.reexec, entry: ent.entry != null ? ent.entry >>> 0 : null, tier: ent.tier || '', lastUsed: ent.lastUsed || now(),
@@ -213,9 +223,11 @@ function createTcache(opts = {}) {
   let preloadBackground = null;   // 熱批之後的背景分批載入（Promise，宿主可等它印完成 log）
   const modPrePump = () => {
     while (modPreActive < modPrecompileConcurrency && modPreQueue.length) {
-      const [key, ent] = modPreQueue.shift(); modPreActive++;
+      const [key, ent] = modPreQueue.shift();
+      if (!ent.bytes) continue;   // 排隊期間客體已同步編好並放掉 bytes
+      modPreActive++;
       WebAssembly.compile(ent.bytes).then((mod) => {
-        if (map.get(key) === ent && !ent.mod) { ent.mod = mod; stats.modPrecompiled++; }
+        if (map.get(key) === ent && !ent.mod) { ent.mod = mod; stats.modPrecompiled++; release(ent); }
       }).catch(() => { stats.modPrecompileErrors++; })
         .finally(() => { modPreActive--; modPrePump(); });
     }
@@ -228,7 +240,7 @@ function createTcache(opts = {}) {
     rows.sort((a, b) => ((b[1].app === appId) - (a[1].app === appId)) || ((b[1].lastUsed || 0) - (a[1].lastUsed || 0)));
     let n = 0;
     for (const [key, ent] of rows) {
-      if (stats.modPrecompileBytes + ent.bytes.length > modPrecompileMaxBytes) continue;
+      if (stats.modPrecompileBytes + sizeOf(ent) > modPrecompileMaxBytes) continue;
       ent._modPreQueued = true; stats.modPrecompileBytes += ent.bytes.length;
       modPreQueue.push([key, ent]); n++;
     }
@@ -356,6 +368,7 @@ function createTcache(opts = {}) {
       return ent;
     },
     put(key, ent) { stats.puts++; if (evictedKeys.delete(key)) stats.rePuts++; insert(key, ent, true, true); },   // rePuts＝曾被淘汰又重編 put 回來
+    release,   // x86_jit 同步編好 Module 後呼叫
     precompileMods,   // §2.461 手動觸發背景預編（preload/import 已自動觸發）
     // 標題列忙碌狀態（worker 每 250ms 讀，須便宜：不建 groups）。
     // preLoadedBytes/preTotalBytes＝已載/程式總量預算（進度分母，分子不超分母）。
@@ -490,9 +503,10 @@ function createTcache(opts = {}) {
       head.set(enc.encode(MAGIC), 0);
       const hv = new DataView(head.buffer);
       hv.setUint32(5, version, true);
-      hv.setUint32(9, map.size, true);
+      const rows = [...map].filter(([, e]) => e.bytes);   // 已放掉 bytes 的無法匯出（要匯出的宿主不開 release）
+      hv.setUint32(9, rows.length, true);
       parts.push(head);
-      for (const [key, ent] of map) {
+      for (const [key, ent] of rows) {
         const kb = enc.encode(key);
         const mb = enc.encode(JSON.stringify({ escRecs: ent.escRecs, reexec: ent.reexec, lastUsed: ent.lastUsed, app: ent.app || null }));
         const h = new Uint8Array(2 + kb.length + 4);
