@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>Linux（QEMU）</title>
+<link rel="stylesheet" href="/stylesheets/ai_chat.css?v=__VERSION__">
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1117; color: #e6edf3; font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif; }
+  #machines { box-sizing: border-box; height: 100vh; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+  #machines > * { flex: 1 1 auto; max-width: none; margin: 0; width: auto; }
+  #machines > .ai-chat-message { background: none; border: 0; padding: 0; box-shadow: none; }
+  #machines .ai-chat-terminal-container { height: calc(100vh - 92px); max-width: none; }
+  #machines .ai-chat-role { display: none; }
+  #prepare { position: fixed; inset: 0; z-index: 90000; display: none; align-items: center; justify-content: center; background: #0d1117; }
+  #prepare > div { width: min(460px, 86vw); }
+  #prepare progress { width: 100%; height: 10px; }
+  #prepare p { margin: 8px 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<div id="prepare" role="status"><div><p class="t"></p><progress max="1"></progress><p class="d"></p><button type="button" hidden>再試一次</button></div></div>
+<div id="machines"></div>
+<script>
+window.FaQemuLocal = true;
+window.AiChatAssetVersion = '__VERSION__';
+window.AiChatTerminalAssetUrls = { qemuBase: '/q/', qemuTcache: '/tcache/{guest}', xtermJs: '/j/vendor/xterm.js', xtermAddonFitJs: '/j/vendor/xterm-addon-fit.js', xtermCss: '/stylesheets/xterm.css',
+  xtermPtyJs: '/j/vendor/xterm-pty.js', qemuNetStackJs: '/j/vendor/qemu-net/stack.js', qemuNetWorkerJs: '/j/vendor/qemu-net/stack-worker.js', qemuNetRelayUrl: '/relay', qemuNetRelayMaxMb: 128 };
+window.AiChatTerminalLabels = /*LABELS*/null;
+</script>
+<!--SCRIPTS-->
+</body>
+</html>

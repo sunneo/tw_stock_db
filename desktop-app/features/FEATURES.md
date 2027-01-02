@@ -263,6 +263,17 @@ AI 自製函式、儲存常用腳本
   - `/editor /home/me/myapp project`
   - `用編輯器打開這張 dwg`
 
+### 瀏覽器裡的 Linux（QEMU）（`qemu-linux`）
+
+桌面版用獨立視窗開一台真的 x86_64 Linux（Debian）：終端機，或有 XFCE 桌面的。整台在這台電腦的瀏覽器引擎裡跑，不用安裝虛擬機。可以休眠後接著用、把授權的資料夾掛進去、把系統變更存成虛擬磁碟；裡面的 OpenCL 與 CUDA（Python）程式用這台電腦的 GPU 算。系統檔第一次用到才下載。
+
+- 可用平台：桌面版
+- 斜線指令：`/run-qemu-terminal-x86`、`/run-qemu-terminal-x86-restore-from-hibernate`、`/run-qemu-desktop`、`/run-qemu-desktop-restore-from-hibernate`、`/run-qemu-conf`、`/run-qemu-mount`、`/run-qemu-umount`
+- 範例：
+  - `/run-qemu-terminal-x86`
+  - `/run-qemu-desktop swap=2G`
+  - `/run-qemu-mount fap:專案 mode=rw`
+
 ### 修改檔案與專案要先核可（`propose-change`）
 
 修改程式、專案或 ipynb 時，先確認檔案足以達成目標，改在暫存版本並試編譯，通過後出卡片讓你看差異；按下套用才寫檔，可以只套用一部分。常見的編譯錯誤能用規則修，不用模型。

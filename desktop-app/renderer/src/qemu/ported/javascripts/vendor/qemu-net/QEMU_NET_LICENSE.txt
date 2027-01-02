@@ -1,0 +1,11 @@
+stack.js / stack-worker.js in this folder are bundles of code adapted from
+  ktock/qemu-wasm  examples/networking/htdocs   (Apache License 2.0)
+  https://github.com/ktock/qemu-wasm
+which in turn builds on container2wasm's extras/c2w-net-proxy glue (Apache License 2.0)
+  https://github.com/container2wasm/container2wasm
+and bundle @bjorn3/browser_wasi_shim (MIT / Apache-2.0)
+  https://github.com/bjorn3/browser_wasi_shim
+The proxy itself (assets/qemu/c2w-net-proxy.wasm.gz) is container2wasm's c2w-net-proxy.wasm, release v0.5.0
+(sha256 of the uncompressed file: b01b09c3a60444c3ebaca9ef60a63b7581ebea5a00c6b7844eded719c98b5aa1).
+Local changes: no Mock Service Worker (the emscripten socket's WebSocket is replaced by an in-page object),
+the proxy wasm is handed over as bytes instead of fetched. Sources: tools/qemu/net-stack/.

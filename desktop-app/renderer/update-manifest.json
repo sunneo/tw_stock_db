@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "baseVersion": "1.1.0",
-  "generatedAt": "2027-01-01T19:35:32.857Z",
+  "generatedAt": "2027-01-02T16:23:53.695Z",
   "files": {
     "renderer/index.html": "03413c732b24a8e494b4f6e8f352a101",
     "renderer/bootstrap.js": "c6afb01fa7ff77cf4990dab9b6aaf307",
-    "renderer/floating-assistant.js": "c0f1fd8f001b4a94f6d8523e5a16771d",
-    "renderer/floating-assistant.min.js": "c0f1fd8f001b4a94f6d8523e5a16771d",
+    "renderer/floating-assistant.js": "c6878c8496d2b035a4a9883ad3362bf6",
+    "renderer/floating-assistant.min.js": "c6878c8496d2b035a4a9883ad3362bf6",
     "renderer/vendor/jsnes/LICENSE": "a3154330b15994b9ca951fd9da724416",
     "renderer/vendor/jsnes/SHA256SUMS.txt": "49e1270ebb2357ea157785168026b19d",
     "renderer/vendor/jsnes/VERSION.txt": "ad478b6088b7f84e9f8491274ebef2fa",
@@ -117,10 +117,13 @@
     "judge-core.js": "94f3bdfd43f2da943628bdec06427029",
     "judge-runner.js": "27137af1c8e9d847e8b2229e81ad0ca4",
     "knowledge-native.js": "c350c62c2a65c8f4d11ff68299e4ad94",
-    "local-proxy.js": "7434dedfd33a3a571cd7369a585aff8d",
+    "local-proxy.js": "8035c97920e3672e1f130a99103162a6",
     "lora-slot-build.js": "0f12371323819fcbc01c6ba5c8f6daa9",
-    "main-ext.js": "311462c37ff5915b978f0246b7d1a688",
+    "main-ext.js": "39e5c26cf013ecc8581b17ac5b48430f",
     "native-slot-model.js": "1d5d913233faf73df77f69c22b6e0c4a",
+    "qemu-assets-list.js": "858cb72137a8fcbaa4e9a14e0132e82d",
+    "qemu-guest.js": "311de6517518fdf67e3c780d040c5f59",
+    "qemu-program.js": "a69a9d40f2d418eb4d0877953b3068bf",
     "rfb-client.js": "1ad7d8a545166f0e965d3f5008b94ccb",
     "rfb-codec.js": "08f2ada7bc710642e7d29fbff63ee4f1",
     "sqlite-engine.js": "11018c00a80b760bb3fccdf978adfc16",
@@ -130,13 +133,13 @@
     "video-report-core.js": "077cb8cc508472e1cbad5d81cf0d76d8",
     "video-report-pipeline.js": "374099c721d5d5a23611d947eef1edae",
     "video-report-py.js": "4540a39d882bcd6a7502d26724895ab6",
-    "preload.js": "5bcf2bd09e5a691a2164022ea959eaf8"
+    "preload.js": "c68ab1a980b7f8d8b4e599e4e81b61a8"
   },
   "sizes": {
     "renderer/index.html": 10310,
     "renderer/bootstrap.js": 212094,
-    "renderer/floating-assistant.js": 27374321,
-    "renderer/floating-assistant.min.js": 27374321,
+    "renderer/floating-assistant.js": 27485381,
+    "renderer/floating-assistant.min.js": 27485381,
     "renderer/vendor/jsnes/LICENSE": 10758,
     "renderer/vendor/jsnes/SHA256SUMS.txt": 4528,
     "renderer/vendor/jsnes/VERSION.txt": 178,
@@ -247,10 +250,13 @@
     "judge-core.js": 5947,
     "judge-runner.js": 35972,
     "knowledge-native.js": 6716,
-    "local-proxy.js": 114774,
+    "local-proxy.js": 117568,
     "lora-slot-build.js": 18366,
-    "main-ext.js": 191537,
+    "main-ext.js": 191873,
     "native-slot-model.js": 16878,
+    "qemu-assets-list.js": 8338,
+    "qemu-guest.js": 19158,
+    "qemu-program.js": 3232153,
     "rfb-client.js": 27415,
     "rfb-codec.js": 14601,
     "sqlite-engine.js": 23159,
@@ -260,6 +266,6 @@
     "video-report-core.js": 17391,
     "video-report-pipeline.js": 13175,
     "video-report-py.js": 35500,
-    "preload.js": 20174
+    "preload.js": 20482
   }
 }

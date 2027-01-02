@@ -1,0 +1,13 @@
+// FaZstd against the zstd program: node renderer/src/gpu/zstd_ported.test.js   (without the program only the built-in example is checked)
+const assert = require('assert'), cp = require('child_process'), fs = require('fs'), path = require('path'), { unzstd } = require('./zstd.js');
+const same = (a, b, m) => assert.ok(Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0, m);
+same(unzstd(new Uint8Array(Buffer.from('28b52ffd2003190000616263', 'hex')), 3), 'abc', 'a raw block'); assert.throws(() => unzstd(new Uint8Array(16)), /something else/);
+let ok = true; try { cp.execFileSync('zstd', ['--version'], { windowsHide: true }); } catch (e) { ok = false; } if (!ok) { console.log('ok (no zstd program here: only the built-in example)'); process.exit(0); }
+let x = 12345; const rnd = (n) => { x = (Math.imul(x, 1103515245) + 12345) >>> 0; return (x >>> 8) % n; }, J = __dirname;
+const data = [Buffer.alloc(0), Buffer.from('a'), Buffer.alloc(300000, 7), Buffer.from(Array.from({ length: 70000 }, () => rnd(256))), Buffer.from(Array.from({ length: 200000 }, () => 65 + Math.min(rnd(26), rnd(26), rnd(26)))), Buffer.from(Array.from({ length: 50000 }, (_, i) => 'mov.u32 %r' + rnd(400) + ', %r' + i % 37 + ';\n').join('')), fs.readFileSync(J + '/ptx_ops.js'), fs.readFileSync(J + '/../qemu/ported/javascripts/ai_chat_terminal.js')];
+for (let i = 0; i < 60; i++) { data.push(Buffer.from(Array.from({ length: rnd(3000) }, () => 97 + rnd(1 + i % 20)))); }
+let n = 0; for (const d of data) { for (const l of d.length > 100000 || n < 24 ? [['-1'], ['-3'], ['-9'], ['-19'], ['--ultra', '-22'], ['--fast=5'], ['-3', '--no-check']] : [['-3'], ['-19']]) { const z = cp.execFileSync('zstd', [...l, '-c', '-q'], { windowsHide: true, input: d, maxBuffer: 1 << 28 }); same(unzstd(new Uint8Array(z), d.length), d, l + ' ' + d.length); same(unzstd(new Uint8Array(z)), d, 'size not known'); n++; } }
+const two = Buffer.concat([data[1], data[5]].map((d) => cp.execFileSync('zstd', ['-c', '-q'], { windowsHide: true, input: d }))); same(unzstd(new Uint8Array(two)), Buffer.concat([data[1], data[5]]), 'two frames');
+let said = 0; const z = cp.execFileSync('zstd', ['-c', '-q'], { windowsHide: true, input: data[6] }); for (let i = 0; i < 300; i++) { const c = new Uint8Array(z); c[6 + rnd(c.length - 6)] ^= 1 << rnd(8); try { unzstd(c, data[6].length); } catch (e) { said++; } } assert.ok(said > 100, 'damage is noticed: ' + said);
+const t = performance.now(); for (let i = 0; i < 5; i++) { unzstd(new Uint8Array(cp.execFileSync('zstd', ['-c', '-q'], { windowsHide: true, input: data[7] })), data[7].length); } console.log('ok, ' + n + ' streams, damage noticed in ' + said + ' of 300');
+void t;

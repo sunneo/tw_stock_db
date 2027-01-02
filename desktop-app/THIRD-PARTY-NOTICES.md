@@ -9,6 +9,7 @@ MIT 只涵蓋**這個專案自己的原始碼與文件**。以下元件不是由
 | 內容 | 位置 | 授權 |
 |---|---|---|
 | wasi-sh 的檔案系統契約測試（`fs-conformance.mjs`，只改了一行匯入） | `renderer/src/terminal/vendor/wasi-sh-fs-conformance.mjs` | ISC License，Copyright (c) 2025, Alexandre Gomes Gaigalas |
+| jQuery 2.2.4、xterm.js、xterm-pty（瀏覽器裡的 Linux 的視窗用，在 `qemu-program.js` 裡） | `renderer/src/qemu/ported/` | MIT |
 
 ## 建置與封裝時用到的（開發相依）
 
@@ -31,6 +32,9 @@ MIT 只涵蓋**這個專案自己的原始碼與文件**。以下元件不是由
 | sqlite-wasm（SQLite） | 網頁版資料庫 | Apache-2.0（SQLite 本身為公共領域） |
 | web-tree-sitter | 程式碼語法樹 | MIT |
 | wasi-sh、busybox（wasm 版） | 終端機的 shell 與指令 | wasi-sh 為 ISC；busybox 為 GPL-2.0 |
+| QEMU（wasm 版，有修改）、SeaBIOS 等韌體、Linux 核心、Debian 12 與 Alpine 的程式、container2wasm 的網路元件 | 瀏覽器裡的 Linux（`/run-qemu-*` 第一次使用時下載） | QEMU 為 GPL-2.0，其餘各有授權；授權全文與對應原始碼在 https://github.com/sunneo/wspi-wasm-assets/tree/main/qemu/46b54af3ac20b490 |
+| container2wasm 的網路代理 | 瀏覽器裡的 Linux 的網路 | Apache-2.0 |
+| Debian 12 的系統映像檔、Alpine 的 Linux 核心 | 瀏覽器裡的 Linux | 各套件各有授權（核心為 GPL-2.0），全文在映像檔的 `/usr/share/doc` |
 | yt-dlp | YouTube 下載 | Unlicense |
 | kokoro-js、Kokoro-82M 模型 | 本機英文語音 | Apache-2.0 |
 | MOSS-TTS-Nano（OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX）、MOSS-Audio-Tokenizer-Nano（OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX） | 零樣本聲音複製（用自己的錄音念中文與英文）；使用者同意後才從 huggingface.co 下載（約 728 MB），不隨安裝包散布 | Apache-2.0 |

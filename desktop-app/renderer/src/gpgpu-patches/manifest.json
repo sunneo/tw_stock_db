@@ -3,6 +3,18 @@
     "core/kir_webgpu.js": {
       "base": "9a2a65fc536afffa2e25273faae413156974158883324037b9a8a117994afacc",
       "why": "drawPoints 多一個 slot：同一幀的每次點繪各有自己的畫布（共用一張只看得到最後一次）；上游收進去後刪掉這份"
+    },
+    "opencl/cl_icd.js": {
+      "base": "63c8c1744cab0ab2ee22baed22bf5f8fb0d8ef95bdbd8d66fe4a71e9f0e4f862",
+      "why": "WGSL 驅動要的三件事：launch 可以回 {host:true}（GPU 不做，改由 CPU）、驅動支援時子緩衝區留在裝置、路由資訊多 maxBytes；上游收進去後刪掉這份"
+    },
+    "core/kir_host_hooks.js": {
+      "base": "a99e6646fbcf57b0714ddc379e8b23837475ceb23a967f687e9fd94943df16d4",
+      "why": "交出 WebGPU 裝置（gpuDevice）並要到介面卡的上限；上游收進去後刪掉這份"
+    },
+    "platform/cl_host_page.js": {
+      "base": "035cb579e8be4630acf2f3aae71a62645930e26ca977bcd9351b065050c5c032",
+      "why": "WebGPU 時註冊 WGSL 驅動（renderer/src/gpu/wgsl_drv.js）；上游收進去後刪掉這份"
     }
   }
 }

@@ -178,6 +178,12 @@ contextBridge.exposeInMainWorld("desktopAPI", {
     trialEnd: (session) => ipcRenderer.invoke("fa:codingtools:trialEnd", { session }),
     apply: (cwdAbs, opts) => ipcRenderer.invoke("fa:codingtools:apply", { ...(opts || {}), cwdAbs }),
   },
+  // 瀏覽器裡的 Linux（QEMU，主行程 qemu-guest.js）
+  qemu: {
+    open: (guest, args, restore) => ipcRenderer.invoke("fa:qemu:open", { guest, args, restore }),
+    conf: () => ipcRenderer.invoke("fa:qemu:conf"),
+    mount: (what, text) => ipcRenderer.invoke("fa:qemu:mount", { what, text }),
+  },
   docsEditors: {
     status: () => ipcRenderer.invoke("fa:docsEditors:status"),
     supports: (name) => ipcRenderer.invoke("fa:docsEditors:supports", { name }),
