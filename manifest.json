@@ -1,0 +1,18 @@
+{
+  "dates": {
+    "2027-01-01": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "intraday_quotes": "9f4c5bcca2d3241dcec7ee6adae61f13",
+      "market_index": "354e0916fdfff6f0f2b766166a0290bf",
+      "stocks": "ca17850559ccf9fc8848c3a5586370ba",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    },
+    "2027-01-02": {
+      "daily_prices": "1b049aaebcf7fc555f633b1ad84632d8",
+      "market_index": "354e0916fdfff6f0f2b766166a0290bf",
+      "stocks": "ca17850559ccf9fc8848c3a5586370ba",
+      "technical_indicators": "383f3f042cd058d755637d800823b815"
+    }
+  },
+  "generated_at": "2027-01-02T10:04:18.901986+00:00"
+}
